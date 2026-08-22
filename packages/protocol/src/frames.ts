@@ -41,14 +41,19 @@ export type ClientFrame =
   | { t: 'thread.send'; threadId: string; message: OutboundMessage }
   | { t: 'thread.stop'; threadId: string }
 
+/**
+ * A user turn is a list of typed parts, same as an assistant turn — so "run this
+ * Todo" is durable interaction history, not a side channel (brief §15, §16).
+ */
 export interface OutboundMessage {
-  /** Free text from the user, if any. */
-  text?: string
-  /** A resource the message is about. */
-  resource?: ResourceRefWire
-  /** An action the user asked for — the thread runtime invokes it. */
-  command?: { action: string; input?: unknown }
+  parts: OutboundPart[]
 }
+
+export type OutboundPart =
+  | { type: 'text'; text: string }
+  | { type: 'resource'; resource: ResourceRefWire }
+  /** An action the user asked for — the thread runtime invokes it. */
+  | { type: 'command'; action: string; input?: unknown }
 
 // ---------------------------------------------------------------------------
 // Server -> Client (brief §13)

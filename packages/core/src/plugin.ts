@@ -1,5 +1,6 @@
 import type { Action, ActionRecord } from './action'
 import type { Part, PartRecord } from './part'
+import { setPartName } from './part'
 import type { Principal } from './context'
 import type { Resource } from './resource'
 import type { StoreRecord } from './store'
@@ -67,8 +68,10 @@ export function definePlugin<
   for (const [type, resource] of Object.entries(resources)) {
     assign(resource, 'type', type)
   }
+  // Parts are namespaced like actions, so `todos.progress` and `docs.progress`
+  // can coexist and renderers key off a globally unique name.
   for (const [name, part] of Object.entries(parts)) {
-    assign(part, 'name', name)
+    setPartName(part, `${definition.id}.${name}`)
   }
   for (const [name, topic] of Object.entries(topics)) {
     assign(topic, 'name', name)

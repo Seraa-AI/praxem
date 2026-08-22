@@ -2,11 +2,11 @@
 export { defineAction } from './action'
 export type { Action, ActionDefinition, ActionInputOf, ActionOutputOf, ActionRecord } from './action'
 
-export { defineResource, refKey, refOf } from './resource'
+export { defineResource, refKey, refOf, resourceRef } from './resource'
 export type { Resource, ResourceDefinition, ResourceEntity, ResourceRef } from './resource'
 
 export { definePart } from './part'
-export type { BuiltinParts, Part, PartCategory, PartDefinition, PartRecord } from './part'
+export type { BuiltinParts, Part, PartCategory, PartDefinition, PartRecord, PartWrite } from './part'
 
 export { defineTopic, defaultTopicScheme, topicCallers } from './topics'
 export type { TopicBuilder, TopicCallers, TopicDefinition, TopicRecord, TopicScheme } from './topics'
@@ -26,8 +26,15 @@ export type {
   StoreFactory,
 } from './plugin'
 
-// Context composition (brief §4)
-export { aiContext, baseContext, composeActionContext, storeContext, threadContext } from './context'
+// Context composition (brief §4). Inference is NOT here — it is injected by the
+// app through `createContextProvider`, so core never depends on a model stack.
+export {
+  baseContext,
+  composeActionContext,
+  createContextProvider,
+  storeContext,
+  threadContext,
+} from './context'
 export type {
   ActionContext,
   BaseContext,
@@ -39,25 +46,13 @@ export type {
   TraceMeta,
 } from './context'
 
-// AI facility (brief §5)
-export type {
-  EmbedInput,
-  EmbeddingResult,
-  InferencePort,
-  ObjectInput,
-  TextDelta,
-  TextInput,
-  TextResult,
-  TokenUsage,
-} from './ai'
-
 // Stores and change tracking (brief §9)
 export { BOUND, ChangeSet, boundStoreOf, resourceStore, trackStores } from './store'
 export type { BoundStore, Change, ResourceStore, StoreRecord, StoreRegistry } from './store'
 
 // Threads (brief §6)
 export { nullThreadWriter } from './thread'
-export type { Thread, ThreadMessage, ThreadStore, ThreadWriter } from './thread'
+export type { Thread, ThreadMessage, ThreadStore, ThreadWrite, ThreadWriter } from './thread'
 export { ThreadRuntime, createThreadRuntime } from './thread-runtime'
 
 // Distribution (brief §8, §14)

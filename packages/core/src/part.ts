@@ -13,9 +13,29 @@ export interface PartDefinition<S extends StandardSchemaV1> {
 
 export type PartCategory = 'content' | 'work' | 'interaction'
 
+/** What `todos.parts.progress({...})` produces: a write ready for the thread. */
+export interface PartWrite<Data = unknown> {
+  type: string
+  data: Data
+  /** Reuse an id to replace a part already written instead of appending. */
+  id?: string
+}
+
+/**
+ * A part definition is callable, so writing one stays a single expression with
+ * full inference on the payload:
+ *
+ * ```ts
+ * await ctx.thread.write(todos.parts.progress({ todoId, progress: 0.4, message: 'Comparing' }))
+ * ```
+ *
+ * A typo in the part name is a property error; a wrong payload is an argument
+ * error. Both are caught at compile time.
+ */
 export interface Part<S extends StandardSchemaV1 = StandardSchemaV1, Name extends string = string> {
+  (data: InferIn<S>, options?: { id?: string }): PartWrite<InferIn<S>>
   readonly kind: 'part'
-  /** Assigned by `definePlugin` from the key in the `parts` map. */
+  /** Assigned by `definePlugin`: `${pluginId}.${key}` — e.g. `todos.progress`. */
   readonly name: Name
   readonly schema: S
   readonly describe: string | undefined
@@ -24,14 +44,31 @@ export interface Part<S extends StandardSchemaV1 = StandardSchemaV1, Name extend
   readonly _input: InferIn<S>
 }
 
+/** definePlugin assigns names after the fact; the box keeps that off the public type. */
+const names = new WeakMap<object, { value: string }>()
+
 export function definePart<S extends StandardSchemaV1>(definition: PartDefinition<S>): Part<S, string> {
-  return {
-    kind: 'part',
-    name: '',
-    schema: definition.schema,
-    describe: definition.describe,
-    category: definition.category ?? 'content',
-  } as Part<S, string>
+  const box = { value: '' }
+  const build = (data: InferIn<S>, options?: { id?: string }): PartWrite<InferIn<S>> => ({
+    type: box.value,
+    data,
+    ...(options?.id ? { id: options.id } : {}),
+  })
+
+  names.set(build, box)
+  return Object.defineProperties(build, {
+    kind: { value: 'part', enumerable: true },
+    schema: { value: definition.schema, enumerable: true },
+    describe: { value: definition.describe, enumerable: true },
+    category: { value: definition.category ?? 'content', enumerable: true },
+    name: { get: () => box.value, enumerable: true, configurable: true },
+  }) as unknown as Part<S, string>
+}
+
+/** Internal: used by `definePlugin` to namespace a part with its plugin id. */
+export function setPartName(part: object, name: string): void {
+  const box = names.get(part)
+  if (box) box.value = name
 }
 
 export type PartRecord = Record<string, Part<any, any>>
@@ -39,6 +76,7 @@ export type PartRecord = Record<string, Part<any, any>>
 /** Built-in parts every thread can carry, regardless of plugin. */
 export interface BuiltinParts {
   text: { text: string }
-  action: { actionId: string; status: 'running' | 'completed' | 'failed'; callId: string }
-  error: { message: string; code?: string }
+  action: { actionId: string; status: 'running' | 'completed' | 'failed'; callId: string; output?: unknown; error?: string }
+  resource: { type: string; id: string }
+  command: { action: string; input?: unknown }
 }

@@ -1,4 +1,4 @@
-import type { OutboundMessage } from '@noda/protocol'
+import type { OutboundMessage, OutboundPart } from '@noda/protocol'
 import type { Principal } from './context'
 import type { Runtime } from './runtime'
 import { RuntimeError } from './runtime'
@@ -38,11 +38,13 @@ export class ThreadRuntime {
     this.running.set(threadId, controller)
 
     try {
-      if (message.command) {
+      // A command part is what turns a message into work. Everything else in the
+      // message is durable context for it.
+      for (const command of message.parts.filter(isCommand)) {
         await this.runCommand({
           threadId,
           assistantMessageId,
-          command: message.command,
+          command: { action: command.action, input: command.input },
           principal,
           signal: controller.signal,
         })
@@ -79,25 +81,11 @@ export class ThreadRuntime {
     const messageId = this.runtime.id('msg')
     await this.runtime.emitThreadEvent(threadId, { type: 'message.started', messageId, role: 'user' })
 
-    if (message.text) {
+    for (const part of message.parts) {
       await this.runtime.emitThreadEvent(threadId, {
         type: 'message.part',
         messageId,
-        part: { id: this.runtime.id('part'), name: 'text', data: { text: message.text } },
-      })
-    }
-    if (message.resource) {
-      await this.runtime.emitThreadEvent(threadId, {
-        type: 'message.part',
-        messageId,
-        part: { id: this.runtime.id('part'), name: 'resource', data: message.resource },
-      })
-    }
-    if (message.command) {
-      await this.runtime.emitThreadEvent(threadId, {
-        type: 'message.part',
-        messageId,
-        part: { id: this.runtime.id('part'), name: 'command', data: message.command },
+        part: { id: this.runtime.id('part'), name: part.type, data: dataOf(part) },
       })
     }
 
@@ -118,7 +106,7 @@ export class ThreadRuntime {
 
     // The `action` part is updated in place, so clients render one row that
     // transitions running -> completed rather than three stacked rows.
-    await writer.update(partId, 'action', { actionId: command.action, status: 'running', callId })
+    await writer.write({ id: partId, type: 'action', data: { actionId: command.action, status: 'running', callId } })
 
     try {
       const { output } = await this.runtime.invoke(command.action, command.input, {
@@ -127,21 +115,40 @@ export class ThreadRuntime {
         thread: { threadId, messageId: assistantMessageId },
         trace: { callId },
       })
-      await writer.update(partId, 'action', {
-        actionId: command.action,
-        status: 'completed',
-        callId,
-        output,
+      await writer.write({
+        id: partId,
+        type: 'action',
+        data: { actionId: command.action, status: 'completed', callId, output },
       })
     } catch (error) {
-      await writer.update(partId, 'action', {
-        actionId: command.action,
-        status: 'failed',
-        callId,
-        error: error instanceof Error ? error.message : String(error),
+      await writer.write({
+        id: partId,
+        type: 'action',
+        data: {
+          actionId: command.action,
+          status: 'failed',
+          callId,
+          error: error instanceof Error ? error.message : String(error),
+        },
       })
       throw error
     }
+  }
+}
+
+function isCommand(part: OutboundPart): part is Extract<OutboundPart, { type: 'command' }> {
+  return part.type === 'command'
+}
+
+/** The wire part minus its discriminant — what gets stored as the part payload. */
+function dataOf(part: OutboundPart): unknown {
+  switch (part.type) {
+    case 'text':
+      return { text: part.text }
+    case 'resource':
+      return part.resource
+    case 'command':
+      return { action: part.action, input: part.input }
   }
 }
 

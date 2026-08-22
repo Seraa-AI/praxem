@@ -12,13 +12,15 @@ type ResourcesOf<A> = AppTypes<A>['resources']
 
 /**
  * One canonical entity, live. Because the cache is normalized by type + id,
- * every component watching the same resource updates together (brief §10).
+ * every component watching the same resource sees the same object (brief §10) —
+ * a component can track a Todo without knowing a thread exists.
  */
-export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A> & string>(
-  type: Type,
-  id: string | undefined,
-): ResourceEntity<ResourcesOf<A>[Type]> | undefined {
+export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A> & string>(input: {
+  type: Type
+  id: string | undefined
+}): ResourceEntity<ResourcesOf<A>[Type]> | undefined {
   const client = useNodaClient<A>()
+  const { type, id } = input
   const handle = useMemo(() => (id ? client.resource(type, id) : undefined), [client, type, id])
 
   const subscribe = useCallback(
@@ -43,7 +45,7 @@ export interface UseCollectionResult<T> {
 
 /**
  * A collection resolves over HTTP and refetches when the server says its
- * membership changed. v1 does not attempt magical membership rewriting (§22).
+ * membership changed. No magical query dependency system in v1 (idea doc §38).
  */
 export function useCollection<T>(name: string, source: CollectionSource<T>): UseCollectionResult<T> {
   const client = useNodaClient()
@@ -83,7 +85,7 @@ export function useCollection<T>(name: string, source: CollectionSource<T>): Use
   }, [refetch])
 
   // Invalidation is the server saying "membership may have changed" — answer it
-  // with a canonical read rather than guessing locally.
+  // with a canonical read rather than guessing locally (idea doc §14).
   useEffect(() => {
     if (isStale && !isLoading) void refetch()
   }, [isStale, isLoading, refetch])
@@ -98,7 +100,7 @@ export interface UseActionResult<In, Out> {
   isPending: boolean
 }
 
-/** Imperative action call over HTTP. Live work belongs in a thread. */
+/** Imperative action call over HTTP. Work worth watching belongs in a thread. */
 export function useAction<A extends App<any>, K extends keyof ActionsOf<A> & string>(
   actionId: K,
 ): UseActionResult<ActionInputOf<ActionsOf<A>[K]>, ActionOutputOf<ActionsOf<A>[K]>> {
@@ -115,7 +117,7 @@ export function useAction<A extends App<any>, K extends keyof ActionsOf<A> & str
       setIsPending(true)
       setError(undefined)
       try {
-        const result = (await client.actions[actionId](input)) as Out
+        const result = await client.actions[actionId](input)
         setData(result)
         return result
       } catch (caught) {
@@ -132,16 +134,20 @@ export function useAction<A extends App<any>, K extends keyof ActionsOf<A> & str
   return { run, data, error, isPending }
 }
 
+export type ThreadStatus = 'idle' | 'running' | 'error'
+
 export interface UseThreadResult {
   messages: ReturnType<ThreadHandle['state']>['messages']
+  status: ThreadStatus
+  error: Error | undefined
   send: (message: OutboundMessage) => void
   stop: () => void
 }
 
 /** Live thread view: messages built from typed parts as work runs (brief §6). */
-export function useThread(threadId: string): UseThreadResult {
+export function useThread(input: { id: string }): UseThreadResult {
   const client = useNodaClient()
-  const handle = useMemo(() => client.thread(threadId), [client, threadId])
+  const handle = useMemo(() => client.thread(input.id), [client, input.id])
 
   const subscribe = useCallback((onChange: () => void) => handle.subscribe(() => onChange()), [handle])
   const state = useSyncExternalStore(
@@ -150,5 +156,10 @@ export function useThread(threadId: string): UseThreadResult {
     () => handle.state(),
   )
 
-  return { messages: state.messages, send: handle.send, stop: handle.stop }
+  const last = state.messages.at(-1)
+  const status: ThreadStatus =
+    last?.status === 'streaming' ? 'running' : last?.status === 'failed' ? 'error' : 'idle'
+  const error = last?.error ? new Error(last.error.message) : undefined
+
+  return { messages: state.messages, status, error, send: handle.send, stop: handle.stop }
 }

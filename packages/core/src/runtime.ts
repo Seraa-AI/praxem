@@ -1,16 +1,16 @@
 import type { ErrorCode, ServerFrame, ThreadEvent, Topic } from '@noda/protocol'
 import type { Action } from './action'
-import type { InferencePort } from './ai'
 import type { Backplane, Subscription } from './backplane'
 import type { App, AnyPlugin } from './plugin'
 import type { PartRecord } from './part'
 import type { Principal, RuntimeEnv, TraceMeta } from './context'
-import type { ThreadStore, ThreadWriter } from './thread'
+import type { ThreadStore, ThreadWrite, ThreadWriter } from './thread'
 import type { TopicScheme } from './topics'
 import { ChangeSet, trackStores, type StoreRecord } from './store'
 import { defaultTopicScheme } from './topics'
 import { nullThreadWriter } from './thread'
 import { validate, ValidationError } from './schema'
+import type { StandardSchemaV1 } from './schema'
 
 export class RuntimeError extends Error {
   constructor(
@@ -24,7 +24,6 @@ export class RuntimeError extends Error {
 
 export interface RuntimeOptions {
   app: App<any>
-  ai: InferencePort
   backplane: Backplane
   threads: ThreadStore
   /** Override to own the topic vocabulary end to end. */
@@ -193,7 +192,6 @@ export class Runtime {
       signal: call.signal,
       trace: call.trace,
       stores: { forCurrentPlugin: stores },
-      ai: this.options.ai,
       thread: call.thread
         ? this.threadWriter(call.thread.threadId, call.thread.messageId)
         : nullThreadWriter(),
@@ -209,18 +207,66 @@ export class Runtime {
     }
   }
 
-  /** Typed writer over the thread event log — the only way an action reaches a client. */
+  /**
+   * Typed writer over the thread event log — the only way an action reaches a
+   * client. Two properties matter here:
+   *
+   *  - every payload is validated against its registered part schema before it
+   *    is persisted or published (brief §24),
+   *  - text deltas accumulate server-side, so each event carries a full snapshot
+   *    of the part and replay after reconnect stays trivial (brief §9).
+   */
   threadWriter(threadId: string, messageId: string): ThreadWriter<PartRecord> {
-    const emit = (id: string, name: string, data: unknown) =>
-      this.emitThreadEvent(threadId, { type: 'message.part', messageId, part: { id, name, data } })
+    const texts = new Map<string, string>()
 
-    return {
+    const emit = async (id: string, name: string, data: unknown): Promise<string> => {
+      const part = this.app.parts[name]
+      const payload = part ? await validatePart(name, part.schema, data) : data
+      await this.emitThreadEvent(threadId, {
+        type: 'message.part',
+        messageId,
+        part: { id, name, data: payload },
+      })
+      return id
+    }
+
+    const writer: ThreadWriter<PartRecord> = {
       active: true,
-      text: (text) => emit(this.newId('part'), 'text', { text }),
-      part: (name, data) => emit(this.newId('part'), name, data),
-      update: (partId, name, data) => emit(partId, name, data),
+      write: (part) => {
+        const id = part.id ?? this.newId('part')
+        return isTextWrite(part) ? writer.text(part.delta, { id }) : emit(id, part.type, part.data)
+      },
+      text: (delta, options) => {
+        const id = options?.id ?? this.newId('part')
+        const text = (texts.get(id) ?? '') + delta
+        texts.set(id, text)
+        return emit(id, 'text', { text })
+      },
+      async pipe(source) {
+        for await (const part of source) await writer.write(part)
+      },
       partId: () => this.newId('part'),
     }
+
+    return writer
+  }
+}
+
+/** Text deltas are the one write the runtime itself owns, so it narrows here. */
+function isTextWrite(part: ThreadWrite<PartRecord>): part is { type: 'text'; delta: string; id?: string } {
+  return part.type === 'text' && 'delta' in part
+}
+
+async function validatePart(
+  name: string,
+  schema: StandardSchemaV1,
+  data: unknown,
+): Promise<unknown> {
+  try {
+    return await validate(schema, data)
+  } catch (error) {
+    const detail = error instanceof ValidationError ? error.message : String(error)
+    throw new RuntimeError('validation_failed', `Invalid payload for part "${name}": ${detail}`)
   }
 }
 

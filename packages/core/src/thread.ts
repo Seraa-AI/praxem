@@ -1,6 +1,6 @@
 import type { Cursor, ThreadEvent, ThreadRole } from '@noda/protocol'
 import type { InferIn } from './schema'
-import type { PartRecord } from './part'
+import type { PartRecord, PartWrite } from './part'
 
 /**
  * Threads are the primary AI/client abstraction (brief §6). An invocation is an
@@ -32,32 +32,54 @@ export interface ThreadStore {
 }
 
 /**
+ * One typed write into the assistant message being built. Produced by calling a
+ * part — `todos.parts.progress({...})` — which is where payload inference and
+ * name checking happen.
+ */
+export type ThreadWrite<Parts extends PartRecord> =
+  | { [K in keyof Parts]: PartWrite<InferIn<Parts[K]['schema']>> }[keyof Parts]
+  | { type: 'text'; delta: string; id?: string }
+
+/**
  * What an action uses to write into the assistant message it is building.
- * Part names and payloads are typed from the plugin's `parts` record.
+ *
+ * Noda understands typed parts, not model tokens: `pipe` accepts any async
+ * iterable, so a Vercel AI SDK stream, a Mastra run or a hand-rolled generator
+ * all reach a thread the same way, and none of them appear in this type.
  */
 export interface ThreadWriter<Parts extends PartRecord> {
   /** True when this invocation is actually attached to a thread. */
   readonly active: boolean
-  text(text: string): Promise<void>
-  part<K extends keyof Parts & string>(name: K, data: InferIn<Parts[K]['schema']>): Promise<void>
-  /** Update a part already written, by the id returned from `partId`. */
-  update<K extends keyof Parts & string>(
-    partId: string,
-    name: K,
-    data: InferIn<Parts[K]['schema']>,
-  ): Promise<void>
-  /** Reserve a stable part id so progress updates replace instead of appending. */
+  /**
+   * Write (or replace, when `id` is reused) one part. Returns the part id.
+   * The payload is validated against the part's schema before it is persisted
+   * or published, so a bad payload never reaches a client (brief §24).
+   */
+  write(part: ThreadWrite<Parts>): Promise<string>
+  /** Append a text delta. Deltas sharing an id accumulate into one text part. */
+  text(delta: string, options?: { id?: string }): Promise<string>
+  /** Drain any source of writes into the thread. */
+  pipe(source: AsyncIterable<ThreadWrite<Parts>>): Promise<void>
+  /** Reserve a stable part id so later writes replace instead of appending. */
   partId(): string
 }
 
 /** Used when an action runs outside a thread — from a job, a test, or a direct call. */
 export function nullThreadWriter(): ThreadWriter<PartRecord> {
   let counter = 0
+  const nextId = () => `null_${++counter}`
   return {
     active: false,
-    async text() {},
-    async part() {},
-    async update() {},
-    partId: () => `null_${++counter}`,
+    async write(part) {
+      return part.id ?? nextId()
+    },
+    async text(_delta, options) {
+      return options?.id ?? nextId()
+    },
+    async pipe(source) {
+      // Still drain the source: the work behind it should run either way.
+      for await (const _ of source) void _
+    },
+    partId: nextId,
   }
 }

@@ -1,4 +1,3 @@
-import type { InferencePort } from './ai'
 import type { PartRecord } from './part'
 import type { StoreRegistry } from './store'
 import type { ThreadWriter } from './thread'
@@ -22,8 +21,12 @@ export interface TraceMeta {
 export type Invoke = (actionId: string, input?: unknown) => Promise<unknown>
 
 /**
- * Everything the runtime can hand to a context provider. Providers pick from it;
- * actions only ever see what their own providers composed.
+ * Everything the runtime itself can offer a context provider.
+ *
+ * Note what is NOT here: inference. Noda owns the application around the model
+ * call, not the model call. An app injects whatever inference facility it likes
+ * — Vercel AI SDK, TanStack AI, Mastra, an internal service, a fake — through
+ * `createContextProvider`, and the runtime never learns which.
  */
 export interface RuntimeEnv {
   principal: Principal
@@ -31,7 +34,6 @@ export interface RuntimeEnv {
   trace: TraceMeta
   invoke: Invoke
   stores: StoreRegistry
-  ai: InferencePort
   thread: ThreadWriter<PartRecord>
 }
 
@@ -70,14 +72,30 @@ export function composeActionContext<Providers extends ContextProvider<object>[]
   }
 }
 
+/**
+ * The extension point for everything the runtime does not own — inference above
+ * all:
+ *
+ * ```ts
+ * const ai = createContextProvider(() => ({
+ *   generate: (prompt: string) => generateText({ model, prompt }),
+ * }))
+ *
+ * defineAction({ context: composeActionContext(store, ai), execute: (input, ctx) => ctx.generate(...) })
+ * ```
+ *
+ * The factory receives the runtime env, so a provider can build on principal,
+ * signal or trace without the runtime knowing what it produced.
+ */
+export function createContextProvider<T extends object>(
+  factory: (env: RuntimeEnv) => T | Promise<T>,
+): ContextProvider<T> {
+  return factory
+}
+
 /** Gives the plugin its own stores, typed. */
 export function storeContext<Stores>(): ContextProvider<{ store: Stores }> {
   return (env) => ({ store: env.stores.forCurrentPlugin() as Stores })
-}
-
-/** Gives the narrow inference port. Never a provider SDK (brief §5). */
-export function aiContext(): ContextProvider<{ ai: InferencePort }> {
-  return (env) => ({ ai: env.ai })
 }
 
 /**
@@ -89,7 +107,7 @@ export function threadContext<Parts extends PartRecord>(
 ): ContextProvider<{ thread: ThreadWriter<Parts> }> {
   return (env) => {
     void parts
-    return { thread: env.thread as ThreadWriter<Parts> }
+    return { thread: env.thread as unknown as ThreadWriter<Parts> }
   }
 }
 

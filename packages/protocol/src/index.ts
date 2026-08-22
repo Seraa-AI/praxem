@@ -5,6 +5,7 @@ export type {
   ErrorCode,
   MessagePartWire,
   OutboundMessage,
+  OutboundPart,
   ResourceRefWire,
   ServerFrame,
   ThreadEvent,

@@ -1,6 +1,13 @@
-import type { ActionInputOf, ActionOutputOf, App, ResourceEntity, TopicScheme } from '@noda/core'
-import { defaultTopicScheme } from '@noda/core'
-import type { OutboundMessage, ServerFrame } from '@noda/protocol'
+import type {
+  ActionInputOf,
+  ActionOutputOf,
+  App,
+  PartRecord,
+  ResourceEntity,
+  TopicScheme,
+} from '@noda/core'
+import { defaultTopicScheme, validate } from '@noda/core'
+import type { OutboundMessage, ServerFrame, ThreadEvent } from '@noda/protocol'
 import { NormalizedCache } from './cache'
 import { applyThreadEvent, emptyThreadState, type ThreadState } from './thread-state'
 import { TopicManager, type HttpTransport, type RealtimeStatus, type RealtimeTransport } from './transport'
@@ -22,6 +29,14 @@ export interface ClientOptions {
   realtime?: RealtimeTransport
   /** Must match the runtime's scheme; both default to the same one. */
   topics?: TopicScheme
+  /**
+   * Part schemas for validating inbound payloads (brief §26). Pass the app's
+   * parts — schemas only, so no server code is pulled into the browser bundle.
+   * Parts with no registered schema pass through untouched.
+   */
+  parts?: PartRecord
+  /** Called when a frame fails validation or the server reports an error. */
+  onError?: (error: Error) => void
 }
 
 export interface ResourceHandle<T> {
@@ -44,6 +59,8 @@ export interface ThreadHandle {
   subscribe(listener: (state: ThreadState) => void): () => void
   send(message: OutboundMessage): void
   stop(): void
+  /** Web-standard view of the same events, for consumers that aren't React. */
+  stream(): ReadableStream<ThreadEvent>
 }
 
 export interface CollectionSource<T> {
@@ -51,8 +68,8 @@ export interface CollectionSource<T> {
   type: string
   /** Action that returns the canonical list. */
   action: string
-  input?: unknown
-  keyOf?: (entity: T) => string
+  input?: unknown | undefined
+  keyOf?: ((entity: T) => string) | undefined
 }
 
 export class Client<A extends App<any>> {
@@ -62,7 +79,7 @@ export class Client<A extends App<any>> {
   private readonly topicManager: TopicManager | undefined
   private readonly threads = new Map<string, ThreadState>()
   private readonly threadListeners = new Map<string, Set<(state: ThreadState) => void>>()
-  private readonly collectionSources = new Map<string, CollectionSource<any>>()
+  private readonly eventListeners = new Map<string, Set<(event: ThreadEvent, cursor: string) => void>>()
 
   constructor(private readonly options: ClientOptions) {
     this.topics = options.topics ?? defaultTopicScheme
@@ -116,8 +133,6 @@ export class Client<A extends App<any>> {
    * Registering the source is what lets `collection.invalidated` refetch.
    */
   collection<T>(name: string, source: CollectionSource<T>): CollectionHandle<T> {
-    this.collectionSources.set(name, source)
-
     const refetch = async (): Promise<T[]> => {
       const data = (await this.options.http.call(source.action, source.input)) as T[]
       const keyOf = source.keyOf ?? ((entity: T) => String((entity as Record<string, unknown>)['id']))
@@ -165,7 +180,71 @@ export class Client<A extends App<any>> {
       stop: () => {
         this.options.realtime?.send({ t: 'thread.stop', threadId })
       },
+      stream: () => this.threadStream(threadId),
     }
+  }
+
+  /** Bridges the thread's live events into a ReadableStream (idea doc §23). */
+  private threadStream(threadId: string): ReadableStream<ThreadEvent> {
+    let unsubscribe: (() => void) | undefined
+    return new ReadableStream<ThreadEvent>({
+      start: (controller) => {
+        const seen = new Set<string>()
+        unsubscribe = this.onThreadEvent(threadId, (event, cursor) => {
+          if (seen.has(cursor)) return
+          seen.add(cursor)
+          controller.enqueue(event)
+        })
+      },
+      cancel: () => unsubscribe?.(),
+    })
+  }
+
+  private onThreadEvent(
+    threadId: string,
+    listener: (event: ThreadEvent, cursor: string) => void,
+  ): () => void {
+    const listeners = this.eventListeners.get(threadId) ?? new Set()
+    listeners.add(listener)
+    this.eventListeners.set(threadId, listeners)
+    const leave = this.topicManager?.join(this.topics.thread(threadId))
+    return () => {
+      listeners.delete(listener)
+      if (listeners.size === 0) this.eventListeners.delete(threadId)
+      leave?.()
+    }
+  }
+
+  /**
+   * Wire payloads are untrusted until validated against the part schema the app
+   * declared (brief §26). An invalid part is dropped rather than rendered.
+   */
+  private async applyThreadFrame(threadId: string, event: ThreadEvent, cursor: string): Promise<void> {
+    let checked = event
+    if (event.type === 'message.part') {
+      const part = this.options.parts?.[event.part.name]
+      if (part) {
+        try {
+          const data = await validate(part.schema, event.part.data)
+          checked = { ...event, part: { ...event.part, data } }
+        } catch (error) {
+          this.options.onError?.(
+            new Error(
+              `Dropped part "${event.part.name}": ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          )
+          return
+        }
+      }
+    }
+
+    const current = this.threads.get(threadId) ?? emptyThreadState()
+    const next = applyThreadEvent(current, checked, cursor)
+    this.topicManager?.rememberCursor(this.topics.thread(threadId), cursor)
+    if (next === current) return
+    this.threads.set(threadId, next)
+    for (const listener of this.threadListeners.get(threadId) ?? []) listener(next)
+    for (const listener of this.eventListeners.get(threadId) ?? []) listener(checked, cursor)
   }
 
   /** Route one server frame into the cache or a thread view. */
@@ -181,19 +260,15 @@ export class Client<A extends App<any>> {
         this.cache.invalidateCollection(frame.collection)
         break
       case 'thread.event': {
-        const current = this.threads.get(frame.threadId) ?? emptyThreadState()
-        const next = applyThreadEvent(current, frame.event, frame.cursor)
-        if (next === current) break
-        this.threads.set(frame.threadId, next)
-        this.topicManager?.rememberCursor(this.topics.thread(frame.threadId), frame.cursor)
-        for (const listener of this.threadListeners.get(frame.threadId) ?? []) listener(next)
+        void this.applyThreadFrame(frame.threadId, frame.event, frame.cursor)
         break
       }
       case 'topic.ready':
         if (frame.cursor) this.topicManager?.rememberCursor(frame.topic, frame.cursor)
         break
       case 'error':
-        // Surfaced through status/consumer logging; the socket stays usable.
+        // The socket stays usable; the consumer decides what to surface.
+        this.options.onError?.(new Error(`${frame.code}: ${frame.message}`))
         break
     }
   }
