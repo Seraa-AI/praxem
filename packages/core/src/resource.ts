@@ -58,35 +58,3 @@ export function refOf<R extends Resource<any, any, any>>(
 export function refKey(ref: ResourceRef): string {
   return `${ref.type}:${ref.id}`
 }
-
-/**
- * Schema for `{ type: 'todo', id }` action inputs, as a Standard Schema so it
- * composes with zod/valibot/arktype without core depending on any of them:
- *
- * ```ts
- * input: z.object({ todo: resourceRef('todo') })
- * ```
- */
-export function resourceRef<Type extends string>(
-  type: Type,
-): StandardSchemaV1<ResourceRef<Type>, ResourceRef<Type>> {
-  return {
-    '~standard': {
-      version: 1,
-      vendor: 'noda',
-      validate: (value: unknown) => {
-        if (!value || typeof value !== 'object') {
-          return { issues: [{ message: `Expected a ${type} reference` }] }
-        }
-        const ref = value as Partial<ResourceRef>
-        if (ref.type !== type) {
-          return { issues: [{ message: `Expected type "${type}", got "${String(ref.type)}"`, path: ['type'] }] }
-        }
-        if (typeof ref.id !== 'string' || !ref.id) {
-          return { issues: [{ message: 'Expected a non-empty id', path: ['id'] }] }
-        }
-        return { value: { type, id: ref.id } }
-      },
-    },
-  }
-}

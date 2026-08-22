@@ -45,15 +45,17 @@ export interface BaseContext {
   invoke: Invoke
 }
 
-export type ContextProvider<T> = (env: RuntimeEnv) => T | Promise<T>
+export interface ContextProvider<T extends object> {
+  (env: RuntimeEnv): T | Promise<T>
+  /**
+   * Type-only anchor. Inferring `T` out of the `T | Promise<T>` return position
+   * is ambiguous for intersections, which silently collapsed composed contexts
+   * to `{}`; a plain property position infers reliably. Never set at runtime.
+   */
+  readonly facilities?: T
+}
 
 export type ProvidedBy<P> = P extends ContextProvider<infer T> ? T : never
-
-type UnionToIntersection<U> = (U extends unknown ? (arg: U) => void : never) extends (
-  arg: infer I,
-) => void
-  ? I
-  : never
 
 /** The context an action receives: base facilities plus whatever it composed. */
 export type ActionContext<Facilities> = BaseContext & Facilities
@@ -62,13 +64,51 @@ export type ActionContext<Facilities> = BaseContext & Facilities
  * Compose facilities into one provider (brief §4). There is no second dependency
  * language — the composed TYPE is the declaration, so using a facility the action
  * was not given is a compile error.
+ *
+ * Overloads spell the intersection out per arity: inferring it generically from
+ * a variadic tuple resolves too lazily and silently collapses to `{}`, which
+ * turns a compile-time guarantee into a runtime surprise.
  */
-export function composeActionContext<Providers extends ContextProvider<object>[]>(
-  ...providers: Providers
-): ContextProvider<UnionToIntersection<ProvidedBy<Providers[number]>>> {
+export function composeActionContext<A extends object>(a: ContextProvider<A>): ContextProvider<A>
+export function composeActionContext<A extends object, B extends object>(
+  a: ContextProvider<A>,
+  b: ContextProvider<B>,
+): ContextProvider<A & B>
+export function composeActionContext<A extends object, B extends object, C extends object>(
+  a: ContextProvider<A>,
+  b: ContextProvider<B>,
+  c: ContextProvider<C>,
+): ContextProvider<A & B & C>
+export function composeActionContext<
+  A extends object,
+  B extends object,
+  C extends object,
+  D extends object,
+>(
+  a: ContextProvider<A>,
+  b: ContextProvider<B>,
+  c: ContextProvider<C>,
+  d: ContextProvider<D>,
+): ContextProvider<A & B & C & D>
+export function composeActionContext<
+  A extends object,
+  B extends object,
+  C extends object,
+  D extends object,
+  E extends object,
+>(
+  a: ContextProvider<A>,
+  b: ContextProvider<B>,
+  c: ContextProvider<C>,
+  d: ContextProvider<D>,
+  e: ContextProvider<E>,
+): ContextProvider<A & B & C & D & E>
+export function composeActionContext(
+  ...providers: ContextProvider<object>[]
+): ContextProvider<object> {
   return async (env) => {
     const parts = await Promise.all(providers.map((provider) => provider(env)))
-    return Object.assign({}, ...parts) as UnionToIntersection<ProvidedBy<Providers[number]>>
+    return Object.assign({}, ...parts)
   }
 }
 

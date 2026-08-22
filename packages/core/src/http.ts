@@ -13,6 +13,8 @@ export interface HttpHandlerOptions {
   principal?: (request: Request) => Principal | Promise<Principal>
   /** Path prefix the handler is mounted under, e.g. `/api`. */
   prefix?: string
+  /** Observe failures with their stack; the response body stays terse. */
+  onError?: (error: unknown, context: { actionId?: string }) => void
 }
 
 export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions = {}) {
@@ -43,6 +45,7 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
 
       return json({ error: { code: 'not_found', message: `No route for ${path}` } }, 404)
     } catch (error) {
+      options.onError?.(error, {})
       if (error instanceof RuntimeError) {
         return json({ error: { code: error.code, message: error.message } }, statusForCode(error.code))
       }

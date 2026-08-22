@@ -73,6 +73,12 @@ export function setPartName(part: object, name: string): void {
 
 export type PartRecord = Record<string, Part<any, any>>
 
+/** Payload a part carries once validated — what a renderer receives as props. */
+export type PartDataOf<P> = P extends Part<infer S, any> ? InferOut<S> : never
+
+/** Payload a part accepts when written. */
+export type PartInputOf<P> = P extends Part<infer S, any> ? InferIn<S> : never
+
 /** Built-in parts every thread can carry, regardless of plugin. */
 export interface BuiltinParts {
   text: { text: string }

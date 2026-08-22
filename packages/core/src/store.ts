@@ -59,20 +59,36 @@ export type Change =
 export class ChangeSet {
   private readonly resources = new Map<string, Change>()
   private readonly collections = new Set<string>()
+  private readonly listeners = new Set<(change: Change) => void>()
+
+  /** Notified when a mutation commits, for `projection: 'on-commit'`. */
+  onCommit(listener: (change: Change) => void): void {
+    this.listeners.add(listener)
+  }
+
+  private announce(change: Change): void {
+    for (const listener of this.listeners) listener(change)
+  }
 
   updated(ref: ResourceRef, data: unknown): void {
-    this.resources.set(`${ref.type}:${ref.id}`, { kind: 'updated', ref, data })
+    const change: Change = { kind: 'updated', ref, data }
+    this.resources.set(`${ref.type}:${ref.id}`, change)
+    this.announce(change)
   }
 
   deleted(ref: ResourceRef): void {
-    this.resources.set(`${ref.type}:${ref.id}`, { kind: 'deleted', ref })
+    const change: Change = { kind: 'deleted', ref }
+    this.resources.set(`${ref.type}:${ref.id}`, change)
+    this.announce(change)
   }
 
   invalidated(collection: string): void {
+    if (this.collections.has(collection)) return
     this.collections.add(collection)
+    this.announce({ kind: 'collection', collection })
   }
 
-  /** Nothing is published until the invocation succeeds (brief §9). */
+  /** Everything the invocation touched, deduplicated by resource. */
   changes(): Change[] {
     return [
       ...this.resources.values(),

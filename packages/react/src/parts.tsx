@@ -1,6 +1,6 @@
 'use client'
 
-import type { App, BuiltinParts, InferOut } from '@noda/core'
+import type { App, BuiltinParts, PartDataOf } from '@noda/core'
 import type { MessagePartWire } from '@noda/protocol'
 import type { ComponentType, ReactNode } from 'react'
 
@@ -12,7 +12,7 @@ type PartsOf<A> = A extends App<any> ? A['_types']['parts'] : never
  * part's schema (idea doc §36).
  */
 export type PartRenderers<A extends App<any>> = {
-  [K in keyof PartsOf<A> & string]?: ComponentType<InferOut<PartsOf<A>[K]['schema']>>
+  [K in keyof PartsOf<A> & string]?: ComponentType<PartDataOf<PartsOf<A>[K]>>
 } & {
   [K in keyof BuiltinParts]?: ComponentType<BuiltinParts[K]>
 } & {

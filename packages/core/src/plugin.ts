@@ -118,8 +118,13 @@ export type AppResources<Plugins extends readonly AnyPlugin[]> = UnionToIntersec
   { [I in keyof Plugins]: Plugins[I]['resources'] }[number]
 >
 
+/** Keyed by the namespaced name a part actually carries: `todos.progress`. */
 export type AppParts<Plugins extends readonly AnyPlugin[]> = UnionToIntersection<
-  { [I in keyof Plugins]: Plugins[I]['parts'] }[number]
+  {
+    [I in keyof Plugins]: {
+      [K in keyof Plugins[I]['parts'] & string as `${Plugins[I]['id']}.${K}`]: Plugins[I]['parts'][K]
+    }
+  }[number]
 >
 
 export type AppTopics<Plugins extends readonly AnyPlugin[]> = UnionToIntersection<

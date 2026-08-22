@@ -1,0 +1,148 @@
+import {
+  actionsWith,
+  composeActionContext,
+  definePlugin,
+  defineResource,
+  storeContext,
+  threadContext,
+  type ContextProvider,
+} from '@noda/core'
+import { z } from 'zod'
+import { todoParts } from './parts'
+import { resourceRef, TodoSchema, TodoStatusSchema, type Todo } from './schema'
+import { createTodoStore, type TodoStore } from './store'
+import { validatedChunks, type TodoInference } from './inference'
+
+/**
+ * The Todo plugin. Note what it does NOT import: no TanStack Start, no React,
+ * no ws, no Node HTTP, no AI SDK. That is the portability test (idea doc §44).
+ */
+export interface TodosPluginOptions {
+  /** The app supplies the intelligence stack; the plugin only knows the shape. */
+  inference: ContextProvider<{ inference: TodoInference }>
+}
+
+export function createTodosPlugin({ inference }: TodosPluginOptions) {
+  // Two context shapes: most actions need only the store; execute also needs a
+  // thread to narrate into and whatever inference the app injected.
+  const readWrite = actionsWith(storeContext<{ todos: TodoStore }>())
+  const executing = actionsWith(
+    composeActionContext(storeContext<{ todos: TodoStore }>(), threadContext(todoParts), inference),
+  )
+
+  const listTodos = readWrite({
+    describe: 'List every Todo, oldest first. Optionally filter by status.',
+    readonly: true,
+    input: z.object({ status: TodoStatusSchema.optional() }).optional(),
+    output: z.array(TodoSchema),
+    execute: (input, ctx) => ctx.store.todos.list(input),
+  })
+
+  const getTodo = readWrite({
+    describe: 'Read one Todo by reference.',
+    readonly: true,
+    input: z.object({ todo: resourceRef('todo') }),
+    output: TodoSchema,
+    execute: async (input, ctx) => {
+      const todo = await ctx.store.todos.get(input.todo.id)
+      if (!todo) throw new Error(`No todo with id ${input.todo.id}`)
+      return todo
+    },
+  })
+
+  const createTodo = readWrite({
+    describe: 'Create a Todo. Use the shortest title that still makes sense.',
+    input: z.object({
+      title: z.string().min(1).max(200),
+      description: z.string().max(2000).optional(),
+    }),
+    output: z.object({ todo: TodoSchema }),
+    execute: async (input, ctx) => {
+      // Each Todo gets the thread its execution will be narrated in.
+      const todo = await ctx.store.todos.create({
+        title: input.title,
+        description: input.description,
+        threadId: `thread_${ctx.trace.invocationId}`,
+      })
+      return { todo }
+    },
+  })
+
+  const executeTodo = executing({
+    describe: 'Execute a Todo and narrate the work as it happens.',
+    input: z.object({ todo: resourceRef('todo') }),
+    output: z.object({ todo: TodoSchema, summary: z.string() }),
+    execute: async (input, ctx) => {
+      const existing = await ctx.store.todos.get(input.todo.id)
+      if (!existing) throw new Error(`No todo with id ${input.todo.id}`)
+
+      // Ordinary domain code. The status change reaches every subscribed client
+      // without this action publishing anything (brief §9).
+      let todo: Todo = await ctx.store.todos.update(existing.id, { status: 'running' })
+
+      const progressId = ctx.thread.partId()
+      await ctx.thread.write(
+        todoParts.progress({ todoId: todo.id, progress: 0.05, message: 'Starting task' }, { id: progressId }),
+      )
+
+      let summary = ''
+      try {
+        const source = await ctx.inference.executeTodo(todo)
+
+        for await (const chunk of validatedChunks(source)) {
+          ctx.signal.throwIfAborted()
+
+          if (chunk.type === 'progress') {
+            // One part updated in place, so the thread shows a moving bar
+            // rather than a wall of progress rows.
+            await ctx.thread.write(
+              todoParts.progress(
+                { todoId: todo.id, progress: chunk.progress, message: chunk.message },
+                { id: progressId },
+              ),
+            )
+          } else {
+            summary = chunk.summary
+            await ctx.thread.write(todoParts.result({ todoId: todo.id, summary }))
+          }
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        await ctx.store.todos.update(todo.id, { status: 'failed' })
+        await ctx.thread.write(todoParts.failure({ todoId: todo.id, message }))
+        throw error
+      }
+
+      todo = await ctx.store.todos.update(todo.id, { status: 'completed', summary })
+      return { todo, summary }
+    },
+  })
+
+  const deleteTodo = readWrite({
+    describe: 'Delete a Todo permanently. Confirm with the user before calling this.',
+    input: z.object({ todo: resourceRef('todo') }),
+    output: z.object({ deleted: z.literal(true) }),
+    execute: async (input, ctx) => {
+      await ctx.store.todos.delete(input.todo.id)
+      return { deleted: true as const }
+    },
+  })
+
+  return definePlugin({
+    id: 'todos',
+    store: ({ principal }) => createTodoStore({ organizationId: principal.orgId }),
+    resources: {
+      todo: defineResource({ schema: TodoSchema, key: 'id', describe: 'A unit of work to be done.' }),
+    },
+    parts: todoParts,
+    actions: {
+      list: listTodos,
+      get: getTodo,
+      create: createTodo,
+      execute: executeTodo,
+      delete: deleteTodo,
+    },
+  })
+}
+
+export type TodosPlugin = ReturnType<typeof createTodosPlugin>

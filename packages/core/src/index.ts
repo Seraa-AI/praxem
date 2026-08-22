@@ -1,12 +1,28 @@
 // Type model (brief §2)
-export { defineAction } from './action'
-export type { Action, ActionDefinition, ActionInputOf, ActionOutputOf, ActionRecord } from './action'
+export { actionsWith, defineAction } from './action'
+export type {
+  Action,
+  ActionDefinition,
+  ActionInputOf,
+  ActionOutputOf,
+  ActionRecord,
+  FacilitiesOf,
+} from './action'
 
-export { defineResource, refKey, refOf, resourceRef } from './resource'
+export { defineResource, refKey, refOf } from './resource'
 export type { Resource, ResourceDefinition, ResourceEntity, ResourceRef } from './resource'
 
 export { definePart } from './part'
-export type { BuiltinParts, Part, PartCategory, PartDefinition, PartRecord, PartWrite } from './part'
+export type {
+  BuiltinParts,
+  Part,
+  PartCategory,
+  PartDataOf,
+  PartDefinition,
+  PartInputOf,
+  PartRecord,
+  PartWrite,
+} from './part'
 
 export { defineTopic, defaultTopicScheme, topicCallers } from './topics'
 export type { TopicBuilder, TopicCallers, TopicDefinition, TopicRecord, TopicScheme } from './topics'

@@ -6,7 +6,7 @@ import type { PartRecord } from './part'
 import type { Principal, RuntimeEnv, TraceMeta } from './context'
 import type { ThreadStore, ThreadWrite, ThreadWriter } from './thread'
 import type { TopicScheme } from './topics'
-import { ChangeSet, trackStores, type StoreRecord } from './store'
+import { ChangeSet, trackStores, type Change, type StoreRecord } from './store'
 import { defaultTopicScheme } from './topics'
 import { nullThreadWriter } from './thread'
 import { validate, ValidationError } from './schema'
@@ -30,6 +30,18 @@ export interface RuntimeOptions {
   topics?: TopicScheme
   /** Ids for invocations, messages and parts. Injected so tests stay deterministic. */
   newId?: (prefix: string) => string
+  /**
+   * When resource changes reach subscribers.
+   *
+   * `on-commit` (default) publishes each mutation as it commits, so a client
+   * watching a Todo sees pending -> running -> completed while a long action is
+   * still running (idea doc §31-32). Nothing uncommitted is published: the store
+   * write has already happened when the change is announced.
+   *
+   * `on-success` holds every change until the action returns — the right choice
+   * for a transactional store, where nothing is durable until commit (brief §9).
+   */
+  projection?: 'on-commit' | 'on-success'
 }
 
 export interface InvokeOptions {
@@ -89,6 +101,12 @@ export class Runtime {
 
     const parsed = action.input ? await validateOrThrow(action.input, input) : undefined
     const changeSet = new ChangeSet()
+    const projection = this.options.projection ?? 'on-commit'
+    if (projection === 'on-commit') {
+      changeSet.onCommit((change) => {
+        void this.projectChange(change)
+      })
+    }
     const controller = new AbortController()
     options.signal?.addEventListener('abort', () => controller.abort(options.signal?.reason))
 
@@ -124,32 +142,37 @@ export class Runtime {
 
     if (action.output) output = await validateOrThrow(action.output, output)
 
-    await this.project(changeSet)
+    if (projection === 'on-success') await this.project(changeSet)
     return { output: output as T, changes: changeSet.changes() }
   }
 
-  /** Publish everything the invocation touched, after it succeeded (brief §9). */
+  /** Publish everything the invocation touched (brief §9). */
   private async project(changeSet: ChangeSet): Promise<void> {
-    for (const change of changeSet.changes()) {
-      if (change.kind === 'updated') {
-        await this.publish(this.topics.resource(change.ref.type, change.ref.id), {
-          t: 'resource.updated',
-          resource: change.ref,
-          data: change.data,
-        })
-      } else if (change.kind === 'deleted') {
-        await this.publish(this.topics.resource(change.ref.type, change.ref.id), {
-          t: 'resource.deleted',
-          resource: change.ref,
-        })
-      } else {
-        await this.publish(this.topics.collection(change.collection, change.key), {
-          t: 'collection.invalidated',
-          collection: change.collection,
-          ...(change.key ? { key: change.key } : {}),
-        })
-      }
+    for (const change of changeSet.changes()) await this.projectChange(change)
+  }
+
+  /** Publish one change to the topic its resource or collection projects onto. */
+  private async projectChange(change: Change): Promise<void> {
+    if (change.kind === 'updated') {
+      await this.publish(this.topics.resource(change.ref.type, change.ref.id), {
+        t: 'resource.updated',
+        resource: change.ref,
+        data: change.data,
+      })
+      return
     }
+    if (change.kind === 'deleted') {
+      await this.publish(this.topics.resource(change.ref.type, change.ref.id), {
+        t: 'resource.deleted',
+        resource: change.ref,
+      })
+      return
+    }
+    await this.publish(this.topics.collection(change.collection, change.key), {
+      t: 'collection.invalidated',
+      collection: change.collection,
+      ...(change.key ? { key: change.key } : {}),
+    })
   }
 
   publish(topic: Topic, frame: ServerFrame): Promise<void> {
