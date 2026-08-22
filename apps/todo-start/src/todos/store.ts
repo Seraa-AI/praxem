@@ -21,7 +21,9 @@ export type TodoStore = ResourceStore<Todo, TodoQuery, CreateTodo, Partial<Todo>
 const byOrg = new Map<string, Map<string, Todo>>()
 let counter = 0
 
-export function createTodoStore({ organizationId }: { organizationId: string }): { todos: TodoStore } {
+export function createTodoStore({ organizationId }: { organizationId: string }): {
+  todos: TodoStore
+} {
   const todos = byOrg.get(organizationId) ?? new Map<string, Todo>()
   byOrg.set(organizationId, todos)
 
@@ -50,7 +52,12 @@ export function createTodoStore({ organizationId }: { organizationId: string }):
     async update(id, patch) {
       const current = todos.get(id)
       if (!current) throw new Error(`No todo with id ${id}`)
-      const next: Todo = { ...current, ...patch, id: current.id, updatedAt: new Date().toISOString() }
+      const next: Todo = {
+        ...current,
+        ...patch,
+        id: current.id,
+        updatedAt: new Date().toISOString(),
+      }
       todos.set(id, next)
       return next
     },

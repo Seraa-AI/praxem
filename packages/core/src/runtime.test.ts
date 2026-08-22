@@ -1,0 +1,310 @@
+import { beforeEach, describe, expect, it } from 'vitest'
+import { z } from 'zod'
+import type { ServerFrame } from '@noda/protocol'
+import { actionsWith, defineAction } from './action'
+import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
+import { composeActionContext, createContextProvider, storeContext, threadContext } from './context'
+import { definePart } from './part'
+import { defineApp, definePlugin } from './plugin'
+import { defineResource } from './resource'
+import { createRuntime, type Runtime, type RuntimeOptions } from './runtime'
+import { resourceStore, type ResourceStore } from './store'
+import { createThreadRuntime } from './thread-runtime'
+
+const NoteSchema = z.object({ id: z.string(), title: z.string(), status: z.string() })
+type Note = z.infer<typeof NoteSchema>
+
+const parts = {
+  progress: definePart({ schema: z.object({ step: z.number() }) }),
+}
+
+// Persisted outside the factory: the runtime builds stores per invocation, so
+// a factory-local Map would give every call its own empty database.
+const notes = new Map<string, Note>()
+let counter = 0
+
+function createNoteStore() {
+  const impl: ResourceStore<Note, unknown, { title: string }, Partial<Note>> = {
+    async get(id) {
+      return notes.get(id) ?? null
+    },
+    async list() {
+      return [...notes.values()]
+    },
+    async create(data) {
+      const note: Note = { id: `note_${++counter}`, title: data.title, status: 'pending' }
+      notes.set(note.id, note)
+      return note
+    },
+    async update(id, patch) {
+      const current = notes.get(id)
+      if (!current) throw new Error(`No note ${id}`)
+      const next = { ...current, ...patch }
+      notes.set(id, next)
+      return next
+    },
+    async delete(id) {
+      notes.delete(id)
+    },
+  }
+
+  return { notes: resourceStore('note', impl) }
+}
+
+/** Stands in for any inference stack — the runtime never learns what it is. */
+const inference = createContextProvider(() => ({
+  steps: async function* () {
+    yield 1
+    yield 2
+  },
+}))
+
+const store = storeContext<ReturnType<typeof createNoteStore>>()
+
+function buildApp() {
+  const write = actionsWith(store)
+  const run = actionsWith(composeActionContext(store, threadContext(parts), inference))
+
+  const plugin = definePlugin({
+    id: 'notes',
+    store: createNoteStore,
+    resources: { note: defineResource({ schema: NoteSchema, key: 'id' }) },
+    parts,
+    actions: {
+      create: write({
+        input: z.object({ title: z.string().min(1) }),
+        output: z.object({ note: NoteSchema }),
+        execute: async (input, ctx) => ({ note: await ctx.store.notes.create(input) }),
+      }),
+      run: run({
+        describe: 'Work through a note, reporting progress.',
+        input: z.object({ id: z.string() }),
+        execute: async (input, ctx) => {
+          await ctx.store.notes.update(input.id, { status: 'running' })
+          for await (const step of ctx.steps()) {
+            await ctx.thread.write(parts.progress({ step }))
+          }
+          return ctx.store.notes.update(input.id, { status: 'done' })
+        },
+      }),
+      boom: write({
+        input: z.object({ id: z.string() }),
+        execute: async () => {
+          throw new Error('nope')
+        },
+      }),
+    },
+  })
+
+  return defineApp({ plugins: [plugin] })
+}
+
+function setup(options: Partial<RuntimeOptions> = {}): {
+  runtime: Runtime
+  frames: Array<[string, ServerFrame]>
+} {
+  const backplane = createMemoryBackplane()
+  const frames: Array<[string, ServerFrame]> = []
+  const recording = {
+    publish: async (topic: string, frame: ServerFrame) => {
+      frames.push([topic, frame])
+      await backplane.publish(topic, frame)
+    },
+    subscribe: backplane.subscribe.bind(backplane),
+  }
+
+  const runtime = createRuntime({
+    app: buildApp(),
+    backplane: recording,
+    threads: createMemoryThreadStore(),
+    ...options,
+  })
+
+  return { runtime, frames }
+}
+
+const principal = { orgId: 'test' }
+
+beforeEach(() => {
+  notes.clear()
+  counter = 0
+})
+
+describe('actions', () => {
+  it('namespaces ids and describes actions for a model', () => {
+    const { runtime } = setup()
+    expect(runtime.manifest().map((entry) => entry.id)).toEqual([
+      'notes.create',
+      'notes.run',
+      'notes.boom',
+    ])
+  })
+
+  it('validates input before the action runs', async () => {
+    const { runtime } = setup()
+    await expect(runtime.invoke('notes.create', { title: '' }, { principal })).rejects.toThrow(
+      /title/,
+    )
+  })
+
+  it('rejects unknown actions', async () => {
+    const { runtime } = setup()
+    await expect(runtime.invoke('notes.nope', {}, { principal })).rejects.toThrow(/Unknown action/)
+  })
+})
+
+describe('projection', () => {
+  it('publishes a resource snapshot and invalidates its collection on create', async () => {
+    const { runtime, frames } = setup()
+    await runtime.invoke('notes.create', { title: 'first' }, { principal })
+
+    expect(frames.map(([topic, frame]) => `${frame.t} ${topic}`)).toEqual([
+      'resource.updated resource/note/note_1',
+      'collection.invalidated collection/note.list',
+    ])
+  })
+
+  it('publishes each mutation as it commits, not only at the end', async () => {
+    const { runtime, frames } = setup()
+    const created = await runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { title: 'x' },
+      { principal },
+    )
+    frames.length = 0
+
+    await runtime.invoke('notes.run', { id: created.output.note.id }, { principal })
+
+    // running -> done, so a watcher sees the intermediate state (idea doc §32).
+    const statuses = frames
+      .filter(([, frame]) => frame.t === 'resource.updated')
+      .map(([, frame]) => (frame.t === 'resource.updated' ? (frame.data as Note).status : ''))
+    expect(statuses).toEqual(['running', 'done'])
+  })
+
+  it('holds every change until success when projection is on-success', async () => {
+    const { runtime, frames } = setup({ projection: 'on-success' })
+    const created = await runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { title: 'x' },
+      { principal },
+    )
+    frames.length = 0
+
+    await runtime.invoke('notes.run', { id: created.output.note.id }, { principal })
+
+    const statuses = frames
+      .filter(([, frame]) => frame.t === 'resource.updated')
+      .map(([, frame]) => (frame.t === 'resource.updated' ? (frame.data as Note).status : ''))
+    expect(statuses).toEqual(['done'])
+  })
+
+  it('publishes nothing when an action fails without touching a store', async () => {
+    const { runtime, frames } = setup()
+    await expect(runtime.invoke('notes.boom', { id: 'note_1' }, { principal })).rejects.toThrow(
+      'nope',
+    )
+    expect(frames).toEqual([])
+  })
+})
+
+describe('threads', () => {
+  it('records a user message, then narrates the work into an assistant message', async () => {
+    const { runtime } = setup()
+    const threads = createThreadRuntime(runtime)
+    const created = await runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { title: 'x' },
+      { principal },
+    )
+
+    await threads.send({
+      threadId: 'thread_1',
+      principal,
+      message: {
+        parts: [
+          { type: 'resource', resource: { type: 'note', id: created.output.note.id } },
+          { type: 'command', action: 'notes.run', input: { id: created.output.note.id } },
+        ],
+      },
+    })
+
+    const events = await runtime.threadStore.readFrom('thread_1')
+    const names = events.map(({ event }) =>
+      event.type === 'message.part' ? event.part.name : event.type,
+    )
+
+    expect(names).toEqual([
+      'message.started',
+      'resource',
+      'command',
+      'message.completed',
+      'message.started',
+      'action',
+      'notes.progress',
+      'notes.progress',
+      'action',
+      'message.completed',
+    ])
+  })
+
+  it('rejects a part payload that does not match its schema', async () => {
+    const { runtime } = setup()
+    const writer = runtime.threadWriter('thread_2', 'msg_1')
+    await expect(
+      writer.write({ type: 'notes.progress', data: { step: 'not a number' } }),
+    ).rejects.toThrow(/Invalid payload for part "notes.progress"/)
+  })
+
+  it('accumulates text deltas into one part, so each event is a full snapshot', async () => {
+    const { runtime } = setup()
+    const writer = runtime.threadWriter('thread_3', 'msg_1')
+    const id = writer.partId()
+    await writer.text('Hel', { id })
+    await writer.text('lo', { id })
+
+    const events = await runtime.threadStore.readFrom('thread_3')
+    const texts = events.flatMap(({ event }) =>
+      event.type === 'message.part' ? [event.part.data] : [],
+    )
+    expect(texts).toEqual([{ text: 'Hel' }, { text: 'Hello' }])
+  })
+})
+
+describe('context composition', () => {
+  it('gives an action only the facilities it composed', async () => {
+    const bare = defineAction({
+      execute: (_input, ctx) => {
+        // Base facilities are always present; nothing else is.
+        expect(ctx.principal.orgId).toBe('test')
+        expect(Object.keys(ctx).sort()).toEqual(['invoke', 'principal', 'signal', 'trace'])
+        return true
+      },
+    })
+
+    const app = defineApp({ plugins: [definePlugin({ id: 'bare', actions: { check: bare } })] })
+    const runtime = createRuntime({
+      app,
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+    })
+
+    await expect(runtime.invoke('bare.check', undefined, { principal })).resolves.toMatchObject({
+      output: true,
+    })
+  })
+
+  it('writes to a no-op thread outside a thread, so the action stays reusable', async () => {
+    const { runtime } = setup()
+    const created = await runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { title: 'x' },
+      { principal },
+    )
+
+    // Same action the thread runtime invokes — called directly here.
+    await expect(
+      runtime.invoke('notes.run', { id: created.output.note.id }, { principal }),
+    ).resolves.toMatchObject({ output: { status: 'done' } })
+  })
+})

@@ -1,64 +1,108 @@
-# ai-runtime-framework
+# Noda
 
-An AI-first application framework — like tRPC or GraphQL, but the schema is designed for
-models as much as for humans. You define **actions** once; the UI calls them type-safely,
-and a model can discover and call the same actions through the same manifest.
+**AI SDKs solve inference. Noda solves the application around it.**
+
+Noda provides the application primitives around AI — actions, resources, threads,
+typed parts, realtime projection and typed clients. Bring your own model stack.
+
+Noda does **not** provide models, model routing, prompt APIs, agents, embeddings,
+vector stores or inference providers. It never imports one.
+
+## The model
+
+```text
+Resource   what exists and has stable identity
+Action     a self-contained unit of domain work
+Thread     the durable interaction around that work
+Part       typed content rendered inside a message
+Topic      a live projection scope
+Context    the facilities available while an action executes
+Plugin     a unit of domain capability
+```
 
 ## Workspace
 
-| Path             | Package             | What it is                                         |
-| ---------------- | ------------------- | -------------------------------------------------- |
-| `packages/core`  | `@ai-runtime/core`  | Runtime: actions, dispatch, manifest, transports   |
-| `packages/react` | `@ai-runtime/react` | React provider + hooks                             |
-| `apps/taskstack` | `taskstack`         | First app on the framework (Next.js 15 App Router) |
-
-## Commands
+| Path                | Package          | What it is                                                |
+| ------------------- | ---------------- | --------------------------------------------------------- |
+| `packages/core`     | `@noda/core`     | Plugins, actions, resources, parts, threads, projection   |
+| `packages/protocol` | `@noda/protocol` | Wire frames, codec, error codes                           |
+| `packages/client`   | `@noda/client`   | Normalized cache, topic manager, thread state, transports |
+| `packages/react`    | `@noda/react`    | Provider, hooks, typed part rendering                     |
+| `packages/node-ws`  | `@noda/node-ws`  | Node `/_ai` upgrade handling and socket sessions          |
+| `apps/todo-start`   | `todo-start`     | Reference app on TanStack Start + Node                    |
 
 ```bash
 pnpm install
-pnpm dev        # all packages in watch mode + taskstack on :3000
+pnpm dev        # packages in watch mode + todo-start on :3010
 pnpm build
 pnpm test
 pnpm typecheck
 ```
 
-## Current shape (provisional)
-
-The API below is a **placeholder seam** so the workspace builds end to end. The real design
-replaces it — the three primitives (action / runtime / client) are what it plugs into.
+## What a plugin looks like
 
 ```ts
-// server
-const action = actionsFor<Ctx>()
+const executing = actionsWith(
+  composeActionContext(storeContext<TodoStores>(), threadContext(todoParts), inference),
+)
 
-export const runtime = createRuntime({
-  createContext: () => ({ store }),
-  actions: {
-    addTask: action({
-      describe: 'Add a new task to the stack.', // the model reads this
-      input: z.object({ title: z.string().min(1) }), // any Standard Schema validator
-      handler: ({ input, context }) => context.ctx.store.add(input.title),
-    }),
+const executeTodo = executing({
+  describe: 'Execute a Todo and narrate the work as it happens.',
+  input: z.object({ todo: resourceRef('todo') }),
+  output: z.object({ todo: TodoSchema, summary: z.string() }),
+  execute: async (input, ctx) => {
+    const todo = await ctx.store.todos.update(input.todo.id, { status: 'running' })
+
+    for await (const chunk of validatedChunks(await ctx.inference.executeTodo(todo))) {
+      await ctx.thread.write(todoParts.progress({ todoId: todo.id, ...chunk }))
+    }
+
+    return { todo: await ctx.store.todos.update(todo.id, { status: 'completed' }), summary }
   },
 })
-
-// one HTTP endpoint for the whole app
-export const GET = (req: Request) => runtime.handleRequest(req) // -> action manifest
-export const POST = (req: Request) => runtime.handleRequest(req) // -> { result } | { error }
 ```
 
-```tsx
-// client
-const addTask = useAction<TaskStackActions, 'addTask'>('addTask')
-await addTask.run({ title: 'ship it' })
-```
+No `ctx.publish()`, no cache invalidation, no socket sends. The store mutation is
+recorded and projected to every subscriber; the thread write is validated, persisted
+and streamed. `ctx.inference` is whatever the **application** injected — the runtime
+has no idea what it is.
 
-Every action carries `describe` (natural language, required) and `readonly` (may a model
-call it unattended?), and every call carries a `caller` — `{ type: 'user' }` or
-`{ type: 'model' }`. Those three fields are what make the surface AI-first rather than a
-plain RPC layer.
+## Invariants worth keeping
 
-## Not built yet
+1. **Actions return results, never continuations.** The same action works from a
+   thread, a direct call or a job. Outside a thread the writer is a no-op sink.
+2. **Context is composed, not declared.** `actionsWith(composeActionContext(...))`
+   gives compile-time failure when an action reaches for a facility it wasn't given.
+3. **Nothing uncommitted is published.** Changes project at commit boundaries by
+   default (`projection: 'on-commit'`), or at action end for transactional stores.
+4. **The app owns its topic vocabulary.** The protocol treats a topic as an opaque
+   string; the runtime derives identity topics from declared resources.
+5. **Plugins know nothing about transport.** No TanStack, no `ws`, no Node HTTP,
+   no React, no AI SDK anywhere in `src/todos`.
+6. **Validate at both ends.** Part payloads are checked against their schema before
+   they are persisted, and again before the client renders them.
 
-JSON Schema emission for tool definitions, streaming, caching/invalidation in
-`useActionValue`, auth/middleware, confirmation flow for non-readonly model calls.
+## Transport split
+
+| Transport | Carries                                                                  |
+| --------- | ------------------------------------------------------------------------ |
+| HTTP      | Canonical reads, ordinary request/response actions                       |
+| WebSocket | Threads, message parts, topic membership, resource updates, cancellation |
+
+One socket per client, many logical topics multiplexed over it.
+
+## Spike status
+
+Working end to end in `apps/todo-start`:
+
+- create / list / read over HTTP, with server-side validation
+- execute inside a thread, streaming typed progress parts
+- automatic resource projection — a second client watching a Todo sees
+  `pending → running → completed` without joining the thread
+- disconnect mid-run and replay from a cursor with no duplicates
+- collection invalidation answered by a canonical refetch
+- a deliberately fake inference stack, swappable in one file
+
+Not built yet: Redis persistence and backplane (the in-memory implementations sit
+behind the interfaces they'll replace), a production Node server for `vite build`
+output, approvals/human-pause parts, and permissions beyond a minimal principal.

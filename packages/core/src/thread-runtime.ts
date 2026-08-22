@@ -57,7 +57,10 @@ export class ThreadRuntime {
       const failure =
         error instanceof RuntimeError
           ? { code: error.code, message: error.message }
-          : { code: 'internal' as const, message: error instanceof Error ? error.message : String(error) }
+          : {
+              code: 'internal' as const,
+              message: error instanceof Error ? error.message : String(error),
+            }
       await this.runtime.emitThreadEvent(threadId, {
         type: 'message.failed',
         messageId: assistantMessageId,
@@ -79,7 +82,11 @@ export class ThreadRuntime {
 
   private async writeUserMessage(threadId: string, message: OutboundMessage): Promise<void> {
     const messageId = this.runtime.id('msg')
-    await this.runtime.emitThreadEvent(threadId, { type: 'message.started', messageId, role: 'user' })
+    await this.runtime.emitThreadEvent(threadId, {
+      type: 'message.started',
+      messageId,
+      role: 'user',
+    })
 
     for (const part of message.parts) {
       await this.runtime.emitThreadEvent(threadId, {
@@ -106,7 +113,11 @@ export class ThreadRuntime {
 
     // The `action` part is updated in place, so clients render one row that
     // transitions running -> completed rather than three stacked rows.
-    await writer.write({ id: partId, type: 'action', data: { actionId: command.action, status: 'running', callId } })
+    await writer.write({
+      id: partId,
+      type: 'action',
+      data: { actionId: command.action, status: 'running', callId },
+    })
 
     try {
       const { output } = await this.runtime.invoke(command.action, command.input, {

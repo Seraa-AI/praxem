@@ -10,35 +10,31 @@ So the Todo app proves resources, actions, threads, typed parts, realtime projec
 
 A user can:
 
-* create a Todo
-* list/read Todos over HTTP
-* open a Todo
-* execute a Todo inside a thread
-* watch the thread while work happens
-* watch Todo state update elsewhere in the application
-* delete a Todo
-* reconnect while an execution is running
-* use any AI provider/library inside `todos.execute`
+- create a Todo
+- list/read Todos over HTTP
+- open a Todo
+- execute a Todo inside a thread
+- watch the thread while work happens
+- watch Todo state update elsewhere in the application
+- delete a Todo
+- reconnect while an execution is running
+- use any AI provider/library inside `todos.execute`
 
 Example Todo:
 
 ```ts
 type Todo = {
-  id: string;
-  title: string;
-  description?: string;
+  id: string
+  title: string
+  description?: string
 
-  status:
-    | "pending"
-    | "running"
-    | "completed"
-    | "failed";
+  status: 'pending' | 'running' | 'completed' | 'failed'
 
-  threadId: string;
+  threadId: string
 
-  createdAt: string;
-  updatedAt: string;
-};
+  createdAt: string
+  updatedAt: string
+}
 ```
 
 ---
@@ -136,7 +132,7 @@ This should be the central declaration.
 
 ```ts
 export const todos = definePlugin({
-  id: "todos",
+  id: 'todos',
 
   store: ({ organizationId }) =>
     createTodoStore({
@@ -147,7 +143,7 @@ export const todos = definePlugin({
   resources: {
     todo: defineResource({
       schema: TodoSchema,
-      key: "id",
+      key: 'id',
     }),
   },
 
@@ -180,7 +176,7 @@ export const todos = definePlugin({
     execute: executeTodo,
     delete: deleteTodo,
   },
-});
+})
 ```
 
 Notice what's **not** here:
@@ -204,13 +200,13 @@ That's deliberate.
 ```ts
 export const app = defineApp({
   plugins: [todos],
-});
+})
 ```
 
 Now:
 
 ```ts
-type App = typeof app;
+type App = typeof app
 ```
 
 should be enough to derive the client contract.
@@ -239,8 +235,8 @@ The resource declaration:
 ```ts
 defineResource({
   schema: TodoSchema,
-  key: "id",
-});
+  key: 'id',
+})
 ```
 
 gives Noda a canonical identity:
@@ -254,9 +250,9 @@ Internally:
 
 ```ts
 type ResourceRef = {
-  type: "todo";
-  id: string;
-};
+  type: 'todo'
+  id: string
+}
 ```
 
 This identity powers:
@@ -328,7 +324,7 @@ GET /api/todos/:id
 The React route can use TanStack Start normally.
 
 ```ts
-const todos = await todoRepository.list();
+const todos = await todoRepository.list()
 ```
 
 or eventually:
@@ -348,13 +344,13 @@ It's that whatever returns resources can normalize them into the Noda client cac
 ```ts
 const client = createClient<typeof app>({
   http: httpTransport({
-    baseUrl: "/api",
+    baseUrl: '/api',
   }),
 
   realtime: websocketTransport({
-    url: "/_noda",
+    url: '/_noda',
   }),
-});
+})
 ```
 
 The developer doesn't need two mental APIs.
@@ -417,7 +413,7 @@ Collections reference identities:
 So:
 
 ```ts
-useResource("todo", "123")
+useResource('todo', '123')
 ```
 
 subscribes to:
@@ -481,7 +477,7 @@ Action:
 
 ```ts
 const createTodo = defineAction({
-  id: "todos.create",
+  id: 'todos.create',
 
   input: z.object({
     title: z.string().min(1),
@@ -496,12 +492,12 @@ const createTodo = defineAction({
     const todo = await ctx.store.todos.create({
       title: input.title,
       description: input.description,
-      status: "pending",
-    });
+      status: 'pending',
+    })
 
-    return { todo };
+    return { todo }
   },
-});
+})
 ```
 
 Plugin author does exactly the domain work.
@@ -530,11 +526,11 @@ into an invocation-local change set:
 {
   resources: [
     {
-      type: "todo",
+      type: 'todo',
       id: todo.id,
-      operation: "create",
+      operation: 'create',
       value: todo,
-    }
+    },
   ]
 }
 ```
@@ -618,7 +614,7 @@ client.todos.execute(...)
 Instead:
 
 ```ts
-const thread = client.thread(todo.threadId);
+const thread = client.thread(todo.threadId)
 ```
 
 Then:
@@ -627,25 +623,25 @@ Then:
 thread.send({
   parts: [
     {
-      type: "resource",
+      type: 'resource',
       resource: {
-        type: "todo",
+        type: 'todo',
         id: todo.id,
       },
     },
 
     {
-      type: "command",
-      action: "todos.execute",
+      type: 'command',
+      action: 'todos.execute',
       input: {
         todo: {
-          type: "todo",
+          type: 'todo',
           id: todo.id,
         },
       },
     },
   ],
-});
+})
 ```
 
 That becomes a durable user message.
@@ -735,27 +731,23 @@ Maybe this app uses Vercel AI SDK.
 Application defines:
 
 ```ts
-const inferenceContext =
-  defineContextProvider({
-    async resolve() {
-      return {
-        inference: {
-          streamTodo(todo: Todo) {
-            return executeUsingVercelAI(todo);
-          },
+const inferenceContext = defineContextProvider({
+  async resolve() {
+    return {
+      inference: {
+        streamTodo(todo: Todo) {
+          return executeUsingVercelAI(todo)
         },
-      };
-    },
-  });
+      },
+    }
+  },
+})
 ```
 
 Then:
 
 ```ts
-const executeTodoContext = composeActionContext(
-  inferenceContext,
-  threadContext(),
-);
+const executeTodoContext = composeActionContext(inferenceContext, threadContext())
 ```
 
 Action gets:
@@ -779,12 +771,12 @@ Something like:
 
 ```ts
 const executeTodo = defineAction({
-  id: "todos.execute",
+  id: 'todos.execute',
 
   context: executeTodoContext,
 
   input: z.object({
-    todo: resourceRef("todo"),
+    todo: resourceRef('todo'),
   }),
 
   output: z.object({
@@ -793,32 +785,30 @@ const executeTodo = defineAction({
   }),
 
   async execute(input, ctx) {
-    let todo =
-      await ctx.store.todos.get(input.todo.id);
+    let todo = await ctx.store.todos.get(input.todo.id)
 
     todo = await ctx.store.todos.update(todo.id, {
-      status: "running",
-    });
+      status: 'running',
+    })
 
     await ctx.thread.write(
       todos.parts.progress({
         todoId: todo.id,
         progress: 0.05,
-        message: "Starting task",
+        message: 'Starting task',
       }),
-    );
+    )
 
-    const source =
-      await ctx.inference.streamTodo(todo);
+    const source = await ctx.inference.streamTodo(todo)
 
     // more below...
 
     return {
       todo,
-      summary: "...",
-    };
+      summary: '...',
+    }
   },
-});
+})
 ```
 
 Still:
@@ -844,14 +834,14 @@ where:
 ```ts
 type ExecutionChunk =
   | {
-      type: "progress";
-      progress: number;
-      message: string;
+      type: 'progress'
+      progress: number
+      message: string
     }
   | {
-      type: "result";
-      summary: string;
-    };
+      type: 'result'
+      summary: string
+    }
 ```
 
 This could come from:
@@ -873,34 +863,30 @@ Noda doesn't care.
 Provider data is untrusted until validated.
 
 ```ts
-const ExecutionChunkSchema =
-  z.discriminatedUnion("type", [
-    z.object({
-      type: z.literal("progress"),
-      progress: z.number(),
-      message: z.string(),
-    }),
+const ExecutionChunkSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('progress'),
+    progress: z.number(),
+    message: z.string(),
+  }),
 
-    z.object({
-      type: z.literal("result"),
-      summary: z.string(),
-    }),
-  ]);
+  z.object({
+    type: z.literal('result'),
+    summary: z.string(),
+  }),
+])
 ```
 
 Then:
 
 ```ts
-const validated =
-  source.pipeThrough(
-    new TransformStream({
-      transform(chunk, controller) {
-        controller.enqueue(
-          ExecutionChunkSchema.parse(chunk),
-        );
-      },
-    }),
-  );
+const validated = source.pipeThrough(
+  new TransformStream({
+    transform(chunk, controller) {
+      controller.enqueue(ExecutionChunkSchema.parse(chunk))
+    },
+  }),
+)
 ```
 
 Now we have:
@@ -921,25 +907,25 @@ Then:
 
 ```ts
 for await (const chunk of streamIterator(validated)) {
-  if (chunk.type === "progress") {
+  if (chunk.type === 'progress') {
     await ctx.thread.write(
       todos.parts.progress({
         todoId: todo.id,
         progress: chunk.progress,
         message: chunk.message,
       }),
-    );
+    )
   }
 
-  if (chunk.type === "result") {
-    summary = chunk.summary;
+  if (chunk.type === 'result') {
+    summary = chunk.summary
 
     await ctx.thread.write(
       todos.parts.result({
         todoId: todo.id,
         summary,
       }),
-    );
+    )
   }
 }
 ```
@@ -959,8 +945,7 @@ The Thread runtime should also expose a Web API stream.
 For example:
 
 ```ts
-const stream =
-  client.thread(threadId).stream();
+const stream = client.thread(threadId).stream()
 ```
 
 returns:
@@ -974,12 +959,12 @@ where `AppThreadEvent` is inferred from the application graph.
 Now the low-level client can do:
 
 ```ts
-const reader = stream.getReader();
+const reader = stream.getReader()
 
 while (true) {
-  const { value, done } = await reader.read();
+  const { value, done } = await reader.read()
 
-  if (done) break;
+  if (done) break
 
   // value is parsed and typed
 }
@@ -1014,9 +999,9 @@ Something minimal:
 
 ```ts
 const ThreadPartFrame = z.object({
-  protocol: z.literal("noda/1"),
+  protocol: z.literal('noda/1'),
 
-  type: z.literal("thread.part"),
+  type: z.literal('thread.part'),
 
   threadId: z.string(),
   messageId: z.string(),
@@ -1027,7 +1012,7 @@ const ThreadPartFrame = z.object({
   sequence: z.number(),
 
   data: z.unknown(),
-});
+})
 ```
 
 The envelope tells us **how** to deliver.
@@ -1208,8 +1193,8 @@ Inside `todos.execute`:
 
 ```ts
 await ctx.store.todos.update(todo.id, {
-  status: "running",
-});
+  status: 'running',
+})
 ```
 
 Noda's store wrapper records:
@@ -1277,13 +1262,13 @@ After AI work:
 
 ```ts
 todo = await ctx.store.todos.update(todo.id, {
-  status: "completed",
-});
+  status: 'completed',
+})
 
 return {
   todo,
   summary,
-};
+}
 ```
 
 Thread runtime can also update the Action Part:
@@ -1363,35 +1348,29 @@ Ideally:
 ```tsx
 const thread = useThread({
   id: todo.threadId,
-});
+})
 ```
 
 returns:
 
 ```ts
 {
-  messages,
-  status,
-  send,
-  stop,
-  error
+  ;(messages, status, send, stop, error)
 }
 ```
 
 Then:
 
 ```tsx
-{thread.messages.map(message => (
-  <Message key={message.id}>
-    {message.parts.map(part => (
-      <PartRenderer
-        key={part.id}
-        part={part}
-        renderers={renderers}
-      />
-    ))}
-  </Message>
-))}
+{
+  thread.messages.map((message) => (
+    <Message key={message.id}>
+      {message.parts.map((part) => (
+        <PartRenderer key={part.id} part={part} renderers={renderers} />
+      ))}
+    </Message>
+  ))
+}
 ```
 
 ---
@@ -1401,20 +1380,19 @@ Then:
 Application:
 
 ```tsx
-const renderers =
-  definePartRenderers<typeof app>({
-    "todos.progress": TodoProgress,
-    "todos.result": TodoResult,
-  });
+const renderers = definePartRenderers<typeof app>({
+  'todos.progress': TodoProgress,
+  'todos.result': TodoResult,
+})
 ```
 
 `TodoProgress` receives:
 
 ```ts
 {
-  todoId: string;
-  progress: number;
-  message: string;
+  todoId: string
+  progress: number
+  message: string
 }
 ```
 
@@ -1423,7 +1401,7 @@ automatically inferred.
 If developer writes:
 
 ```tsx
-"todos.progess"
+'todos.progess'
 ```
 
 typo → compile error.
@@ -1438,9 +1416,9 @@ Wire data still gets runtime validation.
 
 ```tsx
 const todo = useResource({
-  type: "todo",
+  type: 'todo',
   id: todoId,
-});
+})
 ```
 
 Underneath:
@@ -1460,7 +1438,7 @@ So a component can be completely independent of the Thread.
 Something like:
 
 ```tsx
-const todos = useCollection("todos.list", {});
+const todos = useCollection('todos.list', {})
 ```
 
 Initial read:
@@ -1494,10 +1472,10 @@ Plugin code:
 
 ```ts
 const deleteTodo = defineAction({
-  id: "todos.delete",
+  id: 'todos.delete',
 
   input: z.object({
-    todo: resourceRef("todo"),
+    todo: resourceRef('todo'),
   }),
 
   output: z.object({
@@ -1505,13 +1483,13 @@ const deleteTodo = defineAction({
   }),
 
   async execute(input, ctx) {
-    await ctx.store.todos.delete(input.todo.id);
+    await ctx.store.todos.delete(input.todo.id)
 
     return {
       deleted: true,
-    };
+    }
   },
-});
+})
 ```
 
 ChangeSet:

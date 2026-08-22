@@ -6,7 +6,10 @@ export interface ResourceRef<Type extends string = string> {
   id: string
 }
 
-export interface ResourceDefinition<S extends StandardSchemaV1, K extends keyof InferOut<S> & string> {
+export interface ResourceDefinition<
+  S extends StandardSchemaV1,
+  K extends keyof InferOut<S> & string,
+> {
   schema: S
   /** Property holding the stable identity. Defaults to `id`. */
   key?: K
@@ -29,9 +32,10 @@ export interface Resource<
   readonly _entity: InferOut<S>
 }
 
-export function defineResource<S extends StandardSchemaV1, K extends keyof InferOut<S> & string = 'id' & keyof InferOut<S> & string>(
-  definition: ResourceDefinition<S, K>,
-): Resource<S, K, string> {
+export function defineResource<
+  S extends StandardSchemaV1,
+  K extends keyof InferOut<S> & string = 'id' & keyof InferOut<S> & string,
+>(definition: ResourceDefinition<S, K>): Resource<S, K, string> {
   return {
     kind: 'resource',
     type: '',

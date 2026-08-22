@@ -37,7 +37,11 @@ function TodoDetailPage() {
     thread.send({
       parts: [
         { type: 'resource', resource: { type: 'todo', id: todo.id } },
-        { type: 'command', action: 'todos.execute', input: { todo: { type: 'todo', id: todo.id } } },
+        {
+          type: 'command',
+          action: 'todos.execute',
+          input: { todo: { type: 'todo', id: todo.id } },
+        },
       ],
     })
   }

@@ -113,7 +113,9 @@ export class Runtime {
     const trace: TraceMeta = {
       invocationId: this.newId('inv'),
       ...options.trace,
-      ...(options.thread ? { threadId: options.thread.threadId, messageId: options.thread.messageId } : {}),
+      ...(options.thread
+        ? { threadId: options.thread.threadId, messageId: options.thread.messageId }
+        : {}),
     }
 
     const env = this.envFor(plugin, changeSet, {
@@ -276,7 +278,9 @@ export class Runtime {
 }
 
 /** Text deltas are the one write the runtime itself owns, so it narrows here. */
-function isTextWrite(part: ThreadWrite<PartRecord>): part is { type: 'text'; delta: string; id?: string } {
+function isTextWrite(
+  part: ThreadWrite<PartRecord>,
+): part is { type: 'text'; delta: string; id?: string } {
   return part.type === 'text' && 'delta' in part
 }
 

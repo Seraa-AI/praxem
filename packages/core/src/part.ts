@@ -47,7 +47,9 @@ export interface Part<S extends StandardSchemaV1 = StandardSchemaV1, Name extend
 /** definePlugin assigns names after the fact; the box keeps that off the public type. */
 const names = new WeakMap<object, { value: string }>()
 
-export function definePart<S extends StandardSchemaV1>(definition: PartDefinition<S>): Part<S, string> {
+export function definePart<S extends StandardSchemaV1>(
+  definition: PartDefinition<S>,
+): Part<S, string> {
   const box = { value: '' }
   const build = (data: InferIn<S>, options?: { id?: string }): PartWrite<InferIn<S>> => ({
     type: box.value,
@@ -82,7 +84,13 @@ export type PartInputOf<P> = P extends Part<infer S, any> ? InferIn<S> : never
 /** Built-in parts every thread can carry, regardless of plugin. */
 export interface BuiltinParts {
   text: { text: string }
-  action: { actionId: string; status: 'running' | 'completed' | 'failed'; callId: string; output?: unknown; error?: string }
+  action: {
+    actionId: string
+    status: 'running' | 'completed' | 'failed'
+    callId: string
+    output?: unknown
+    error?: string
+  }
   resource: { type: string; id: string }
   command: { action: string; input?: unknown }
 }

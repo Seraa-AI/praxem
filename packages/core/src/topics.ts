@@ -48,7 +48,10 @@ export interface TopicDefinition<S extends StandardSchemaV1 | undefined> {
   describe?: string
 }
 
-export interface TopicBuilder<S extends StandardSchemaV1 | undefined = any, Name extends string = string> {
+export interface TopicBuilder<
+  S extends StandardSchemaV1 | undefined = any,
+  Name extends string = string,
+> {
   readonly kind: 'topic'
   /** Assigned by `definePlugin` from the key in the `topics` map. */
   readonly name: Name

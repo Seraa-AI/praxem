@@ -24,7 +24,10 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
         body: JSON.stringify(input ?? null),
         ...(callOptions.signal ? { signal: callOptions.signal } : {}),
       })
-      const body = (await response.json()) as { data?: unknown; error?: { code: string; message: string } }
+      const body = (await response.json()) as {
+        data?: unknown
+        error?: { code: string; message: string }
+      }
       if (body.error) throw new ActionCallError(body.error.code, body.error.message)
       if (!response.ok) throw new ActionCallError('internal', `Request failed (${response.status})`)
       return body.data

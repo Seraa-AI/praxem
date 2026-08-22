@@ -61,7 +61,11 @@ export class Session {
     // Replay before acking, so a reconnecting client sees every event it missed
     // exactly once and in order (brief §14).
     const replayCursor = await this.replay(topic, cursor)
-    this.options.send({ t: 'topic.ready', topic, ...(replayCursor ? { cursor: replayCursor } : {}) })
+    this.options.send({
+      t: 'topic.ready',
+      topic,
+      ...(replayCursor ? { cursor: replayCursor } : {}),
+    })
   }
 
   private async replay(topic: Topic, cursor?: string): Promise<string | undefined> {

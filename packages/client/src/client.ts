@@ -10,7 +10,12 @@ import { defaultTopicScheme, validate } from '@noda/core'
 import type { OutboundMessage, ServerFrame, ThreadEvent } from '@noda/protocol'
 import { NormalizedCache } from './cache'
 import { applyThreadEvent, emptyThreadState, type ThreadState } from './thread-state'
-import { TopicManager, type HttpTransport, type RealtimeStatus, type RealtimeTransport } from './transport'
+import {
+  TopicManager,
+  type HttpTransport,
+  type RealtimeStatus,
+  type RealtimeTransport,
+} from './transport'
 
 type AppTypes<A> = A extends App<any> ? A['_types'] : never
 type ActionsOf<A> = AppTypes<A>['actions']
@@ -79,13 +84,17 @@ export class Client<A extends App<any>> {
   private readonly topicManager: TopicManager | undefined
   private readonly threads = new Map<string, ThreadState>()
   private readonly threadListeners = new Map<string, Set<(state: ThreadState) => void>>()
-  private readonly eventListeners = new Map<string, Set<(event: ThreadEvent, cursor: string) => void>>()
+  private readonly eventListeners = new Map<
+    string,
+    Set<(event: ThreadEvent, cursor: string) => void>
+  >()
 
   constructor(private readonly options: ClientOptions) {
     this.topics = options.topics ?? defaultTopicScheme
     this.actions = new Proxy({} as ActionCallers<A>, {
-      get: (_target, actionId: string) => (input: unknown, callOptions?: { signal?: AbortSignal }) =>
-        this.options.http.call(actionId, input, callOptions),
+      get:
+        (_target, actionId: string) => (input: unknown, callOptions?: { signal?: AbortSignal }) =>
+          this.options.http.call(actionId, input, callOptions),
     })
 
     if (options.realtime) {
@@ -135,7 +144,8 @@ export class Client<A extends App<any>> {
   collection<T>(name: string, source: CollectionSource<T>): CollectionHandle<T> {
     const refetch = async (): Promise<T[]> => {
       const data = (await this.options.http.call(source.action, source.input)) as T[]
-      const keyOf = source.keyOf ?? ((entity: T) => String((entity as Record<string, unknown>)['id']))
+      const keyOf =
+        source.keyOf ?? ((entity: T) => String((entity as Record<string, unknown>)['id']))
       this.cache.writeCollection(name, source.type, data, (entity) => keyOf(entity as T))
       return data
     }
@@ -219,7 +229,11 @@ export class Client<A extends App<any>> {
    * Wire payloads are untrusted until validated against the part schema the app
    * declared (brief §26). An invalid part is dropped rather than rendered.
    */
-  private async applyThreadFrame(threadId: string, event: ThreadEvent, cursor: string): Promise<void> {
+  private async applyThreadFrame(
+    threadId: string,
+    event: ThreadEvent,
+    cursor: string,
+  ): Promise<void> {
     let checked = event
     if (event.type === 'message.part') {
       const part = this.options.parts?.[event.part.name]

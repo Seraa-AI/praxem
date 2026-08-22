@@ -28,7 +28,10 @@ export interface ThreadStore {
   /** Append one event and return its cursor. */
   append(threadId: string, event: ThreadEvent): Promise<Cursor>
   /** Replay events after `cursor` — how reconnect recovers missed parts (brief §14). */
-  readFrom(threadId: string, cursor?: Cursor): Promise<Array<{ cursor: Cursor; event: ThreadEvent }>>
+  readFrom(
+    threadId: string,
+    cursor?: Cursor,
+  ): Promise<Array<{ cursor: Cursor; event: ThreadEvent }>>
 }
 
 /**

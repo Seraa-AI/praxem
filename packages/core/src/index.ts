@@ -25,7 +25,13 @@ export type {
 } from './part'
 
 export { defineTopic, defaultTopicScheme, topicCallers } from './topics'
-export type { TopicBuilder, TopicCallers, TopicDefinition, TopicRecord, TopicScheme } from './topics'
+export type {
+  TopicBuilder,
+  TopicCallers,
+  TopicDefinition,
+  TopicRecord,
+  TopicScheme,
+} from './topics'
 
 export { defineApp, definePlugin } from './plugin'
 export type {

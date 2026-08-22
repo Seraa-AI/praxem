@@ -102,7 +102,7 @@ The authenticated actor must come from the bound connection/request session.
 Clients must not be able to impersonate another user by sending:
 
 {
-  "userId": "someone-else"
+"userId": "someone-else"
 }
 
 6. Authorization remains a domain concern
@@ -152,26 +152,27 @@ Auth as a Plugin
 A developer may define an auth plugin like any other plugin.
 
 export const authPlugin = definePlugin({
-  id: "auth",
+id: "auth",
 
-  resources: {
-    user: defineResource({
-      schema: UserSchema,
-      key: "id",
-    }),
+resources: {
+user: defineResource({
+schema: UserSchema,
+key: "id",
+}),
 
     session: defineResource({
       schema: SessionSchema,
       key: "id",
     }),
-  },
 
-  actions: {
-    signIn,
-    signOut,
-    register,
-    refreshSession,
-  },
+},
+
+actions: {
+signIn,
+signOut,
+register,
+refreshSession,
+},
 });
 
 The developer decides how those actions are implemented.
@@ -197,19 +198,20 @@ Noda should provide a portable session contract.
 A possible shape:
 
 const session = defineSession({
-  schema: z.object({
-    userId: z.string(),
-    organizationId: z.string().optional(),
-  }),
+schema: z.object({
+userId: z.string(),
+organizationId: z.string().optional(),
+}),
 
-  principal(value) {
-    if (!value) return null;
+principal(value) {
+if (!value) return null;
 
     return {
       kind: "user",
       id: value.userId,
     };
-  },
+
+},
 });
 
 The session schema is application-defined.
@@ -219,22 +221,22 @@ This is important because different applications may need completely different s
 For example:
 
 type Session = {
-  userId: string;
+userId: string;
 };
 
 or:
 
 type Session = {
-  userId: string;
-  organizationId: string;
-  roles: string[];
+userId: string;
+organizationId: string;
+roles: string[];
 };
 
 or:
 
 type Session = {
-  serviceAccountId: string;
-  scopes: string[];
+serviceAccountId: string;
+scopes: string[];
 };
 
 Noda should not force one session shape.
@@ -244,30 +246,30 @@ Principal
 Noda may normalize the current actor into a small common representation.
 
 interface Principal {
-  id: string;
-  kind: string;
+id: string;
+kind: string;
 }
 
 For example:
 
 {
-  id: "user_123",
-  kind: "user"
+id: "user_123",
+kind: "user"
 }
 
 or:
 
 {
-  id: "service_456",
-  kind: "service"
+id: "service_456",
+kind: "service"
 }
 
 The principal is derived from the session.
 
 Session
-   ↓
+↓
 principal()
-   ↓
+↓
 Principal
 
 This gives Noda a common actor identity for:
@@ -297,16 +299,16 @@ The host framework provides a binding.
 Conceptually:
 
 interface SessionBinding<TSession> {
-  read(request: Request): Promise<TSession | null>;
+read(request: Request): Promise<TSession | null>;
 
-  write(
-    response: Response,
-    session: TSession,
-  ): Promise<Response>;
+write(
+response: Response,
+session: TSession,
+): Promise<Response>;
 
-  clear(
-    response: Response,
-  ): Promise<Response>;
+clear(
+response: Response,
+): Promise<Response>;
 }
 
 The exact API may change during implementation.
@@ -322,34 +324,34 @@ Suppose the Todo application uses TanStack Start and cookie sessions.
 The application could define:
 
 const sessionBinding = defineSessionBinding({
-  async read(request) {
-    return readTodoSessionCookie(request);
-  },
+async read(request) {
+return readTodoSessionCookie(request);
+},
 
-  async write(response, session) {
-    return setTodoSessionCookie(response, session);
-  },
+async write(response, session) {
+return setTodoSessionCookie(response, session);
+},
 
-  async clear(response) {
-    return clearTodoSessionCookie(response);
-  },
+async clear(response) {
+return clearTodoSessionCookie(response);
+},
 });
 
 Then:
 
 export const app = defineApp({
-  session: TodoSession,
+session: TodoSession,
 
-  plugins: [
-    authPlugin,
-    todosPlugin,
-  ],
+plugins: [
+authPlugin,
+todosPlugin,
+],
 });
 
 And the host connects the session contract to TanStack Start:
 
 serveNoda(app, {
-  session: sessionBinding,
+session: sessionBinding,
 });
 
 The same plugins should be able to run under another host with a different binding.
@@ -361,29 +363,29 @@ Inside execution, actions should not manipulate cookies or framework responses d
 Instead, Noda should expose a narrow session facility.
 
 interface SessionPort<TSession> {
-  readonly current: TSession | null;
+readonly current: TSession | null;
 
-  set(session: TSession): Promise<void>;
+set(session: TSession): Promise<void>;
 
-  clear(): Promise<void>;
+clear(): Promise<void>;
 }
 
 An auth action could then do:
 
 const signIn = defineAction({
-  id: "auth.signIn",
+id: "auth.signIn",
 
-  input: z.object({
-    email: z.string().email(),
-    password: z.string(),
-  }),
+input: z.object({
+email: z.string().email(),
+password: z.string(),
+}),
 
-  output: z.object({
-    user: UserSchema,
-  }),
+output: z.object({
+user: UserSchema,
+}),
 
-  async execute(input, ctx) {
-    const user = await authenticateUser(input);
+async execute(input, ctx) {
+const user = await authenticateUser(input);
 
     if (!user) {
       throw new InvalidCredentialsError();
@@ -394,7 +396,8 @@ const signIn = defineAction({
     await ctx.session.set(session);
 
     return { user };
-  },
+
+},
 });
 
 The action knows nothing about:
@@ -415,20 +418,21 @@ The current session should be available throughout Noda's plugin execution envir
 Conceptually:
 
 interface BaseActionContext<
-  TStore,
-  TSession
+TStore,
+TSession
+
 > {
-  store: TStore;
+> store: TStore;
 
-  session: SessionPort<TSession>;
+session: SessionPort<TSession>;
 
-  principal: Principal | null;
+principal: Principal | null;
 
-  invoke: ActionInvoker;
+invoke: ActionInvoker;
 
-  signal: AbortSignal;
+signal: AbortSignal;
 
-  logger: Logger;
+logger: Logger;
 }
 
 The exact base context should remain small.
@@ -444,31 +448,32 @@ The Todo plugin should not know how users authenticate.
 It only uses the resolved actor.
 
 const createTodo = defineAction({
-  id: "todos.create",
+id: "todos.create",
 
-  input: CreateTodoInput,
-  output: TodoSchema,
+input: CreateTodoInput,
+output: TodoSchema,
 
-  async execute(input, ctx) {
-    if (!ctx.principal) {
-      throw new UnauthorizedError();
-    }
+async execute(input, ctx) {
+if (!ctx.principal) {
+throw new UnauthorizedError();
+}
 
     return ctx.store.todos.create({
       ...input,
       ownerId: ctx.principal.id,
     });
-  },
+
+},
 });
 
 The plugin can also inspect application-specific session data when required.
 
 if (!ctx.session.current) {
-  throw new UnauthorizedError();
+throw new UnauthorizedError();
 }
 
 const organizationId =
-  ctx.session.current.organizationId;
+ctx.session.current.organizationId;
 
 Authentication vs Authorization
 
@@ -479,34 +484,33 @@ Authentication
 Establishes identity.
 
 credentials
-   ↓
+↓
 Auth Plugin
-   ↓
+↓
 Session
-   ↓
+↓
 Principal
 
 Authorization
 
 Determines whether that principal can perform an operation.
 
-Principal
-   +
+Principal +
 Resource / Action / Thread
-   ↓
+↓
 Plugin/domain policy
-   ↓
+↓
 allow / deny
 
 For example:
 
 const deleteTodo = defineAction({
-  id: "todos.delete",
+id: "todos.delete",
 
-  async execute(input, ctx) {
-    if (!ctx.principal) {
-      throw new UnauthorizedError();
-    }
+async execute(input, ctx) {
+if (!ctx.principal) {
+throw new UnauthorizedError();
+}
 
     const todo =
       await ctx.store.todos.get(input.todo.id);
@@ -520,7 +524,8 @@ const deleteTodo = defineAction({
     return {
       deleted: true,
     };
-  },
+
+},
 });
 
 Noda may provide helpers for common checks later, but those helpers must not become a mandatory RBAC framework.
@@ -532,18 +537,18 @@ Resource subscriptions must respect the same domain authorization rules as ordin
 Example:
 
 const TodoResource = defineResource({
-  type: "todo",
+type: "todo",
 
-  schema: TodoSchema,
+schema: TodoSchema,
 
-  key: "id",
+key: "id",
 
-  async canRead(todo, ctx) {
-    return (
-      ctx.principal !== null &&
-      todo.ownerId === ctx.principal.id
-    );
-  },
+async canRead(todo, ctx) {
+return (
+ctx.principal !== null &&
+todo.ownerId === ctx.principal.id
+);
+},
 });
 
 When a client requests:
@@ -555,11 +560,11 @@ Noda must not simply join the topic.
 It should resolve the resource and run the access check.
 
 topic.join resource/todo/123
-           ↓
+↓
 resolve Principal from session
-           ↓
+↓
 TodoResource.canRead(...)
-           ↓
+↓
 allow / reject
 
 This prevents resource IDs from becoming authorization bypasses.
@@ -596,31 +601,31 @@ WebSocket Session Binding
 WebSocket connections are long-lived, so authentication must be resolved at connection establishment.
 
 HTTP Upgrade Request
-       ↓
+↓
 host session binding
-       ↓
+↓
 Session
-       ↓
+↓
 Principal
-       ↓
+↓
 Noda WebSocket Session
 
 Conceptually:
 
 server.on("upgrade", async (
-  request,
-  socket,
-  head,
+request,
+socket,
+head,
 ) => {
-  const session =
-    await sessionBinding.read(
-      toWebRequest(request),
-    );
+const session =
+await sessionBinding.read(
+toWebRequest(request),
+);
 
-  noda.acceptSocket({
-    socket,
-    session,
-  });
+noda.acceptSocket({
+socket,
+session,
+});
 });
 
 Every frame on that connection executes under the bound session.
@@ -642,9 +647,9 @@ This must be a hard protocol invariant.
 Do not accept:
 
 {
-  "type": "thread.send",
-  "threadId": "thread_1",
-  "userId": "user_123"
+"type": "thread.send",
+"threadId": "thread_1",
+"userId": "user_123"
 }
 
 as authoritative identity.
@@ -652,9 +657,9 @@ as authoritative identity.
 Instead:
 
 {
-  "type": "thread.send",
-  "threadId": "thread_1",
-  "message": {}
+"type": "thread.send",
+"threadId": "thread_1",
+"message": {}
 }
 
 The runtime already knows:
@@ -684,15 +689,15 @@ Noda should support session revalidation without defining the policy itself.
 A possible host hook:
 
 createWebSocketAdapter({
-  async createSession(request) {
-    return sessionBinding.read(request);
-  },
+async createSession(request) {
+return sessionBinding.read(request);
+},
 
-  async validateSession(session) {
-    return appStillConsidersSessionValid(
-      session,
-    );
-  },
+async validateSession(session) {
+return appStillConsidersSessionValid(
+session,
+);
+},
 });
 
 The exact mechanism is open for exploration.
@@ -714,12 +719,12 @@ The application may want safe session information available client-side.
 For example:
 
 const PublicSessionSchema = z.object({
-  authenticated: z.boolean(),
+authenticated: z.boolean(),
 
-  user: z.object({
-    id: z.string(),
-    name: z.string(),
-  }).optional(),
+user: z.object({
+id: z.string(),
+name: z.string(),
+}).optional(),
 });
 
 Noda could expose:
@@ -745,23 +750,23 @@ Noda may project a safe updated session state to the active client.
 Conceptually:
 
 auth.signIn
-    ↓
+↓
 ctx.session.set(...)
-    ↓
+↓
 SessionBinding.write(...)
-    ↓
+↓
 session projection
-    ↓
+↓
 WebSocket
-    ↓
+↓
 client.session.current
 
 Similarly:
 
 auth.signOut
-    ↓
+↓
 ctx.session.clear()
-    ↓
+↓
 client session becomes anonymous
 
 This could provide a framework-level session/current projection without making session a generic Resource.
@@ -807,9 +812,9 @@ ASSISTANT
 The auth plugin may define:
 
 parts: {
-  loginForm: definePart(...),
-  credentials: definePart(...),
-  signedIn: definePart(...),
+loginForm: definePart(...),
+credentials: definePart(...),
+signedIn: definePart(...),
 }
 
 This could support richer flows such as:
@@ -830,54 +835,55 @@ Todo App Example
 The Todo reference application could define:
 
 const TodoSession = defineSession({
-  schema: z.object({
-    userId: z.string(),
-  }),
+schema: z.object({
+userId: z.string(),
+}),
 
-  principal(session) {
-    if (!session) return null;
+principal(session) {
+if (!session) return null;
 
     return {
       kind: "user",
       id: session.userId,
     };
-  },
+
+},
 });
 
 Application:
 
 export const app = defineApp({
-  session: TodoSession,
+session: TodoSession,
 
-  plugins: [
-    authPlugin,
-    todosPlugin,
-  ],
+plugins: [
+authPlugin,
+todosPlugin,
+],
 });
 
 TanStack Start host:
 
 serveNoda(app, {
-  session: tanstackSessionBinding({
-    read: readTodoCookie,
-    write: setTodoCookie,
-    clear: clearTodoCookie,
-  }),
+session: tanstackSessionBinding({
+read: readTodoCookie,
+write: setTodoCookie,
+clear: clearTodoCookie,
+}),
 });
 
 Login action:
 
 const signIn = defineAction({
-  id: "auth.signIn",
+id: "auth.signIn",
 
-  input: SignInInput,
-  output: z.object({
-    user: UserSchema,
-  }),
+input: SignInInput,
+output: z.object({
+user: UserSchema,
+}),
 
-  async execute(input, ctx) {
-    const user =
-      await verifyCredentials(input);
+async execute(input, ctx) {
+const user =
+await verifyCredentials(input);
 
     const session = {
       userId: user.id,
@@ -886,27 +892,29 @@ const signIn = defineAction({
     await ctx.session.set(session);
 
     return { user };
-  },
+
+},
 });
 
 Todo action:
 
 const createTodo = defineAction({
-  id: "todos.create",
+id: "todos.create",
 
-  input: CreateTodoInput,
-  output: TodoSchema,
+input: CreateTodoInput,
+output: TodoSchema,
 
-  async execute(input, ctx) {
-    if (!ctx.principal) {
-      throw new UnauthorizedError();
-    }
+async execute(input, ctx) {
+if (!ctx.principal) {
+throw new UnauthorizedError();
+}
 
     return ctx.store.todos.create({
       ...input,
       ownerId: ctx.principal.id,
     });
-  },
+
+},
 });
 
 The Todo plugin does not import the auth plugin.
@@ -932,13 +940,13 @@ The Noda runtime only needs the resulting session contract and host binding.
 Conceptually:
 
 Authentication implementation
-         ↓
+↓
 Auth Plugin
-         ↓
+↓
 SessionPort
-         ↓
+↓
 Noda Execution Context
-         ↓
+↓
 All Plugins
 
 What Noda Provides
@@ -1060,8 +1068,8 @@ Principal | null
 or:
 
 {
-  kind: "anonymous",
-  id: ...
+kind: "anonymous",
+id: ...
 }
 
 The Todo spike should test which model produces cleaner authorization code.
@@ -1122,13 +1130,13 @@ The simplest safe v1 may be reconnect-after-session-change.
 Example:
 
 export const authenticated =
-  authPlugin.contexts.authenticated;
+authPlugin.contexts.authenticated;
 
 Then:
 
 defineAction({
-  context: authenticated,
-  ...
+context: authenticated,
+...
 });
 
 This could provide excellent plugin composition without introducing requires: ["auth"] metadata.

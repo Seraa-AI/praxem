@@ -47,7 +47,10 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
     } catch (error) {
       options.onError?.(error, {})
       if (error instanceof RuntimeError) {
-        return json({ error: { code: error.code, message: error.message } }, statusForCode(error.code))
+        return json(
+          { error: { code: error.code, message: error.message } },
+          statusForCode(error.code),
+        )
       }
       const message = error instanceof Error ? error.message : String(error)
       return json({ error: { code: 'internal', message } }, 500)

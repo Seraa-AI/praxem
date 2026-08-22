@@ -46,7 +46,7 @@ The goal that plugin authors write ordinary store code while the runtime automat
 For the spike, prefer explicit runtime-aware resource mutations:
 
 ```ts
-const todo = await ctx.resources.todo.update(id, patch);
+const todo = await ctx.resources.todo.update(id, patch)
 ```
 
 The runtime can record this operation deterministically. Support for arbitrary plugin stores should wait until the spike reveals a clean contract.
@@ -74,10 +74,7 @@ Precisely inferred action capabilities are valuable, but elaborate generic compo
 Start with a small capability vocabulary and structural intersections:
 
 ```ts
-type ExecuteContext =
-  & StoreContext
-  & ThreadContext
-  & ApplicationInferenceContext;
+type ExecuteContext = StoreContext & ThreadContext & ApplicationInferenceContext
 ```
 
 The application—not Noda core—should decide whether the last capability is named `ai`, `model`, `agent`, `inference`, or something domain-specific.
@@ -167,7 +164,7 @@ The complete Todo runtime must remain testable with a fake function:
 
 ```ts
 async function fakeAI(prompt: string) {
-  return "done";
+  return 'done'
 }
 ```
 

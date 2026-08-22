@@ -83,28 +83,28 @@ Noda does not need to care which option is used. That is the strength of the bou
 Noda should not require model tokens to originate inside Noda. An external stream can be bridged directly into a thread:
 
 ```ts
-const result = streamText({ model, prompt });
+const result = streamText({ model, prompt })
 
 for await (const delta of result.textStream) {
   ctx.thread.write({
-    type: "text-delta",
+    type: 'text-delta',
     delta,
-  });
+  })
 }
 ```
 
 Convenience adapters can make common integrations pleasant:
 
 ```ts
-await ctx.thread.pipe(fromVercelAI(result));
-await ctx.thread.pipe(fromTanStackAI(result));
-await ctx.thread.pipe(myStream);
+await ctx.thread.pipe(fromVercelAI(result))
+await ctx.thread.pipe(fromTanStackAI(result))
+await ctx.thread.pipe(myStream)
 ```
 
 At the lowest level, Noda needs only a universal source:
 
 ```ts
-type StreamSource<T> = AsyncIterable<T>;
+type StreamSource<T> = AsyncIterable<T>
 ```
 
 The source of those values is irrelevant.
@@ -167,14 +167,14 @@ If Noda owns inference, it must continually chase every inference ecosystem. If 
 
 ```ts
 ctx.thread.write({
-  type: "text",
-  delta: "Hello",
-});
+  type: 'text',
+  delta: 'Hello',
+})
 
 ctx.thread.write({
-  type: "todos.progress",
+  type: 'todos.progress',
   data: { progress: 0.6 },
-});
+})
 ```
 
 Noda should not ask which model generated a value. It should ask:
@@ -228,7 +228,7 @@ Noda core must not require OpenAI, Vercel AI SDK, Mastra, LangChain, TanStack AI
 
 ```ts
 async function fakeAI(prompt: string) {
-  return "done";
+  return 'done'
 }
 ```
 

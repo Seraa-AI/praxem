@@ -2,9 +2,8 @@ import type { ActionContext, ContextProvider } from './context'
 import type { InferIn, InferOut, StandardSchemaV1 } from './schema'
 
 /** The facilities a provider hands to an action; nothing extra when there is none. */
-export type FacilitiesOf<Ctx> = Ctx extends ContextProvider<infer Facilities>
-  ? Facilities
-  : Record<never, never>
+export type FacilitiesOf<Ctx> =
+  Ctx extends ContextProvider<infer Facilities> ? Facilities : Record<never, never>
 
 /**
  * An action returns a result, never a continuation (brief §3). The same action
@@ -92,7 +91,9 @@ export function actionsWith<Ctx extends ContextProvider<object>>(context: Ctx) {
     In extends StandardSchemaV1 | undefined = undefined,
     Out extends StandardSchemaV1 | undefined = undefined,
     Result = unknown,
-  >(definition: Omit<ActionDefinition<In, Out, Ctx, Result>, 'context'>): Action<In, Out, Ctx, Result> {
+  >(
+    definition: Omit<ActionDefinition<In, Out, Ctx, Result>, 'context'>,
+  ): Action<In, Out, Ctx, Result> {
     return defineAction<In, Out, Ctx, Result>({ ...definition, context })
   }
 }

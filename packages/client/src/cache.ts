@@ -56,7 +56,12 @@ export class NormalizedCache {
    * Normalize an HTTP result into the cache: entities are stored canonically and
    * the collection keeps only their keys.
    */
-  writeCollection(name: string, type: string, entities: unknown[], keyOf: (entity: unknown) => string): void {
+  writeCollection(
+    name: string,
+    type: string,
+    entities: unknown[],
+    keyOf: (entity: unknown) => string,
+  ): void {
     const refs: EntityKey[] = []
     for (const entity of entities) {
       const ref = { type, id: keyOf(entity) }
@@ -82,7 +87,9 @@ export class NormalizedCache {
   readCollection<T>(name: string): T[] | undefined {
     const state = this.collections.get(name)
     if (!state?.refs) return undefined
-    return state.refs.map((key) => this.entities.get(key) as T).filter((entity) => entity !== undefined)
+    return state.refs
+      .map((key) => this.entities.get(key) as T)
+      .filter((entity) => entity !== undefined)
   }
 
   onEntity(ref: ResourceRefWire, listener: Listener): () => void {

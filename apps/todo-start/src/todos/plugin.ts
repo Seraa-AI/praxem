@@ -82,7 +82,10 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
 
       const progressId = ctx.thread.partId()
       await ctx.thread.write(
-        todoParts.progress({ todoId: todo.id, progress: 0.05, message: 'Starting task' }, { id: progressId }),
+        todoParts.progress(
+          { todoId: todo.id, progress: 0.05, message: 'Starting task' },
+          { id: progressId },
+        ),
       )
 
       let summary = ''
@@ -132,7 +135,11 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
     id: 'todos',
     store: ({ principal }) => createTodoStore({ organizationId: principal.orgId }),
     resources: {
-      todo: defineResource({ schema: TodoSchema, key: 'id', describe: 'A unit of work to be done.' }),
+      todo: defineResource({
+        schema: TodoSchema,
+        key: 'id',
+        describe: 'A unit of work to be done.',
+      }),
     },
     parts: todoParts,
     actions: {

@@ -109,7 +109,9 @@ export interface AppDefinition<Plugins extends readonly AnyPlugin[]> {
 export type AppActions<Plugins extends readonly AnyPlugin[]> = UnionToIntersection<
   {
     [I in keyof Plugins]: {
-      [K in keyof Plugins[I]['actions'] & string as `${Plugins[I]['id']}.${K}`]: Plugins[I]['actions'][K]
+      [
+        K in keyof Plugins[I]['actions'] & string as `${Plugins[I]['id']}.${K}`
+      ]: Plugins[I]['actions'][K]
     }
   }[number]
 >
@@ -122,7 +124,9 @@ export type AppResources<Plugins extends readonly AnyPlugin[]> = UnionToIntersec
 export type AppParts<Plugins extends readonly AnyPlugin[]> = UnionToIntersection<
   {
     [I in keyof Plugins]: {
-      [K in keyof Plugins[I]['parts'] & string as `${Plugins[I]['id']}.${K}`]: Plugins[I]['parts'][K]
+      [
+        K in keyof Plugins[I]['parts'] & string as `${Plugins[I]['id']}.${K}`
+      ]: Plugins[I]['parts'][K]
     }
   }[number]
 >

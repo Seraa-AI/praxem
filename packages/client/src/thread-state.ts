@@ -23,7 +23,11 @@ export function emptyThreadState(): ThreadState {
 }
 
 /** Pure reducer: same events in any order of delivery converge to the same view. */
-export function applyThreadEvent(state: ThreadState, event: ThreadEvent, cursor: Cursor): ThreadState {
+export function applyThreadEvent(
+  state: ThreadState,
+  event: ThreadEvent,
+  cursor: Cursor,
+): ThreadState {
   // Events at or before the current cursor were already applied.
   if (state.cursor && cursor <= state.cursor) return state
 
@@ -41,7 +45,12 @@ export function applyThreadEvent(state: ThreadState, event: ThreadEvent, cursor:
       const index = indexOf(event.messageId)
       const message =
         index === -1
-          ? { id: event.messageId, role: 'assistant' as ThreadRole, status: 'streaming' as const, parts: [] }
+          ? {
+              id: event.messageId,
+              role: 'assistant' as ThreadRole,
+              status: 'streaming' as const,
+              parts: [],
+            }
           : messages[index]!
       messages[index === -1 ? messages.length : index] = {
         ...message,
@@ -56,7 +65,8 @@ export function applyThreadEvent(state: ThreadState, event: ThreadEvent, cursor:
     }
     case 'message.failed': {
       const index = indexOf(event.messageId)
-      if (index !== -1) messages[index] = { ...messages[index]!, status: 'failed', error: event.error }
+      if (index !== -1)
+        messages[index] = { ...messages[index]!, status: 'failed', error: event.error }
       break
     }
   }

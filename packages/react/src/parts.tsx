@@ -24,7 +24,9 @@ export type PartRenderers<A extends App<any>> = {
  * Identity function that pins renderers to one app's part union. Nothing to
  * execute — its whole job is to make the object literal check.
  */
-export function definePartRenderers<A extends App<any>>(renderers: PartRenderers<A>): PartRenderers<A> {
+export function definePartRenderers<A extends App<any>>(
+  renderers: PartRenderers<A>,
+): PartRenderers<A> {
   return renderers
 }
 
@@ -34,7 +36,10 @@ export interface PartRendererProps<A extends App<any>> {
 }
 
 /** Renders one part with the matching renderer, or the fallback. */
-export function PartRenderer<A extends App<any>>({ part, renderers }: PartRendererProps<A>): ReactNode {
+export function PartRenderer<A extends App<any>>({
+  part,
+  renderers,
+}: PartRendererProps<A>): ReactNode {
   // Dispatching on a runtime part name is the one place a precise mapped type
   // has to be read as a dynamic record. The payload was already validated
   // against this part's schema by the client, so it matches the renderer props.

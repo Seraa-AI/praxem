@@ -47,7 +47,10 @@ export interface UseCollectionResult<T> {
  * A collection resolves over HTTP and refetches when the server says its
  * membership changed. No magical query dependency system in v1 (idea doc §38).
  */
-export function useCollection<T>(name: string, source: CollectionSource<T>): UseCollectionResult<T> {
+export function useCollection<T>(
+  name: string,
+  source: CollectionSource<T>,
+): UseCollectionResult<T> {
   const client = useNodaClient()
   const sourceRef = useRef(source)
   sourceRef.current = source
@@ -68,7 +71,10 @@ export function useCollection<T>(name: string, source: CollectionSource<T>): Use
     }
   }, [handle])
 
-  const subscribe = useCallback((onChange: () => void) => handle.subscribe(() => onChange()), [handle])
+  const subscribe = useCallback(
+    (onChange: () => void) => handle.subscribe(() => onChange()),
+    [handle],
+  )
   const data = useSyncExternalStore(
     subscribe,
     () => handle.get(),
@@ -149,7 +155,10 @@ export function useThread(input: { id: string }): UseThreadResult {
   const client = useNodaClient()
   const handle = useMemo(() => client.thread(input.id), [client, input.id])
 
-  const subscribe = useCallback((onChange: () => void) => handle.subscribe(() => onChange()), [handle])
+  const subscribe = useCallback(
+    (onChange: () => void) => handle.subscribe(() => onChange()),
+    [handle],
+  )
   const state = useSyncExternalStore(
     subscribe,
     () => handle.state(),

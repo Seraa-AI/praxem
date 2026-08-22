@@ -5,8 +5,8 @@
 ## Why the simple action model is insufficient
 
 ```ts
-const output = await action.execute(input, ctx);
-return output;
+const output = await action.execute(input, ctx)
+return output
 ```
 
 For Noda, `execute()` returning means domain code has finished. It does not mean the invocation has finished. Action execution is one phase of a larger runtime-controlled lifecycle.
@@ -83,22 +83,22 @@ During execution, Noda accumulates an invocation-local change set. No canonical 
 
 ```ts
 type ChangeSet = {
-  resources: ResourceChange[];
-  invalidations: CollectionInvalidation[];
-};
+  resources: ResourceChange[]
+  invalidations: CollectionInvalidation[]
+}
 
 type ResourceChange =
   | {
-      operation: "create" | "update";
-      ref: ResourceRef;
-      value: unknown;
-      expectedVersion?: number;
+      operation: 'create' | 'update'
+      ref: ResourceRef
+      value: unknown
+      expectedVersion?: number
     }
   | {
-      operation: "delete";
-      ref: ResourceRef;
-      expectedVersion?: number;
-    };
+      operation: 'delete'
+      ref: ResourceRef
+      expectedVersion?: number
+    }
 ```
 
 Committed changes receive authoritative versions and values from storage. Projection payloads must be built from committed state, not blindly from provisional action output.
@@ -133,11 +133,11 @@ The commit operation should persist, as atomically as the backing store permits:
 
 ```ts
 interface CommitReceipt<Output> {
-  invocationId: string;
-  output: Output;
-  changes: readonly CommittedResourceChange[];
-  projectionIds: readonly string[];
-  committedAt: string;
+  invocationId: string
+  output: Output
+  changes: readonly CommittedResourceChange[]
+  projectionIds: readonly string[]
+  committedAt: string
 }
 ```
 
@@ -145,13 +145,13 @@ interface CommitReceipt<Output> {
 
 ## Failure classes
 
-| Phase | Meaning | Safe response |
-| --- | --- | --- |
-| Input/context | Invocation cannot be prepared safely. | Fail before domain execution. |
-| Execute | Domain code throws or returns unsuccessfully. | Discard pending mutations; record durable failure state. |
-| Output validation | Returned output violates its schema. | Fail before commit; emit no resource projection. |
-| Commit | Pending state cannot be durably committed. | Fail the invocation; emit no projection, assuming atomicity. |
-| Delivery | Domain commit and outbox succeeded, but realtime publication failed. | Keep the invocation completed and retry projection only. |
+| Phase             | Meaning                                                              | Safe response                                                |
+| ----------------- | -------------------------------------------------------------------- | ------------------------------------------------------------ |
+| Input/context     | Invocation cannot be prepared safely.                                | Fail before domain execution.                                |
+| Execute           | Domain code throws or returns unsuccessfully.                        | Discard pending mutations; record durable failure state.     |
+| Output validation | Returned output violates its schema.                                 | Fail before commit; emit no resource projection.             |
+| Commit            | Pending state cannot be durably committed.                           | Fail the invocation; emit no projection, assuming atomicity. |
+| Delivery          | Domain commit and outbox succeeded, but realtime publication failed. | Keep the invocation completed and retry projection only.     |
 
 > **Before commit, retry only replay-safe work. After commit, retry projection—never the action.**
 
@@ -160,9 +160,9 @@ interface CommitReceipt<Output> {
 The lifecycle can roll back only changes controlled by its unit of work. It cannot undo arbitrary effects:
 
 ```ts
-await chargeCard();
-await sendEmail();
-await externalService();
+await chargeCard()
+await sendEmail()
+await externalService()
 ```
 
 Work before commit is not automatically safe to retry. Noda should initially avoid automatic action retries. Future support may require:
@@ -180,7 +180,7 @@ Those features approach workflow-engine territory and should not enter the first
 If `ctx.store.todos.update()` mutates Redis immediately, a later runtime `commit()` is fictional. If updates are pending, the store API must execute against an invocation-local unit of work or explicitly stage commands.
 
 ```ts
-const todo = await ctx.resources.todo.update(id, patch);
+const todo = await ctx.resources.todo.update(id, patch)
 // Contract: update is invocation-local until commit.
 ```
 
@@ -256,22 +256,22 @@ Projection delivery should be at least once. Resource versions make repeated or 
 
 ```ts
 if (incoming.version <= cached.version) {
-  return; // duplicate or stale
+  return // duplicate or stale
 }
 
-cache.set(incoming.ref, incoming.value, incoming.version);
+cache.set(incoming.ref, incoming.value, incoming.version)
 ```
 
 Ordering is required per resource, not globally. Stable event IDs are still needed for thread events, collection invalidations, metrics, audit records, and consumer bookkeeping.
 
 ```ts
 interface ProjectionRecord {
-  id: string;
-  invocationId: string;
-  sequence: number;
-  topic: string;
-  tenantId: string;
-  payload: ProjectionPayload;
+  id: string
+  invocationId: string
+  sequence: number
+  topic: string
+  tenantId: string
+  payload: ProjectionPayload
 }
 ```
 
@@ -309,16 +309,9 @@ Durable projection records should capture explicit tenant or audience scope when
 
 ```ts
 class NodaError extends Error {
-  code: string;
-  phase:
-    | "input"
-    | "context"
-    | "execute"
-    | "output"
-    | "commit"
-    | "projection"
-    | "protocol";
-  retryable: boolean;
+  code: string
+  phase: 'input' | 'context' | 'execute' | 'output' | 'commit' | 'projection' | 'protocol'
+  retryable: boolean
 }
 ```
 
