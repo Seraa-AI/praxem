@@ -10,6 +10,7 @@ Working architectural and product ideas. These are design inputs, not frozen spe
 - [Adoption strategy](./noda-adoption-strategy.md) — who adopts, what to ship first, and whether Noda is a framework or a layer.
 - [Plugin anatomy](./noda-plugin-anatomy.md) — one primary concept, progressive disclosure, and the plugin as the compression boundary.
 - [First migration](./noda-first-migration.md) — the legal collaboration app: coexistence with GraphQL, the content/metadata boundary, and resource envelopes in action output.
+- [Action runtime merge](./noda-action-runtime-merge.md) — what merges from the legal app's own action-runtime design, what Noda's version supersedes, and the order it lands in.
 
 ## Runtime design
 
