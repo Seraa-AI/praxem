@@ -4,6 +4,7 @@ import { useState } from 'react'
 import type { TodoApp } from '../server/app'
 import type { Todo } from '../todos/schema'
 import { TodoStatusById } from '../components/TodoStatusBadge'
+import { ConnectionBadge } from '../components/ConnectionBadge'
 
 export const Route = createFileRoute('/')({ component: TodoListPage })
 
@@ -20,8 +21,8 @@ function TodoListPage() {
     const trimmed = title.trim()
     if (!trimmed) return
     setTitle('')
-    // No refetch call here: creating invalidates todos.list server-side and the
-    // collection answers that invalidation with a canonical read.
+    // No refetch call here: creating invalidates todos.list server-side, and
+    // every window watching that collection answers with a canonical read.
     await createTodo.run({ title: trimmed })
   }
 
@@ -29,10 +30,12 @@ function TodoListPage() {
     <main>
       <header className="page-header">
         <h1>TodoStack</h1>
-        <p className="sub">
-          Every Todo is a resource. Executing one opens a thread. Both stay live over one socket.
-        </p>
+        <ConnectionBadge />
       </header>
+      <p className="sub">
+        Open this page in two windows. Anything you do in one shows up in the other — adds, deletes,
+        and status changes all arrive over the same socket.
+      </p>
 
       <form onSubmit={submit}>
         <input
@@ -51,18 +54,39 @@ function TodoListPage() {
 
       <ul className="todo-list">
         {(todos.data ?? []).map((todo) => (
-          <li key={todo.id}>
-            <Link to="/todos/$todoId" params={{ todoId: todo.id }} className="todo-link">
-              <span className="todo-title">{todo.title}</span>
-              {/* Subscribes to this Todo's resource topic, so the row goes
-                  live during a run happening in another tab (idea doc §32). */}
-              <TodoStatusById todoId={todo.id} />
-            </Link>
-          </li>
+          <TodoRow key={todo.id} todo={todo} />
         ))}
       </ul>
 
       {todos.data?.length === 0 ? <p className="sub">Nothing yet. Add the first one.</p> : null}
     </main>
+  )
+}
+
+function TodoRow({ todo }: { todo: Todo }) {
+  // Runs the same action the thread runs, straight over HTTP. Outside a thread
+  // the writer is a no-op sink, so the action doesn't care (brief §3) — the
+  // resource still projects to every window watching it.
+  const run = useAction<TodoApp, 'todos.execute'>('todos.execute')
+  const remove = useAction<TodoApp, 'todos.delete'>('todos.delete')
+  const ref = { todo: { type: 'todo' as const, id: todo.id } }
+
+  return (
+    <li>
+      <Link to="/todos/$todoId" params={{ todoId: todo.id }} className="todo-title">
+        {todo.title}
+      </Link>
+
+      {/* Subscribes to this Todo's resource topic, so the row goes live while
+          another window runs it (idea doc §32). */}
+      <TodoStatusById todoId={todo.id} />
+
+      <button onClick={() => void run.run(ref).catch(() => {})} disabled={run.isPending}>
+        {run.isPending ? 'Running…' : 'Run'}
+      </button>
+      <button className="danger" onClick={() => void remove.run(ref).catch(() => {})}>
+        Delete
+      </button>
+    </li>
   )
 }

@@ -1,6 +1,6 @@
 'use client'
 
-import type { Client, CollectionSource, ThreadHandle } from '@noda/client'
+import type { Client, CollectionSource, RealtimeStatus, ThreadHandle } from '@noda/client'
 import { emptyThreadState } from '@noda/client'
 import type { ActionInputOf, ActionOutputOf, App, ResourceEntity } from '@noda/core'
 import type { OutboundMessage } from '@noda/protocol'
@@ -167,6 +167,23 @@ export function useAction<A extends App<any>, K extends keyof ActionsOf<A> & str
   )
 
   return { run, data, error, isPending }
+}
+
+/**
+ * The realtime connection, for showing people whether they are actually live.
+ * Reads 'idle' during SSR, which is honest: no socket exists on the server.
+ */
+export function useConnection(): RealtimeStatus {
+  const client = useNodaClient()
+  const subscribe = useCallback(
+    (onChange: () => void) => client.onStatus(() => onChange()),
+    [client],
+  )
+  return useSyncExternalStore(
+    subscribe,
+    () => client.status,
+    () => 'idle' as const,
+  )
 }
 
 export type ThreadStatus = 'idle' | 'running' | 'error'

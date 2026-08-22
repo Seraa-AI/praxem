@@ -118,6 +118,11 @@ export class Client<A extends App<any>> {
     return this.options.realtime?.status ?? 'idle'
   }
 
+  /** Watch the realtime connection. Returns an unsubscribe function. */
+  onStatus(listener: (status: RealtimeStatus) => void): () => void {
+    return this.options.realtime?.onStatus(listener) ?? (() => {})
+  }
+
   connect(): void {
     this.options.realtime?.connect()
   }

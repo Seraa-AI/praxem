@@ -20,7 +20,8 @@ export const fakeInference = createContextProvider(() => ({
 }))
 
 export function createFakeTodoInference(options: { stepMs?: number } = {}): TodoInference {
-  const stepMs = options.stepMs ?? 600
+  // Slow on purpose: long enough to switch windows and watch a run land.
+  const stepMs = options.stepMs ?? 1400
 
   return {
     async *executeTodo(todo: Todo): AsyncIterable<ExecutionChunk> {

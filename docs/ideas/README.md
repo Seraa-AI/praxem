@@ -6,3 +6,4 @@ Working architectural and product ideas. These are design inputs, not frozen spe
 - [Architecture notes](./noda-architecture-notes.md) — risks, validation questions, and the recommended falsification spike.
 - [Invocation lifecycle](./noda-invocation-lifecycle.md) — commit boundaries, projection durability, retries, concurrency, and client convergence.
 - [Runners and background execution](./noda-runners-and-background-execution.md) — corrected Todo design for hosted execution, fenced attempts, dispatch durability, and runner portability.
+- [Client runtime](./noda-client-runtime.md) — scoped normalized state, race-free snapshot/realtime reconciliation, ordered threads, optimistic overlays, and recovery guarantees.

@@ -2,6 +2,7 @@ import { createFileRoute, Link } from '@tanstack/react-router'
 import { PartRenderer, useAction, useResource, useThread } from '@noda/react'
 import type { TodoApp } from '../server/app'
 import { TodoStatusBadge } from '../components/TodoStatusBadge'
+import { ConnectionBadge } from '../components/ConnectionBadge'
 import { todoRenderers } from '../components/renderers'
 
 export const Route = createFileRoute('/todos/$todoId')({ component: TodoDetailPage })
@@ -51,6 +52,8 @@ function TodoDetailPage() {
       <header className="page-header">
         <h1>{todo.title}</h1>
         <TodoStatusBadge status={todo.status} />
+        <span className="spacer" />
+        <ConnectionBadge />
       </header>
       {todo.description ? <p className="sub">{todo.description}</p> : null}
 
