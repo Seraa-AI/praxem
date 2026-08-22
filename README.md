@@ -103,6 +103,10 @@ Working end to end in `apps/todo-start`:
 - collection invalidation answered by a canonical refetch
 - a deliberately fake inference stack, swappable in one file
 
+Verified by hand in two browser windows: adds, deletes, and status changes made
+in one window arrive in the other over the socket, with a live connection badge
+on both.
+
 Not built yet: Redis persistence and backplane (the in-memory implementations sit
 behind the interfaces they'll replace), a production Node server for `vite build`
 output, approvals/human-pause parts, and permissions beyond a minimal principal.
