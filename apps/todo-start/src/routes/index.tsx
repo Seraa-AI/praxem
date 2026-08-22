@@ -3,7 +3,7 @@ import { useAction, useCollection } from '@noda/react'
 import { useState } from 'react'
 import type { TodoApp } from '../server/app'
 import type { Todo } from '../todos/schema'
-import { TodoStatusBadge } from '../components/TodoStatusBadge'
+import { TodoStatusById } from '../components/TodoStatusBadge'
 
 export const Route = createFileRoute('/')({ component: TodoListPage })
 
@@ -54,7 +54,9 @@ function TodoListPage() {
           <li key={todo.id}>
             <Link to="/todos/$todoId" params={{ todoId: todo.id }} className="todo-link">
               <span className="todo-title">{todo.title}</span>
-              <TodoStatusBadge status={todo.status} />
+              {/* Subscribes to this Todo's resource topic, so the row goes
+                  live during a run happening in another tab (idea doc §32). */}
+              <TodoStatusById todoId={todo.id} />
             </Link>
           </li>
         ))}

@@ -1,7 +1,7 @@
 import { HeadContent, Scripts, createRootRoute } from '@tanstack/react-router'
 import { NodaProvider } from '@noda/react'
 import { useState, type ReactNode } from 'react'
-import { createTodoClient } from '../client'
+import { createTodoClient } from '../noda/client'
 import appCss from '../styles.css?url'
 
 export const Route = createRootRoute({

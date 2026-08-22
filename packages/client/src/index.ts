@@ -13,6 +13,7 @@ export type { CollectionState, EntityKey } from './cache'
 
 export { ActionCallError, TopicManager, httpTransport, websocketTransport } from './transport'
 export type {
+  ActionResponse,
   HttpTransport,
   HttpTransportOptions,
   RealtimeStatus,

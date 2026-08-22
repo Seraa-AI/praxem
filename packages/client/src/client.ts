@@ -1,4 +1,5 @@
 import type {
+  WireChange,
   ActionInputOf,
   ActionOutputOf,
   App,
@@ -91,10 +92,16 @@ export class Client<A extends App<any>> {
 
   constructor(private readonly options: ClientOptions) {
     this.topics = options.topics ?? defaultTopicScheme
+    // A Proxy is what makes `client.actions['todos.create'](...)` work without
+    // a generated method per action; the call signature comes from the app type.
     this.actions = new Proxy({} as ActionCallers<A>, {
       get:
-        (_target, actionId: string) => (input: unknown, callOptions?: { signal?: AbortSignal }) =>
-          this.options.http.call(actionId, input, callOptions),
+        (_target, actionId: string) =>
+        async (input: unknown, callOptions?: { signal?: AbortSignal }) => {
+          const response = await this.options.http.call(actionId, input, callOptions)
+          this.applyChanges(response.changes)
+          return response.data
+        },
     })
 
     if (options.realtime) {
@@ -113,6 +120,34 @@ export class Client<A extends App<any>> {
 
   connect(): void {
     this.options.realtime?.connect()
+  }
+
+  /**
+   * Fold an action's reported changes into the cache. This is what keeps an
+   * HTTP-only client correct: the same ChangeSet that drives socket projection
+   * rides back on the response.
+   */
+  private applyChanges(changes: WireChange[] | undefined): void {
+    for (const change of changes ?? []) {
+      if (change.kind === 'updated') this.cache.writeEntity(change.resource, change.data)
+      else if (change.kind === 'deleted') this.cache.deleteEntity(change.resource)
+      else this.cache.invalidateCollection(change.collection)
+    }
+  }
+
+  /**
+   * Store an entity a read returned. Reads produce no ChangeSet — nothing was
+   * mutated — so the caller names the resource type its payload belongs to.
+   */
+  normalize<Type extends keyof ResourcesOf<A> & string>(
+    type: Type,
+    entity: ResourceEntity<ResourcesOf<A>[Type]>,
+    options: { keyOf?: (entity: ResourceEntity<ResourcesOf<A>[Type]>) => string } = {},
+  ): void {
+    const id = options.keyOf
+      ? options.keyOf(entity)
+      : String((entity as Record<string, unknown>)['id'])
+    this.cache.writeEntity({ type, id }, entity)
   }
 
   /** One canonical entity, live while subscribed. */
@@ -143,7 +178,9 @@ export class Client<A extends App<any>> {
    */
   collection<T>(name: string, source: CollectionSource<T>): CollectionHandle<T> {
     const refetch = async (): Promise<T[]> => {
-      const data = (await this.options.http.call(source.action, source.input)) as T[]
+      const response = await this.options.http.call(source.action, source.input)
+      this.applyChanges(response.changes)
+      const data = response.data as T[]
       const keyOf =
         source.keyOf ?? ((entity: T) => String((entity as Record<string, unknown>)['id']))
       this.cache.writeCollection(name, source.type, data, (entity) => keyOf(entity as T))

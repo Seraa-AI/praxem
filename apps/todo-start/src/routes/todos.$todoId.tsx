@@ -1,6 +1,5 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { PartRenderer, useAction, useResource, useThread } from '@noda/react'
-import { useEffect } from 'react'
 import type { TodoApp } from '../server/app'
 import { TodoStatusBadge } from '../components/TodoStatusBadge'
 import { todoRenderers } from '../components/renderers'
@@ -11,22 +10,21 @@ function TodoDetailPage() {
   const { todoId } = Route.useParams()
 
   // Two independent live views of the same work: the resource, and the thread.
-  const todo = useResource<TodoApp, 'todo'>({ type: 'todo', id: todoId })
-  const getTodo = useAction<TodoApp, 'todos.get'>('todos.get')
+  // Opening this page directly means the cache is empty, so the resource says
+  // how to read itself over HTTP.
+  const todo = useResource<TodoApp, 'todo'>({
+    type: 'todo',
+    id: todoId,
+    load: (client) => client.actions['todos.get']({ todo: { type: 'todo', id: todoId } }),
+  })
   const deleteTodo = useAction<TodoApp, 'todos.delete'>('todos.delete')
-  const thread = useThread({ id: todo?.threadId ?? '' })
-
-  // The detail page may be opened directly, before any list read filled the
-  // cache — so fetch the canonical Todo over HTTP.
-  useEffect(() => {
-    if (!todo) void getTodo.run({ todo: { type: 'todo', id: todoId } }).catch(() => {})
-  }, [todo, todoId, getTodo])
+  const thread = useThread({ id: todo?.threadId })
 
   if (!todo) {
     return (
       <main>
         <BackLink />
-        <p className="sub">{getTodo.error ? getTodo.error.message : 'Loading…'}</p>
+        <p className="sub">Loading…</p>
       </main>
     )
   }

@@ -1,6 +1,7 @@
 'use client'
 
-import type { CollectionSource, ThreadHandle } from '@noda/client'
+import type { Client, CollectionSource, ThreadHandle } from '@noda/client'
+import { emptyThreadState } from '@noda/client'
 import type { ActionInputOf, ActionOutputOf, App, ResourceEntity } from '@noda/core'
 import type { OutboundMessage } from '@noda/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -18,9 +19,15 @@ type ResourcesOf<A> = AppTypes<A>['resources']
 export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A> & string>(input: {
   type: Type
   id: string | undefined
+  /**
+   * Read to run when the cache has no copy yet — opening a detail page directly
+   * is the common case. Mutations self-populate the cache from the ChangeSet on
+   * their response, but a read mutates nothing, so it has to say what it loaded.
+   */
+  load?: (client: Client<A>) => Promise<ResourceEntity<ResourcesOf<A>[Type]>>
 }): ResourceEntity<ResourcesOf<A>[Type]> | undefined {
   const client = useNodaClient<A>()
-  const { type, id } = input
+  const { type, id, load } = input
   const handle = useMemo(() => (id ? client.resource(type, id) : undefined), [client, type, id])
 
   const subscribe = useCallback(
@@ -28,11 +35,30 @@ export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A
     [handle],
   )
 
-  return useSyncExternalStore(
+  const entity = useSyncExternalStore(
     subscribe,
     () => handle?.get(),
     () => handle?.get(),
   )
+
+  const loadRef = useRef(load)
+  loadRef.current = load
+  const requested = useRef<string | undefined>(undefined)
+
+  useEffect(() => {
+    // Guarded by id, not by `entity`: re-running after a successful load would
+    // fetch forever if the payload ever failed to land in the cache.
+    if (!id || !loadRef.current || requested.current === id || entity) return
+    requested.current = id
+    void loadRef
+      .current(client)
+      .then((loaded) => client.normalize(type, loaded))
+      .catch(() => {
+        requested.current = undefined
+      })
+  }, [client, type, id, entity])
+
+  return entity
 }
 
 export interface UseCollectionResult<T> {
@@ -92,9 +118,12 @@ export function useCollection<T>(
 
   // Invalidation is the server saying "membership may have changed" — answer it
   // with a canonical read rather than guessing locally (idea doc §14).
+  // A failed read leaves the collection stale, so this must not retry on error:
+  // that turns one broken endpoint into an unbounded request loop. The next
+  // invalidation, or an explicit refetch(), tries again.
   useEffect(() => {
-    if (isStale && !isLoading) void refetch()
-  }, [isStale, isLoading, refetch])
+    if (isStale && !isLoading && !error) void refetch()
+  }, [isStale, isLoading, error, refetch])
 
   return { data, isStale, isLoading, error, refetch }
 }
@@ -150,19 +179,23 @@ export interface UseThreadResult {
   stop: () => void
 }
 
-/** Live thread view: messages built from typed parts as work runs (brief §6). */
-export function useThread(input: { id: string }): UseThreadResult {
+/**
+ * Live thread view: messages built from typed parts as work runs (brief §6).
+ * An absent id means the thread does not exist yet — no topic is joined, and
+ * send/stop are no-ops, so a detail page can render before its resource loads.
+ */
+export function useThread(input: { id: string | undefined }): UseThreadResult {
   const client = useNodaClient()
-  const handle = useMemo(() => client.thread(input.id), [client, input.id])
+  const handle = useMemo(() => (input.id ? client.thread(input.id) : undefined), [client, input.id])
 
   const subscribe = useCallback(
-    (onChange: () => void) => handle.subscribe(() => onChange()),
+    (onChange: () => void) => (handle ? handle.subscribe(() => onChange()) : () => {}),
     [handle],
   )
   const state = useSyncExternalStore(
     subscribe,
-    () => handle.state(),
-    () => handle.state(),
+    () => handle?.state() ?? emptyThreadState(),
+    () => handle?.state() ?? emptyThreadState(),
   )
 
   const last = state.messages.at(-1)
@@ -170,5 +203,8 @@ export function useThread(input: { id: string }): UseThreadResult {
     last?.status === 'streaming' ? 'running' : last?.status === 'failed' ? 'error' : 'idle'
   const error = last?.error ? new Error(last.error.message) : undefined
 
-  return { messages: state.messages, status, error, send: handle.send, stop: handle.stop }
+  const send = useCallback((message: OutboundMessage) => handle?.send(message), [handle])
+  const stop = useCallback(() => handle?.stop(), [handle])
+
+  return { messages: state.messages, status, error, send, stop }
 }

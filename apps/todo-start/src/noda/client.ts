@@ -1,8 +1,13 @@
 import { createClient, httpTransport, websocketTransport } from '@noda/client'
-import { todoParts } from './todos/parts'
-import type { TodoApp } from './server/app'
+import { todoParts } from '../todos/parts'
+import type { TodoApp } from '../server/app'
 
 /**
+ * Lives in `src/noda/` on purpose: TanStack Start reserves `src/client.ts` and
+ * `src/server.ts` as its own entry points, and a file there is imported INSTEAD
+ * of Start's hydration entry — the page renders server-side and then silently
+ * never hydrates.
+ *
  * One client, two transports (idea doc §9): HTTP for canonical reads and
  * ordinary calls, WebSocket for threads and live projections. `TodoApp` is a
  * type-only import, so no server code reaches the browser bundle.

@@ -18,8 +18,14 @@ export interface ThreadState {
   cursor: Cursor | undefined
 }
 
+/**
+ * Shared instance: `useSyncExternalStore` compares snapshots by identity, so a
+ * thread with no events yet must return the SAME empty state every read.
+ */
+const EMPTY_THREAD_STATE: ThreadState = { messages: [], cursor: undefined }
+
 export function emptyThreadState(): ThreadState {
-  return { messages: [], cursor: undefined }
+  return EMPTY_THREAD_STATE
 }
 
 /** Pure reducer: same events in any order of delivery converge to the same view. */

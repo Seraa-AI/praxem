@@ -25,6 +25,19 @@ describe('normalized cache', () => {
     expect(seen).toHaveLength(2)
   })
 
+  it('returns the same array until something it references changes', () => {
+    const cache = new NormalizedCache()
+    cache.writeCollection('todos.list', 'todo', [todo('pending')], () => '1')
+
+    const first = cache.readCollection('todos.list')
+    // React compares snapshots by identity; a fresh array every read is an
+    // infinite render loop.
+    expect(cache.readCollection('todos.list')).toBe(first)
+
+    cache.writeEntity(ref, todo('running'))
+    expect(cache.readCollection('todos.list')).not.toBe(first)
+  })
+
   it('marks a collection stale rather than guessing membership', () => {
     const cache = new NormalizedCache()
     cache.writeCollection('todos.list', 'todo', [todo('pending')], () => '1')
@@ -95,6 +108,10 @@ describe('thread reducer', () => {
       '6',
     )
     expect(state.messages).toHaveLength(2)
+  })
+
+  it('returns one shared empty state, so an unstarted thread does not churn', () => {
+    expect(emptyThreadState()).toBe(emptyThreadState())
   })
 
   it('records failure on the message it belongs to', () => {

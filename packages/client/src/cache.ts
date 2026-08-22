@@ -22,6 +22,13 @@ type Listener = () => void
 
 export class NormalizedCache {
   private readonly entities = new Map<EntityKey, unknown>()
+  /**
+   * Resolved collections, cached by name. `useSyncExternalStore` compares
+   * snapshots by identity, so returning a freshly mapped array on every read
+   * would re-render forever. Entries are dropped whenever anything they
+   * reference changes.
+   */
+  private readonly resolved = new Map<string, unknown[]>()
   private readonly collections = new Map<string, CollectionState>()
   private readonly entityListeners = new Map<EntityKey, Set<Listener>>()
   private readonly collectionListeners = new Map<string, Set<Listener>>()
@@ -35,12 +42,14 @@ export class NormalizedCache {
     const key = entityKey(ref)
     if (Object.is(this.entities.get(key), data)) return
     this.entities.set(key, data)
+    this.dropResolved(key)
     this.notify(this.entityListeners.get(key))
   }
 
   deleteEntity(ref: ResourceRefWire): void {
     const key = entityKey(ref)
     if (!this.entities.delete(key)) return
+    this.dropResolved(key)
     this.notify(this.entityListeners.get(key))
     // Membership of any collection holding it is now questionable.
     for (const [name, state] of this.collections) {
@@ -69,6 +78,7 @@ export class NormalizedCache {
       refs.push(entityKey(ref))
     }
     this.collections.set(name, { refs, stale: false })
+    this.resolved.delete(name)
     this.notify(this.collectionListeners.get(name))
     for (const key of refs) this.notify(this.entityListeners.get(key))
   }
@@ -83,13 +93,32 @@ export class NormalizedCache {
     this.notify(this.collectionListeners.get(name))
   }
 
-  /** Resolve a collection's references into entities. */
+  /**
+   * Resolve a collection's references into entities. The same array instance is
+   * returned until something it references changes, so React can compare it by
+   * identity.
+   */
   readCollection<T>(name: string): T[] | undefined {
+    const cached = this.resolved.get(name)
+    if (cached) return cached as T[]
+
     const state = this.collections.get(name)
     if (!state?.refs) return undefined
-    return state.refs
-      .map((key) => this.entities.get(key) as T)
-      .filter((entity) => entity !== undefined)
+
+    const entities: unknown[] = []
+    for (const key of state.refs) {
+      const entity = this.entities.get(key)
+      if (entity !== undefined) entities.push(entity)
+    }
+    this.resolved.set(name, entities)
+    return entities as T[]
+  }
+
+  /** Forget any resolved array that included this entity. */
+  private dropResolved(key: EntityKey): void {
+    for (const [name, state] of this.collections) {
+      if (state.refs?.includes(key)) this.resolved.delete(name)
+    }
   }
 
   onEntity(ref: ResourceRefWire, listener: Listener): () => void {

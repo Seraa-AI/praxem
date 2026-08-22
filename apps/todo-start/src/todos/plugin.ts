@@ -116,6 +116,10 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
         throw error
       }
 
+      await ctx.thread.write(
+        todoParts.progress({ todoId: todo.id, progress: 1, message: 'Done' }, { id: progressId }),
+      )
+
       todo = await ctx.store.todos.update(todo.id, { status: 'completed', summary })
       return { todo, summary }
     },

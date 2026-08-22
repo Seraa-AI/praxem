@@ -7,6 +7,7 @@ import { composeActionContext, createContextProvider, storeContext, threadContex
 import { definePart } from './part'
 import { defineApp, definePlugin } from './plugin'
 import { defineResource } from './resource'
+import { createHttpHandler } from './http'
 import { createRuntime, type Runtime, type RuntimeOptions } from './runtime'
 import { resourceStore, type ResourceStore } from './store'
 import { createThreadRuntime } from './thread-runtime'
@@ -71,6 +72,13 @@ function buildApp() {
     resources: { note: defineResource({ schema: NoteSchema, key: 'id' }) },
     parts,
     actions: {
+      list: write({
+        describe: 'Every note.',
+        readonly: true,
+        input: z.object({ status: z.string().optional() }).optional(),
+        output: z.array(NoteSchema),
+        execute: (_input, ctx) => ctx.store.notes.list(),
+      }),
       create: write({
         input: z.object({ title: z.string().min(1) }),
         output: z.object({ note: NoteSchema }),
@@ -134,6 +142,7 @@ describe('actions', () => {
   it('namespaces ids and describes actions for a model', () => {
     const { runtime } = setup()
     expect(runtime.manifest().map((entry) => entry.id)).toEqual([
+      'notes.list',
       'notes.create',
       'notes.run',
       'notes.boom',
@@ -150,6 +159,35 @@ describe('actions', () => {
   it('rejects unknown actions', async () => {
     const { runtime } = setup()
     await expect(runtime.invoke('notes.nope', {}, { principal })).rejects.toThrow(/Unknown action/)
+  })
+})
+
+describe('http handler', () => {
+  it('treats a null body as no input, so optional schemas accept it', async () => {
+    const { runtime } = setup()
+    const handle = createHttpHandler(runtime, { principal: () => principal })
+
+    const response = await handle(
+      new Request('http://localhost/api/actions/notes.list', { method: 'POST', body: 'null' }),
+    )
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toMatchObject({ data: [] })
+  })
+
+  it('returns the changes an action produced, so an HTTP-only client stays in sync', async () => {
+    const { runtime } = setup()
+    const handle = createHttpHandler(runtime, { principal: () => principal })
+
+    const response = await handle(
+      new Request('http://localhost/api/actions/notes.create', {
+        method: 'POST',
+        body: JSON.stringify({ title: 'x' }),
+      }),
+    )
+
+    const body = (await response.json()) as { changes: Array<{ kind: string }> }
+    expect(body.changes.map((change) => change.kind)).toEqual(['updated', 'collection'])
   })
 })
 

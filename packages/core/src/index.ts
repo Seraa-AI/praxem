@@ -86,7 +86,7 @@ export { Runtime, RuntimeError, createRuntime } from './runtime'
 export type { ActionManifestEntry, InvokeOptions, InvokeResult, RuntimeOptions } from './runtime'
 
 export { createHttpHandler } from './http'
-export type { HttpHandlerOptions } from './http'
+export type { HttpHandlerOptions, WireChange } from './http'
 
 export { Session, createSession } from './session'
 export type { SessionOptions } from './session'

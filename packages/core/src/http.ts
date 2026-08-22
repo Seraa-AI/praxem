@@ -1,7 +1,14 @@
 import { statusForCode } from '@noda/protocol'
 import type { Principal } from './context'
 import type { Runtime } from './runtime'
+import type { Change } from './store'
 import { RuntimeError } from './runtime'
+
+/** What an action call reports back about the resources it touched. */
+export type WireChange =
+  | { kind: 'updated'; resource: { type: string; id: string }; data: unknown }
+  | { kind: 'deleted'; resource: { type: string; id: string } }
+  | { kind: 'collection'; collection: string }
 
 /**
  * HTTP retrieves canonical state and runs ordinary request/response actions
@@ -36,11 +43,13 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
         const actionId = decodeURIComponent(path.slice('/actions/'.length))
         const body = await readJson(request)
         const principal = await resolvePrincipal(request)
-        const { output } = await runtime.invoke(actionId, body, {
+        const { output, changes } = await runtime.invoke(actionId, body, {
           principal,
           signal: request.signal,
         })
-        return json({ data: output })
+        // The ChangeSet travels with the response: a client with no socket
+        // (or one that has not joined the topic yet) still updates its cache.
+        return json({ data: output, changes: wireChanges(changes) })
       }
 
       return json({ error: { code: 'not_found', message: `No route for ${path}` } }, 404)
@@ -58,11 +67,25 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
   }
 }
 
+/** Resource changes in wire form; collection invalidations keep their name. */
+function wireChanges(changes: Change[]): WireChange[] {
+  return changes.map((change) =>
+    change.kind === 'collection'
+      ? { kind: 'collection', collection: change.collection }
+      : change.kind === 'deleted'
+        ? { kind: 'deleted', resource: change.ref }
+        : { kind: 'updated', resource: change.ref, data: change.data },
+  )
+}
+
 async function readJson(request: Request): Promise<unknown> {
   const text = await request.text()
   if (!text) return undefined
   try {
-    return JSON.parse(text)
+    const value: unknown = JSON.parse(text)
+    // `null` on the wire means "no input" — an optional schema accepts
+    // undefined but rejects null, so normalize it here.
+    return value === null ? undefined : value
   } catch {
     throw new RuntimeError('bad_request', 'Invalid JSON body')
   }
