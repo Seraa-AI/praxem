@@ -1,0 +1,190 @@
+import type { ClientFrame, ServerFrame, Topic } from '@noda/protocol'
+import { decodeServerFrame, encodeFrame } from '@noda/protocol'
+
+/** HTTP carries canonical reads and ordinary action calls (brief §11). */
+export interface HttpTransport {
+  call(actionId: string, input?: unknown, options?: { signal?: AbortSignal }): Promise<unknown>
+}
+
+export interface HttpTransportOptions {
+  headers?: Record<string, string> | (() => Record<string, string>)
+  fetch?: typeof globalThis.fetch
+}
+
+export function httpTransport(baseUrl: string, options: HttpTransportOptions = {}): HttpTransport {
+  const doFetch = options.fetch ?? globalThis.fetch
+  const headers = () =>
+    typeof options.headers === 'function' ? options.headers() : (options.headers ?? {})
+
+  return {
+    async call(actionId, input, callOptions = {}) {
+      const response = await doFetch(`${baseUrl}/actions/${encodeURIComponent(actionId)}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers() },
+        body: JSON.stringify(input ?? null),
+        ...(callOptions.signal ? { signal: callOptions.signal } : {}),
+      })
+      const body = (await response.json()) as { data?: unknown; error?: { code: string; message: string } }
+      if (body.error) throw new ActionCallError(body.error.code, body.error.message)
+      if (!response.ok) throw new ActionCallError('internal', `Request failed (${response.status})`)
+      return body.data
+    },
+  }
+}
+
+export class ActionCallError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message)
+    this.name = 'ActionCallError'
+  }
+}
+
+/**
+ * WebSocket carries live work: topic membership, thread streaming, resource
+ * updates and cancellation (brief §11). One socket, many topics (brief §12).
+ */
+export interface RealtimeTransport {
+  send(frame: ClientFrame): void
+  onFrame(handler: (frame: ServerFrame) => void): () => void
+  onStatus(handler: (status: RealtimeStatus) => void): () => void
+  readonly status: RealtimeStatus
+  connect(): void
+  close(): void
+}
+
+export type RealtimeStatus = 'idle' | 'connecting' | 'open' | 'closed'
+
+export interface WebSocketTransportOptions {
+  /** Injected so Node and browser both work, and tests can fake it. */
+  WebSocketImpl?: typeof WebSocket
+  /** Backoff for reconnects, in ms. */
+  retryDelays?: number[]
+}
+
+export function websocketTransport(
+  url: string,
+  options: WebSocketTransportOptions = {},
+): RealtimeTransport {
+  const Impl = options.WebSocketImpl ?? globalThis.WebSocket
+  const retryDelays = options.retryDelays ?? [250, 500, 1000, 2000, 5000]
+  const frameHandlers = new Set<(frame: ServerFrame) => void>()
+  const statusHandlers = new Set<(status: RealtimeStatus) => void>()
+  /** Frames sent while the socket was down; flushed on open. */
+  const pending: ClientFrame[] = []
+
+  let socket: WebSocket | undefined
+  let status: RealtimeStatus = 'idle'
+  let attempt = 0
+  let closedByUser = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const setStatus = (next: RealtimeStatus) => {
+    status = next
+    for (const handler of statusHandlers) handler(next)
+  }
+
+  const connect = () => {
+    if (socket || closedByUser) return
+    setStatus('connecting')
+    const next = new Impl(url)
+    socket = next
+
+    next.onopen = () => {
+      attempt = 0
+      setStatus('open')
+      while (pending.length) {
+        const frame = pending.shift()
+        if (frame) next.send(encodeFrame(frame))
+      }
+    }
+    next.onmessage = (event: MessageEvent) => {
+      const frame = decodeServerFrame(String(event.data))
+      for (const handler of [...frameHandlers]) handler(frame)
+    }
+    next.onclose = () => {
+      socket = undefined
+      setStatus('closed')
+      if (closedByUser) return
+      const delay = retryDelays[Math.min(attempt++, retryDelays.length - 1)] ?? 5000
+      timer = setTimeout(connect, delay)
+    }
+    next.onerror = () => next.close()
+  }
+
+  return {
+    get status() {
+      return status
+    },
+    connect,
+    send(frame) {
+      if (socket && status === 'open') socket.send(encodeFrame(frame))
+      else {
+        pending.push(frame)
+        connect()
+      }
+    },
+    onFrame(handler) {
+      frameHandlers.add(handler)
+      return () => frameHandlers.delete(handler)
+    },
+    onStatus(handler) {
+      statusHandlers.add(handler)
+      return () => statusHandlers.delete(handler)
+    },
+    close() {
+      closedByUser = true
+      if (timer) clearTimeout(timer)
+      socket?.close()
+      socket = undefined
+      setStatus('closed')
+    },
+  }
+}
+
+/** Reference-counted topic membership so N consumers cause one join (brief §12). */
+export class TopicManager {
+  private readonly counts = new Map<Topic, number>()
+  private readonly cursors = new Map<Topic, string>()
+
+  constructor(private readonly transport: RealtimeTransport) {}
+
+  join(topic: Topic): () => void {
+    const count = this.counts.get(topic) ?? 0
+    this.counts.set(topic, count + 1)
+    if (count === 0) {
+      const cursor = this.cursors.get(topic)
+      this.transport.send({ t: 'topic.join', topic, ...(cursor ? { cursor } : {}) })
+    }
+    return () => this.leave(topic)
+  }
+
+  private leave(topic: Topic): void {
+    const count = (this.counts.get(topic) ?? 1) - 1
+    if (count > 0) {
+      this.counts.set(topic, count)
+      return
+    }
+    this.counts.delete(topic)
+    this.transport.send({ t: 'topic.leave', topic })
+  }
+
+  /** Remember how far a topic has been consumed, so a reconnect resumes there. */
+  rememberCursor(topic: Topic, cursor: string): void {
+    this.cursors.set(topic, cursor)
+  }
+
+  /** Re-join everything after a reconnect, resuming from the last cursor. */
+  rejoinAll(): void {
+    for (const topic of this.counts.keys()) {
+      const cursor = this.cursors.get(topic)
+      this.transport.send({ t: 'topic.join', topic, ...(cursor ? { cursor } : {}) })
+    }
+  }
+
+  get topics(): Topic[] {
+    return [...this.counts.keys()]
+  }
+}

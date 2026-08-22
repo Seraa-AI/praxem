@@ -1,0 +1,96 @@
+import type { Topic } from './topics'
+
+export const PROTOCOL_VERSION = 1
+
+/** A pointer to a resource, as it travels on the wire. */
+export interface ResourceRefWire {
+  type: string
+  id: string
+}
+
+/** Ordered position in a thread's event log — a Redis Stream id in the Redis backplane. */
+export type Cursor = string
+
+// ---------------------------------------------------------------------------
+// Thread events (carried inside thread.event frames)
+// ---------------------------------------------------------------------------
+
+export type ThreadRole = 'user' | 'assistant'
+
+export interface MessagePartWire {
+  /** Stable id so updates replace rather than append (brief §24). */
+  id: string
+  /** Part name: a plugin part, or a builtin like `text` / `action`. */
+  name: string
+  data: unknown
+}
+
+export type ThreadEvent =
+  | { type: 'message.started'; messageId: string; role: ThreadRole }
+  | { type: 'message.part'; messageId: string; part: MessagePartWire }
+  | { type: 'message.completed'; messageId: string }
+  | { type: 'message.failed'; messageId: string; error: WireError }
+
+// ---------------------------------------------------------------------------
+// Client -> Server (brief §13)
+// ---------------------------------------------------------------------------
+
+export type ClientFrame =
+  | { t: 'topic.join'; topic: Topic; cursor?: Cursor }
+  | { t: 'topic.leave'; topic: Topic }
+  | { t: 'thread.send'; threadId: string; message: OutboundMessage }
+  | { t: 'thread.stop'; threadId: string }
+
+export interface OutboundMessage {
+  /** Free text from the user, if any. */
+  text?: string
+  /** A resource the message is about. */
+  resource?: ResourceRefWire
+  /** An action the user asked for — the thread runtime invokes it. */
+  command?: { action: string; input?: unknown }
+}
+
+// ---------------------------------------------------------------------------
+// Server -> Client (brief §13)
+// ---------------------------------------------------------------------------
+
+export type ServerFrame =
+  | { t: 'topic.ready'; topic: Topic; cursor?: Cursor }
+  | { t: 'thread.event'; threadId: string; cursor: Cursor; event: ThreadEvent }
+  | { t: 'resource.updated'; resource: ResourceRefWire; data: unknown }
+  | { t: 'resource.deleted'; resource: ResourceRefWire }
+  | { t: 'collection.invalidated'; collection: string; key?: string }
+  | { t: 'error'; code: ErrorCode; message: string; topic?: Topic }
+
+export interface WireError {
+  code: ErrorCode
+  message: string
+}
+
+export type ErrorCode =
+  | 'bad_request'
+  | 'unauthorized'
+  | 'not_found'
+  | 'validation_failed'
+  | 'action_failed'
+  | 'aborted'
+  | 'internal'
+
+/** HTTP status for an error code — used by the HTTP adapter, kept next to the codes. */
+export function statusForCode(code: ErrorCode): number {
+  switch (code) {
+    case 'bad_request':
+      return 400
+    case 'unauthorized':
+      return 401
+    case 'not_found':
+      return 404
+    case 'validation_failed':
+      return 422
+    case 'aborted':
+      return 499
+    case 'action_failed':
+    case 'internal':
+      return 500
+  }
+}

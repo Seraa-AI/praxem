@@ -1,0 +1,103 @@
+import type { Topic } from '@noda/protocol'
+import type { InferIn, InferOut, StandardSchemaV1 } from './schema'
+
+/**
+ * The app owns its topic vocabulary. The runtime cannot know what scopes an app
+ * will project, so it only guarantees two things:
+ *
+ *  1. every declared resource gets a default identity topic automatically (§8),
+ *  2. anything beyond that is a topic the app declares, with typed params.
+ *
+ * `TopicScheme` is the seam. Swap it and every topic string in the system
+ * changes shape without touching the protocol, the client or plugin code.
+ */
+export interface TopicScheme {
+  thread(threadId: string): Topic
+  resource(type: string, id: string): Topic
+  collection(name: string, key?: string): Topic
+  /**
+   * Inverse of `thread`. The scheme owns both directions so nothing else in the
+   * system ever parses a topic string — replay asks the scheme instead.
+   */
+  threadIdOf(topic: Topic): string | undefined
+}
+
+/**
+ * Used when an app does not supply its own. Hierarchical strings because they
+ * stay readable in logs and map cleanly onto Redis keys.
+ */
+export const defaultTopicScheme: TopicScheme = {
+  thread: (threadId) => `thread/${threadId}`,
+  resource: (type, id) => `resource/${type}/${id}`,
+  collection: (name, key) => (key ? `collection/${name}/${key}` : `collection/${name}`),
+  threadIdOf: (topic) => {
+    const [head, id, ...rest] = topic.split('/')
+    return head === 'thread' && id && rest.length === 0 ? id : undefined
+  },
+}
+
+// ---------------------------------------------------------------------------
+// App-declared topics
+// ---------------------------------------------------------------------------
+
+export interface TopicDefinition<S extends StandardSchemaV1 | undefined> {
+  /** Params the topic is addressed by. Omit for a singleton scope. */
+  params?: S
+  /** Builds the routing key. The app decides the string entirely. */
+  key: (params: S extends StandardSchemaV1 ? InferOut<S> : void) => Topic
+  describe?: string
+}
+
+export interface TopicBuilder<S extends StandardSchemaV1 | undefined = any, Name extends string = string> {
+  readonly kind: 'topic'
+  /** Assigned by `definePlugin` from the key in the `topics` map. */
+  readonly name: Name
+  readonly params: S
+  readonly describe: string | undefined
+  readonly key: (params: S extends StandardSchemaV1 ? InferOut<S> : void) => Topic
+  readonly _params: S extends StandardSchemaV1 ? InferIn<S> : void
+}
+
+/**
+ * Declare a domain-specific projection scope:
+ *
+ * ```ts
+ * topics: {
+ *   board: defineTopic({
+ *     params: z.object({ boardId: z.string() }),
+ *     key: ({ boardId }) => `todos/board/${boardId}`,
+ *   }),
+ * }
+ * ```
+ *
+ * Callers then get `app.topics.board({ boardId })` — a compile error if the
+ * params are wrong, and no stringly-typed topic anywhere in app code.
+ */
+export function defineTopic<S extends StandardSchemaV1 | undefined = undefined>(
+  definition: TopicDefinition<S>,
+): TopicBuilder<S, string> {
+  return {
+    kind: 'topic',
+    name: '',
+    params: definition.params as S,
+    describe: definition.describe,
+    key: definition.key,
+  } as TopicBuilder<S, string>
+}
+
+export type TopicRecord = Record<string, TopicBuilder<any, any>>
+
+/** The callable form exposed on an app: `topics.board({ boardId: '42' })`. */
+export type TopicCallers<Topics extends TopicRecord> = {
+  [K in keyof Topics]: Topics[K]['_params'] extends void
+    ? () => Topic
+    : (params: Topics[K]['_params']) => Topic
+}
+
+export function topicCallers<Topics extends TopicRecord>(topics: Topics): TopicCallers<Topics> {
+  const callers = {} as Record<string, (params?: unknown) => Topic>
+  for (const [name, builder] of Object.entries(topics)) {
+    callers[name] = (params?: unknown) => builder.key(params as never)
+  }
+  return callers as TopicCallers<Topics>
+}

@@ -1,35 +1,121 @@
 'use client'
 
-import type { ActionRecord, Caller } from '@ai-runtime/core'
-import { useCallback, useEffect, useState } from 'react'
-import { useTransport } from './provider.js'
+import type { CollectionSource, ThreadHandle } from '@noda/client'
+import type { ActionInputOf, ActionOutputOf, App, ResourceEntity } from '@noda/core'
+import type { OutboundMessage } from '@noda/protocol'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useNodaClient } from './provider'
 
-type Input<A extends ActionRecord<any>, K extends keyof A> = A[K]['_types']['input']
-type Output<A extends ActionRecord<any>, K extends keyof A> = A[K]['_types']['output']
+type AppTypes<A> = A extends App<any> ? A['_types'] : never
+type ActionsOf<A> = AppTypes<A>['actions']
+type ResourcesOf<A> = AppTypes<A>['resources']
+
+/**
+ * One canonical entity, live. Because the cache is normalized by type + id,
+ * every component watching the same resource updates together (brief §10).
+ */
+export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A> & string>(
+  type: Type,
+  id: string | undefined,
+): ResourceEntity<ResourcesOf<A>[Type]> | undefined {
+  const client = useNodaClient<A>()
+  const handle = useMemo(() => (id ? client.resource(type, id) : undefined), [client, type, id])
+
+  const subscribe = useCallback(
+    (onChange: () => void) => (handle ? handle.subscribe(() => onChange()) : () => {}),
+    [handle],
+  )
+
+  return useSyncExternalStore(
+    subscribe,
+    () => handle?.get(),
+    () => handle?.get(),
+  )
+}
+
+export interface UseCollectionResult<T> {
+  data: T[] | undefined
+  isStale: boolean
+  isLoading: boolean
+  error: Error | undefined
+  refetch: () => Promise<void>
+}
+
+/**
+ * A collection resolves over HTTP and refetches when the server says its
+ * membership changed. v1 does not attempt magical membership rewriting (§22).
+ */
+export function useCollection<T>(name: string, source: CollectionSource<T>): UseCollectionResult<T> {
+  const client = useNodaClient()
+  const sourceRef = useRef(source)
+  sourceRef.current = source
+
+  const handle = useMemo(() => client.collection<T>(name, sourceRef.current), [client, name])
+  const [error, setError] = useState<Error | undefined>(undefined)
+  const [isLoading, setIsLoading] = useState(true)
+
+  const refetch = useCallback(async () => {
+    setIsLoading(true)
+    try {
+      await handle.refetch()
+      setError(undefined)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught : new Error(String(caught)))
+    } finally {
+      setIsLoading(false)
+    }
+  }, [handle])
+
+  const subscribe = useCallback((onChange: () => void) => handle.subscribe(() => onChange()), [handle])
+  const data = useSyncExternalStore(
+    subscribe,
+    () => handle.get(),
+    () => handle.get(),
+  )
+  const isStale = useSyncExternalStore(
+    subscribe,
+    () => handle.isStale(),
+    () => true,
+  )
+
+  useEffect(() => {
+    void refetch()
+  }, [refetch])
+
+  // Invalidation is the server saying "membership may have changed" — answer it
+  // with a canonical read rather than guessing locally.
+  useEffect(() => {
+    if (isStale && !isLoading) void refetch()
+  }, [isStale, isLoading, refetch])
+
+  return { data, isStale, isLoading, error, refetch }
+}
 
 export interface UseActionResult<In, Out> {
-  run: (input: In, options?: { caller?: Caller }) => Promise<Out>
+  run: (input: In) => Promise<Out>
   data: Out | undefined
   error: Error | undefined
   isPending: boolean
-  reset: () => void
 }
 
-/** Imperative action call — the hook a button reaches for. */
-export function useAction<A extends ActionRecord<any>, K extends keyof A & string>(
-  name: K,
-): UseActionResult<Input<A, K>, Output<A, K>> {
-  const transport = useTransport()
-  const [data, setData] = useState<Output<A, K> | undefined>(undefined)
+/** Imperative action call over HTTP. Live work belongs in a thread. */
+export function useAction<A extends App<any>, K extends keyof ActionsOf<A> & string>(
+  actionId: K,
+): UseActionResult<ActionInputOf<ActionsOf<A>[K]>, ActionOutputOf<ActionsOf<A>[K]>> {
+  type In = ActionInputOf<ActionsOf<A>[K]>
+  type Out = ActionOutputOf<ActionsOf<A>[K]>
+
+  const client = useNodaClient<A>()
+  const [data, setData] = useState<Out | undefined>(undefined)
   const [error, setError] = useState<Error | undefined>(undefined)
   const [isPending, setIsPending] = useState(false)
 
   const run = useCallback(
-    async (input: Input<A, K>, options: { caller?: Caller } = {}) => {
+    async (input: In): Promise<Out> => {
       setIsPending(true)
       setError(undefined)
       try {
-        const result = (await transport.call(name, input, options)) as Output<A, K>
+        const result = (await client.actions[actionId](input)) as Out
         setData(result)
         return result
       } catch (caught) {
@@ -40,52 +126,29 @@ export function useAction<A extends ActionRecord<any>, K extends keyof A & strin
         setIsPending(false)
       }
     },
-    [transport, name],
+    [client, actionId],
   )
 
-  const reset = useCallback(() => {
-    setData(undefined)
-    setError(undefined)
-  }, [])
-
-  return { run, data, error, isPending, reset }
+  return { run, data, error, isPending }
 }
 
-/** Read-only action, fetched on mount. Caching/invalidation comes with the real design. */
-export function useActionValue<A extends ActionRecord<any>, K extends keyof A & string>(
-  name: K,
-  input: Input<A, K>,
-): {
-  data: Output<A, K> | undefined
-  error: Error | undefined
-  isLoading: boolean
-  refetch: () => void
-} {
-  const transport = useTransport()
-  const [data, setData] = useState<Output<A, K> | undefined>(undefined)
-  const [error, setError] = useState<Error | undefined>(undefined)
-  const [isLoading, setIsLoading] = useState(true)
-  const [nonce, setNonce] = useState(0)
-  const key = JSON.stringify(input ?? null)
+export interface UseThreadResult {
+  messages: ReturnType<ThreadHandle['state']>['messages']
+  send: (message: OutboundMessage) => void
+  stop: () => void
+}
 
-  useEffect(() => {
-    const controller = new AbortController()
-    setIsLoading(true)
-    transport
-      .call(name, JSON.parse(key) as unknown, { signal: controller.signal })
-      .then((result) => {
-        if (!controller.signal.aborted) setData(result as Output<A, K>)
-      })
-      .catch((caught: unknown) => {
-        if (!controller.signal.aborted) {
-          setError(caught instanceof Error ? caught : new Error(String(caught)))
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setIsLoading(false)
-      })
-    return () => controller.abort()
-  }, [transport, name, key, nonce])
+/** Live thread view: messages built from typed parts as work runs (brief §6). */
+export function useThread(threadId: string): UseThreadResult {
+  const client = useNodaClient()
+  const handle = useMemo(() => client.thread(threadId), [client, threadId])
 
-  return { data, error, isLoading, refetch: () => setNonce((n) => n + 1) }
+  const subscribe = useCallback((onChange: () => void) => handle.subscribe(() => onChange()), [handle])
+  const state = useSyncExternalStore(
+    subscribe,
+    () => handle.state(),
+    () => handle.state(),
+  )
+
+  return { messages: state.messages, send: handle.send, stop: handle.stop }
 }

@@ -1,11 +1,79 @@
-export { actionsFor, defineAction } from './action.js'
-export type { Action, ActionContext, ActionDefinition, ActionRecord, Caller } from './action.js'
+// Type model (brief §2)
+export { defineAction } from './action'
+export type { Action, ActionDefinition, ActionInputOf, ActionOutputOf, ActionRecord } from './action'
 
-export { ActionNotFoundError, createRuntime, Runtime } from './runtime.js'
-export type { ActionManifestEntry, CallOptions, RuntimeConfig } from './runtime.js'
+export { defineResource, refKey, refOf } from './resource'
+export type { Resource, ResourceDefinition, ResourceEntity, ResourceRef } from './resource'
 
-export { createClient, directTransport, httpTransport } from './client.js'
-export type { Client, HttpTransportOptions, Transport } from './client.js'
+export { definePart } from './part'
+export type { BuiltinParts, Part, PartCategory, PartDefinition, PartRecord } from './part'
 
-export { validate, ValidationError } from './schema.js'
-export type { InferIn, InferOut, StandardSchemaV1 } from './schema.js'
+export { defineTopic, defaultTopicScheme, topicCallers } from './topics'
+export type { TopicBuilder, TopicCallers, TopicDefinition, TopicRecord, TopicScheme } from './topics'
+
+export { defineApp, definePlugin } from './plugin'
+export type {
+  AnyPlugin,
+  App,
+  AppActions,
+  AppDefinition,
+  AppParts,
+  AppResources,
+  AppTopics,
+  Plugin,
+  PluginDefinition,
+  ResourceRecord,
+  StoreFactory,
+} from './plugin'
+
+// Context composition (brief §4)
+export { aiContext, baseContext, composeActionContext, storeContext, threadContext } from './context'
+export type {
+  ActionContext,
+  BaseContext,
+  ContextProvider,
+  Invoke,
+  Principal,
+  ProvidedBy,
+  RuntimeEnv,
+  TraceMeta,
+} from './context'
+
+// AI facility (brief §5)
+export type {
+  EmbedInput,
+  EmbeddingResult,
+  InferencePort,
+  ObjectInput,
+  TextDelta,
+  TextInput,
+  TextResult,
+  TokenUsage,
+} from './ai'
+
+// Stores and change tracking (brief §9)
+export { BOUND, ChangeSet, boundStoreOf, resourceStore, trackStores } from './store'
+export type { BoundStore, Change, ResourceStore, StoreRecord, StoreRegistry } from './store'
+
+// Threads (brief §6)
+export { nullThreadWriter } from './thread'
+export type { Thread, ThreadMessage, ThreadStore, ThreadWriter } from './thread'
+export { ThreadRuntime, createThreadRuntime } from './thread-runtime'
+
+// Distribution (brief §8, §14)
+export { createMemoryBackplane, createMemoryThreadStore } from './backplane'
+export type { Backplane, Subscription } from './backplane'
+
+// Runtime and hosts (brief §11, §12, §15)
+export { Runtime, RuntimeError, createRuntime } from './runtime'
+export type { ActionManifestEntry, InvokeOptions, InvokeResult, RuntimeOptions } from './runtime'
+
+export { createHttpHandler } from './http'
+export type { HttpHandlerOptions } from './http'
+
+export { Session, createSession } from './session'
+export type { SessionOptions } from './session'
+
+// Validation
+export { ValidationError, validate } from './schema'
+export type { InferIn, InferOut, StandardSchemaV1 } from './schema'

@@ -1,7 +1,7 @@
 {
-  "name": "@ai-runtime/react",
+  "name": "@noda/react",
   "version": "0.0.0",
-  "description": "React bindings for @ai-runtime/core.",
+  "description": "React bindings for @noda/client.",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -26,16 +26,18 @@
     "clean": "rm -rf dist .turbo"
   },
   "dependencies": {
-    "@ai-runtime/core": "workspace:*"
+    "@noda/client": "workspace:*",
+    "@noda/core": "workspace:*",
+    "@noda/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "tsup": "^8.5.0",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8",
+    "@types/react": "^19.0.2",
+    "react": "^19.0.0"
   },
   "peerDependencies": {
     "react": "^18.3.0 || ^19.0.0"
-  },
-  "devDependencies": {
-    "@types/react": "^19.0.2",
-    "react": "^19.0.0",
-    "tsup": "^8.3.5",
-    "typescript": "^5.7.2",
-    "vitest": "^2.1.8"
   }
 }

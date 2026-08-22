@@ -1,0 +1,24 @@
+export { Client, createClient } from './client'
+export type {
+  ActionCallers,
+  ClientOptions,
+  CollectionHandle,
+  CollectionSource,
+  ResourceHandle,
+  ThreadHandle,
+} from './client'
+
+export { NormalizedCache, entityKey } from './cache'
+export type { CollectionState, EntityKey } from './cache'
+
+export { ActionCallError, TopicManager, httpTransport, websocketTransport } from './transport'
+export type {
+  HttpTransport,
+  HttpTransportOptions,
+  RealtimeStatus,
+  RealtimeTransport,
+  WebSocketTransportOptions,
+} from './transport'
+
+export { applyThreadEvent, emptyThreadState } from './thread-state'
+export type { ThreadMessageState, ThreadState } from './thread-state'

@@ -5,12 +5,12 @@ export type { StandardSchemaV1 }
 /** Input type accepted by a schema (what a caller passes in). */
 export type InferIn<S> = S extends StandardSchemaV1 ? StandardSchemaV1.InferInput<S> : unknown
 
-/** Output type produced by a schema (what a handler receives). */
+/** Output type produced by a schema (what an action receives). */
 export type InferOut<S> = S extends StandardSchemaV1 ? StandardSchemaV1.InferOutput<S> : unknown
 
 /**
- * Validate a value against any Standard Schema validator (zod, valibot, arktype, ...).
- * Returns the parsed value or throws a `ValidationError`.
+ * Validate against any Standard Schema validator (zod, valibot, arktype, ...).
+ * The runtime never imports a specific validator.
  */
 export async function validate<S extends StandardSchemaV1>(
   schema: S,

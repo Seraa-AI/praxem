@@ -1,22 +1,26 @@
 'use client'
 
-import type { Transport } from '@ai-runtime/core'
-import { createContext, useContext, useMemo, type ReactNode } from 'react'
+import type { Client } from '@noda/client'
+import type { App } from '@noda/core'
+import { createContext, useContext, useEffect, type ReactNode } from 'react'
 
-const TransportContext = createContext<Transport | null>(null)
+const ClientContext = createContext<Client<any> | null>(null)
 
-export interface AIRuntimeProviderProps {
-  transport: Transport
+export interface NodaProviderProps {
+  client: Client<any>
   children: ReactNode
 }
 
-export function AIRuntimeProvider({ transport, children }: AIRuntimeProviderProps) {
-  const value = useMemo(() => transport, [transport])
-  return <TransportContext.Provider value={value}>{children}</TransportContext.Provider>
+export function NodaProvider({ client, children }: NodaProviderProps) {
+  useEffect(() => {
+    client.connect()
+  }, [client])
+
+  return <ClientContext.Provider value={client}>{children}</ClientContext.Provider>
 }
 
-export function useTransport(): Transport {
-  const transport = useContext(TransportContext)
-  if (!transport) throw new Error('useTransport must be used inside <AIRuntimeProvider>')
-  return transport
+export function useNodaClient<A extends App<any> = App<any>>(): Client<A> {
+  const client = useContext(ClientContext)
+  if (!client) throw new Error('useNodaClient must be used inside <NodaProvider>')
+  return client as Client<A>
 }

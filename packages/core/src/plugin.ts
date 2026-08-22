@@ -1,0 +1,187 @@
+import type { Action, ActionRecord } from './action'
+import type { Part, PartRecord } from './part'
+import type { Principal } from './context'
+import type { Resource } from './resource'
+import type { StoreRecord } from './store'
+import type { TopicBuilder, TopicRecord } from './topics'
+
+export type ResourceRecord = Record<string, Resource<any, any, any>>
+
+/** Built per request/invocation so stores can close over the principal. */
+export type StoreFactory<Stores extends StoreRecord> = (env: { principal: Principal }) => Stores
+
+export interface PluginDefinition<
+  Id extends string,
+  Stores extends StoreRecord,
+  Resources extends ResourceRecord,
+  Parts extends PartRecord,
+  Topics extends TopicRecord,
+  Actions extends ActionRecord,
+> {
+  id: Id
+  store?: StoreFactory<Stores>
+  resources?: Resources
+  parts?: Parts
+  /** Custom projection scopes. Resource identity topics are automatic (§8). */
+  topics?: Topics
+  actions?: Actions
+}
+
+export interface Plugin<
+  Id extends string = string,
+  Stores extends StoreRecord = StoreRecord,
+  Resources extends ResourceRecord = ResourceRecord,
+  Parts extends PartRecord = PartRecord,
+  Topics extends TopicRecord = TopicRecord,
+  Actions extends ActionRecord = ActionRecord,
+> {
+  readonly kind: 'plugin'
+  readonly id: Id
+  readonly store: StoreFactory<Stores> | undefined
+  readonly resources: Resources
+  readonly parts: Parts
+  readonly topics: Topics
+  readonly actions: Actions
+}
+
+/**
+ * Names are assigned here rather than repeated by the author: a resource's
+ * `type`, a part's `name`, a topic's `name` and an action's `id` all come from
+ * the key it was registered under.
+ */
+export function definePlugin<
+  Id extends string,
+  Stores extends StoreRecord = StoreRecord,
+  Resources extends ResourceRecord = Record<never, never>,
+  Parts extends PartRecord = Record<never, never>,
+  Topics extends TopicRecord = Record<never, never>,
+  Actions extends ActionRecord = Record<never, never>,
+>(
+  definition: PluginDefinition<Id, Stores, Resources, Parts, Topics, Actions>,
+): Plugin<Id, Stores, Resources, Parts, Topics, Actions> {
+  const resources = (definition.resources ?? {}) as Resources
+  const parts = (definition.parts ?? {}) as Parts
+  const topics = (definition.topics ?? {}) as Topics
+  const actions = (definition.actions ?? {}) as Actions
+
+  for (const [type, resource] of Object.entries(resources)) {
+    assign(resource, 'type', type)
+  }
+  for (const [name, part] of Object.entries(parts)) {
+    assign(part, 'name', name)
+  }
+  for (const [name, topic] of Object.entries(topics)) {
+    assign(topic, 'name', name)
+  }
+  for (const [key, action] of Object.entries(actions)) {
+    assign(action, 'id', `${definition.id}.${key}`)
+  }
+
+  return {
+    kind: 'plugin',
+    id: definition.id,
+    store: definition.store,
+    resources,
+    parts,
+    topics,
+    actions,
+  }
+}
+
+function assign(target: object, field: string, value: string): void {
+  Object.defineProperty(target, field, { value, enumerable: true, writable: false })
+}
+
+export type AnyPlugin = Plugin<string, any, any, any, any, any>
+
+// ---------------------------------------------------------------------------
+// App — the type the client infers everything from (brief §18, §19)
+// ---------------------------------------------------------------------------
+
+export interface AppDefinition<Plugins extends readonly AnyPlugin[]> {
+  plugins: Plugins
+}
+
+/** `${pluginId}.${actionKey}` -> action, flattened across every plugin. */
+export type AppActions<Plugins extends readonly AnyPlugin[]> = UnionToIntersection<
+  {
+    [I in keyof Plugins]: {
+      [K in keyof Plugins[I]['actions'] & string as `${Plugins[I]['id']}.${K}`]: Plugins[I]['actions'][K]
+    }
+  }[number]
+>
+
+export type AppResources<Plugins extends readonly AnyPlugin[]> = UnionToIntersection<
+  { [I in keyof Plugins]: Plugins[I]['resources'] }[number]
+>
+
+export type AppParts<Plugins extends readonly AnyPlugin[]> = UnionToIntersection<
+  { [I in keyof Plugins]: Plugins[I]['parts'] }[number]
+>
+
+export type AppTopics<Plugins extends readonly AnyPlugin[]> = UnionToIntersection<
+  { [I in keyof Plugins]: Plugins[I]['topics'] }[number]
+>
+
+type UnionToIntersection<U> = (U extends unknown ? (arg: U) => void : never) extends (
+  arg: infer I,
+) => void
+  ? I
+  : never
+
+export interface App<Plugins extends readonly AnyPlugin[] = readonly AnyPlugin[]> {
+  readonly kind: 'app'
+  readonly plugins: Plugins
+  /** Flattened lookups, populated at construction. */
+  readonly actions: Record<string, Action<any, any, any, any>>
+  readonly resources: Record<string, Resource<any, any, any>>
+  readonly parts: Record<string, Part<any, any>>
+  readonly topics: Record<string, TopicBuilder<any, any>>
+  readonly pluginOf: Record<string, AnyPlugin>
+  readonly _types: {
+    actions: AppActions<Plugins>
+    resources: AppResources<Plugins>
+    parts: AppParts<Plugins>
+    topics: AppTopics<Plugins>
+  }
+}
+
+export function defineApp<const Plugins extends readonly AnyPlugin[]>(
+  definition: AppDefinition<Plugins>,
+): App<Plugins> {
+  const actions: Record<string, Action<any, any, any, any>> = {}
+  const resources: Record<string, Resource<any, any, any>> = {}
+  const parts: Record<string, Part<any, any>> = {}
+  const topics: Record<string, TopicBuilder<any, any>> = {}
+  const pluginOf: Record<string, AnyPlugin> = {}
+
+  for (const plugin of definition.plugins) {
+    for (const action of Object.values(plugin.actions) as Action<any, any, any, any>[]) {
+      if (actions[action.id]) throw new Error(`Duplicate action id: ${action.id}`)
+      actions[action.id] = action
+      pluginOf[action.id] = plugin
+    }
+    for (const resource of Object.values(plugin.resources) as Resource<any, any, any>[]) {
+      if (resources[resource.type]) throw new Error(`Duplicate resource type: ${resource.type}`)
+      resources[resource.type] = resource
+    }
+    for (const part of Object.values(plugin.parts) as Part<any, any>[]) {
+      if (parts[part.name]) throw new Error(`Duplicate part name: ${part.name}`)
+      parts[part.name] = part
+    }
+    for (const topic of Object.values(plugin.topics) as TopicBuilder<any, any>[]) {
+      if (topics[topic.name]) throw new Error(`Duplicate topic name: ${topic.name}`)
+      topics[topic.name] = topic
+    }
+  }
+
+  return {
+    kind: 'app',
+    plugins: definition.plugins,
+    actions,
+    resources,
+    parts,
+    topics,
+    pluginOf,
+  } as App<Plugins>
+}

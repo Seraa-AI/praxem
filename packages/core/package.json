@@ -1,7 +1,7 @@
 {
-  "name": "@ai-runtime/core",
+  "name": "@noda/core",
   "version": "0.0.0",
-  "description": "AI-first application runtime: typed, describable actions shared by your app and your models.",
+  "description": "Noda runtime: plugins, resources, actions, parts, threads and projections.",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -22,14 +22,15 @@
     "build": "tsup",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --passWithNoTests",
     "clean": "rm -rf dist .turbo"
   },
   "dependencies": {
+    "@noda/protocol": "workspace:*",
     "@standard-schema/spec": "^1.0.0"
   },
   "devDependencies": {
-    "tsup": "^8.3.5",
+    "tsup": "^8.5.0",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8",
     "zod": "^3.24.1"

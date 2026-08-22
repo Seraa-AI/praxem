@@ -1,59 +1,56 @@
-import type { InferIn, InferOut, StandardSchemaV1 } from './schema.js'
+import type { ActionContext, ContextProvider } from './context'
+import type { InferIn, InferOut, StandardSchemaV1 } from './schema'
 
 /**
- * PROVISIONAL SEAM — the shape below is a placeholder so the workspace builds
- * end to end. The real API design lands on top of these three primitives:
- * an action (unit of work), a runtime (registry + dispatch), a client (caller).
+ * An action returns a result, never a continuation (brief §3). The same action
+ * must stay usable from a thread, a direct server call, or a job — so it never
+ * receives a socket, request object or transport writer.
  */
-
-/** Everything a handler is given at call time. `ctx` is app-defined. */
-export interface ActionContext<Ctx> {
-  ctx: Ctx
-  /** Who initiated this call: a human in the UI, or a model choosing a tool. */
-  caller: Caller
-  signal?: AbortSignal | undefined
-}
-
-export type Caller = { type: 'user' } | { type: 'model'; model?: string; runId?: string }
-
-export interface ActionDefinition<Ctx, In extends StandardSchemaV1 | undefined, Out> {
-  /** Natural-language description handed to the model. Required — this is the point. */
-  describe: string
+export interface ActionDefinition<
+  In extends StandardSchemaV1 | undefined,
+  Out extends StandardSchemaV1 | undefined,
+  Facilities extends object,
+  Result,
+> {
+  /** Natural-language description handed to models. */
+  describe?: string
   input?: In
-  /** Whether a model may call this action without human confirmation. */
+  output?: Out
+  /** Composed facilities. Omit for base context only. */
+  context?: ContextProvider<Facilities>
+  /** A model may call this without human confirmation. */
   readonly?: boolean
-  handler: (args: {
-    input: In extends StandardSchemaV1 ? InferOut<In> : undefined
-    context: ActionContext<Ctx>
-  }) => Out | Promise<Out>
+  execute: (input: ActionInput<In>, ctx: ActionContext<Facilities>) => Result | Promise<Result>
 }
+
+export type ActionInput<In> = In extends StandardSchemaV1 ? InferOut<In> : undefined
 
 export interface Action<
-  Ctx = unknown,
   In extends StandardSchemaV1 | undefined = any,
-  Out = unknown,
-> extends ActionDefinition<Ctx, In, Out> {
-  readonly _kind: 'action'
-  /** Phantom types for client-side inference; never populated at runtime. */
-  readonly _types: { input: In extends StandardSchemaV1 ? InferIn<In> : void; output: Awaited<Out> }
+  Out extends StandardSchemaV1 | undefined = any,
+  Facilities extends object = any,
+  Result = unknown,
+> extends ActionDefinition<In, Out, Facilities, Result> {
+  readonly kind: 'action'
+  /** Assigned by `definePlugin`: `${pluginId}.${key}`. */
+  readonly id: string
+  /** Phantom types used for end-to-end client inference; never populated. */
+  readonly _types: {
+    input: In extends StandardSchemaV1 ? InferIn<In> : void
+    output: Out extends StandardSchemaV1 ? InferOut<Out> : Awaited<Result>
+  }
 }
 
 export function defineAction<
-  Ctx = unknown,
   In extends StandardSchemaV1 | undefined = undefined,
-  Out = unknown,
->(definition: ActionDefinition<Ctx, In, Out>): Action<Ctx, In, Out> {
-  return { ...definition, _kind: 'action' } as Action<Ctx, In, Out>
+  Out extends StandardSchemaV1 | undefined = undefined,
+  Facilities extends object = Record<never, never>,
+  Result = unknown,
+>(definition: ActionDefinition<In, Out, Facilities, Result>): Action<In, Out, Facilities, Result> {
+  return { ...definition, kind: 'action', id: '' } as Action<In, Out, Facilities, Result>
 }
 
-/**
- * Binds a context type once so each action doesn't have to restate it:
- * `const action = actionsFor<Ctx>()` then `action({ describe, input, handler })`.
- */
-export function actionsFor<Ctx>() {
-  return <In extends StandardSchemaV1 | undefined = undefined, Out = unknown>(
-    definition: ActionDefinition<Ctx, In, Out>,
-  ): Action<Ctx, In, Out> => defineAction<Ctx, In, Out>(definition)
-}
+export type ActionRecord = Record<string, Action<any, any, any, any>>
 
-export type ActionRecord<Ctx = any> = Record<string, Action<Ctx, any, any>>
+export type ActionInputOf<A> = A extends Action<any, any, any, any> ? A['_types']['input'] : never
+export type ActionOutputOf<A> = A extends Action<any, any, any, any> ? A['_types']['output'] : never
