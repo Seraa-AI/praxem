@@ -119,6 +119,9 @@ export type {
 export { createHttpHandler, createRouteHandlers } from './http'
 export type { HttpHandlerOptions, RouteHandlers, RouteInput, WireChange } from './http'
 
+export { selectResume } from './resume'
+export type { ResumeMode, ResumeRequest, ResumeResolution } from './resume'
+
 export { Session, createSession } from './session'
 export type { SessionOptions } from './session'
 

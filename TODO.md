@@ -64,12 +64,21 @@ undocumented and unguarded. Needs stating, plus reserved prefixes.
 
 ## Asked for, not yet built
 
-**Streaming and thread management.** Deltas and transient parts are done. Still
-open, in the order `docs/ideas/noda-thread-protocol.md` argues for: live
-`resource` parts resolved through the cache; optimistic send and per-part status;
-resume negotiation on the wire (tail / full-replay / history-only / expired, with
-the selector as a pure function); then `fromVercelAI` and `fromMastra`, the second
-being what turns vendor-neutrality from an intention into a tested property.
+**Streaming and thread management.** Deltas, transient parts, live resource
+parts, optimistic send and resume negotiation are done. Still open from
+`docs/ideas/noda-thread-protocol.md`: per-part status (a failed part inside a
+running message has nowhere to live); thread lifecycle (list, archive,
+regenerate); open/close part lifecycle, if renderers need to know which part is
+live; backpressure for fast producers; and `fromVercelAI` then `fromMastra` — the
+second being what turns vendor-neutrality from an intention into a tested
+property.
+
+**Turn lifecycle versus part lifecycle.** The production runtime studied in the
+streaming lessons hit an infinite replay loop by treating a terminal-looking
+chunk as the end of a turn, when it was a nested stream's own finish. Noda will
+meet this the moment one action's stream contains another's — which the Todo app
+already does, since `todos.execute` invokes `todos.start`. Write the rule down
+before it presents as a loop. → `docs/ideas/noda-streaming-lessons.md`
 
 **Tools.** `runtime.tools({ principal, thread })` returning format-neutral
 descriptors — Standard Schema values, not JSON Schema, since Vercel AI SDK and

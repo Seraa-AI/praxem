@@ -522,9 +522,18 @@ export class Client<A extends App<any>> {
         void this.applyThreadFrame(frame.threadId, frame.event, frame.cursor)
         break
       }
-      case 'topic.ready':
+      case 'topic.ready': {
+        // `expired` means this client's position no longer exists in the log,
+        // so whatever it holds is a fragment of unknown shape. Discarding and
+        // rebuilding from the replay is the only honest response — appending
+        // would leave a thread that looks complete and is not.
+        const threadId = this.topics.threadIdOf?.(frame.topic)
+        if (frame.resume === 'expired' && threadId) {
+          this.setThreadState(threadId, emptyThreadState())
+        }
         if (frame.cursor) this.topicManager?.rememberCursor(frame.topic, frame.cursor)
         break
+      }
       case 'error':
         // The socket stays usable; the consumer decides what to surface.
         this.options.onError?.(new Error(`${frame.code}: ${frame.message}`))

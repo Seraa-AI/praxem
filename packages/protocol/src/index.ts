@@ -8,6 +8,7 @@ export type {
   OutboundPart,
   ResourceRefWire,
   ResourceVersion,
+  ResumeMode,
   ServerFrame,
   ThreadEvent,
   ThreadRole,

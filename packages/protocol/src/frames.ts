@@ -17,6 +17,9 @@ export type Cursor = string
  */
 export type ResourceVersion = string | number
 
+/** What kind of replay a joining client received. */
+export type ResumeMode = 'offset' | 'full-replay' | 'none' | 'expired'
+
 // ---------------------------------------------------------------------------
 // Thread events (carried inside thread.event frames)
 // ---------------------------------------------------------------------------
@@ -90,7 +93,12 @@ export type OutboundPart =
 // ---------------------------------------------------------------------------
 
 export type ServerFrame =
-  | { t: 'topic.ready'; topic: Topic; cursor?: Cursor }
+  /**
+   * A topic is joined. For a thread, `resume` says what kind of replay just
+   * happened — the client cannot render honestly without knowing whether it was
+   * appended to, rebuilt, or told its position is gone.
+   */
+  | { t: 'topic.ready'; topic: Topic; cursor?: Cursor; resume?: ResumeMode }
   /**
    * A thread event. `cursor` is absent for transient events: they are streamed
    * but never appended to the log, so there is no position for them to hold and

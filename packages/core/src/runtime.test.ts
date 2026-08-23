@@ -4,6 +4,8 @@ import type { ServerFrame } from '@noda/protocol'
 import { defineAction } from './action'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import { createMemoryIdempotencyStore } from './idempotency'
+import { selectResume } from './resume'
+import { createSession } from './session'
 import { scope, type Middleware } from './middleware'
 import { createContextProvider, threadContext } from './context'
 import { definePart } from './part'
@@ -710,6 +712,65 @@ describe('middleware', () => {
     await expect(runtime.invoke('owned.touch', { id: 'missing' }, { principal })).rejects.toThrow(
       /No note missing/,
     )
+  })
+})
+
+describe('resume', () => {
+  it('decides what a client gets, and says which it is', () => {
+    // First join: nothing to resume from.
+    expect(selectResume({ cursorFound: true, hasEvents: true })).toEqual({ mode: 'full-replay' })
+
+    // Nothing in the log at all.
+    expect(selectResume({ cursorFound: true, hasEvents: false })).toEqual({ mode: 'none' })
+
+    // A cursor the log still contains: send what came after it.
+    expect(selectResume({ cursor: '5', cursorFound: true, hasEvents: true })).toEqual({
+      mode: 'offset',
+      after: '5',
+    })
+
+    // A cursor the log has lost. Honouring it would start the stream at a
+    // position the server cannot locate, leaving the client believing it has a
+    // whole thread when it has a fragment.
+    expect(selectResume({ cursor: '5', cursorFound: false, hasEvents: true })).toEqual({
+      mode: 'expired',
+    })
+  })
+
+  it('tells a joining session which replay it received', async () => {
+    const { runtime } = setup()
+    const threads = createThreadRuntime(runtime)
+    const created = await runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { title: 'x' },
+      { principal },
+    )
+    await threads.send({
+      threadId: 'thread_resume',
+      principal,
+      message: {
+        parts: [{ type: 'command', action: 'notes.run', input: { id: created.output.note.id } }],
+      },
+    })
+
+    const joins: ServerFrame[] = []
+    const session = createSession({
+      runtime,
+      threads,
+      principal,
+      send: (frame) => joins.push(frame),
+    })
+
+    // Cold join: everything, and told so.
+    await session.handle({ t: 'topic.join', topic: 'thread/thread_resume' })
+    const first = joins.find((frame) => frame.t === 'topic.ready')
+    expect(first).toMatchObject({ resume: 'full-replay' })
+
+    // Rejoining from a cursor the log has never held.
+    joins.length = 0
+    const stale = createSession({ runtime, threads, principal, send: (frame) => joins.push(frame) })
+    await stale.handle({ t: 'topic.join', topic: 'thread/thread_resume', cursor: '999999999999' })
+    expect(joins.find((frame) => frame.t === 'topic.ready')).toMatchObject({ resume: 'expired' })
   })
 })
 

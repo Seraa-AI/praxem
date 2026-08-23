@@ -1,4 +1,5 @@
-import type { ClientFrame, ServerFrame, Topic } from '@noda/protocol'
+import type { ClientFrame, ResumeMode, ServerFrame, Topic } from '@noda/protocol'
+import { selectResume } from './resume'
 import type { Subscription } from './backplane'
 import type { Principal } from './context'
 import type { Runtime } from './runtime'
@@ -60,23 +61,48 @@ export class Session {
 
     // Replay before acking, so a reconnecting client sees every event it missed
     // exactly once and in order (brief §14).
-    const replayCursor = await this.replay(topic, cursor)
+    const replay = await this.replay(topic, cursor)
     this.options.send({
       t: 'topic.ready',
       topic,
-      ...(replayCursor ? { cursor: replayCursor } : {}),
+      ...(replay.cursor ? { cursor: replay.cursor } : {}),
+      ...(replay.mode ? { resume: replay.mode } : {}),
     })
   }
 
-  private async replay(topic: Topic, cursor?: string): Promise<string | undefined> {
+  /**
+   * Decide what kind of replay this client gets, send it, and report the mode
+   * so the ack can carry it.
+   *
+   * An expired cursor replays everything rather than guessing a starting point:
+   * a silently wrong offset is worse than a re-send, because the client believes
+   * it has a complete thread when it has a fragment.
+   */
+  private async replay(
+    topic: Topic,
+    cursor?: string,
+  ): Promise<{ cursor?: string | undefined; mode?: ResumeMode | undefined }> {
     const threadId = this.options.runtime.topics.threadIdOf(topic)
-    if (!threadId) return undefined
+    if (!threadId) return {}
 
-    const entries = await this.options.runtime.threadStore.readFrom(threadId, cursor)
-    for (const entry of entries) {
-      this.options.send({ t: 'thread.event', threadId, cursor: entry.cursor, event: entry.event })
+    const store = this.options.runtime.threadStore
+    const all = await store.readFrom(threadId)
+    const resolution = selectResume({
+      cursor,
+      cursorFound: cursor === undefined || all.some((entry) => entry.cursor === cursor),
+      hasEvents: all.length > 0,
+    })
+
+    const entries =
+      resolution.mode === 'offset' ? await store.readFrom(threadId, resolution.after) : all
+
+    if (resolution.mode !== 'none') {
+      for (const entry of entries) {
+        this.options.send({ t: 'thread.event', threadId, cursor: entry.cursor, event: entry.event })
+      }
     }
-    return entries.at(-1)?.cursor ?? cursor
+
+    return { cursor: entries.at(-1)?.cursor ?? cursor, mode: resolution.mode }
   }
 
   close(): void {
