@@ -3,6 +3,7 @@ import { createActionFactory } from './action'
 import type { Part, PartRecord } from './part'
 import { setPartName } from './part'
 import type { Principal } from './context'
+import type { TransactionHandle } from './transaction'
 import type { Resource, ResourceFactory } from './resource'
 import { createResourceFactory } from './resource'
 import type { StoreRecord } from './store'
@@ -13,7 +14,15 @@ import type { TopicBuilder, TopicRecord } from './topics'
 export type ResourceRecord = Record<string, Resource<any, any, any>>
 
 /** Built per request/invocation so stores can close over the principal. */
-export type StoreFactory<Stores extends StoreRecord> = (env: { principal: Principal }) => Stores
+export type StoreFactory<Stores extends StoreRecord> = (env: {
+  principal: Principal
+  /**
+   * The current invocation's transaction, when the app supplied a runner.
+   * Opaque to Noda — pass it to whatever the data layer wants so this
+   * invocation's writes commit or roll back together.
+   */
+  tx?: TransactionHandle
+}) => Stores
 
 /**
  * The factory a plugin's actions are defined through. Its facilities start as

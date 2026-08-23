@@ -16,6 +16,7 @@ import { createHttpHandler } from './http'
 import { createRuntime, RuntimeError, type Runtime, type RuntimeOptions } from './runtime'
 import { resourceStore, type ResourceStore } from './store'
 import { createThreadRuntime } from './thread-runtime'
+import { createMemoryTransactionRunner } from './transaction'
 import type { ThreadStore } from './thread'
 
 const NoteSchema = z.object({ id: z.string(), title: z.string(), status: z.string() })
@@ -128,6 +129,15 @@ function buildApp() {
           throw new Error('nope')
         },
       }),
+      // Writes, then fails — the shape of every "mark it failed and rethrow"
+      // handler, including the Todo app's.
+      markThenFail: action({
+        input: z.object({ id: z.string() }),
+        execute: async (input, ctx) => {
+          await ctx.store.notes.update(input.id, { status: 'failed' })
+          throw new Error('nope')
+        },
+      }),
     }),
   })
 
@@ -153,6 +163,17 @@ function setup(options: Partial<RuntimeOptions> = {}): {
     backplane: recording,
     threads: createMemoryThreadStore(),
     onWarning: () => {},
+    // Rollback is real here rather than simulated: the fixture's state is a
+    // Map, so a snapshot is a copy and a restore puts it back. Without a runner
+    // a failed action would leave its writes behind, which is the thing under
+    // test.
+    transactions: createMemoryTransactionRunner({
+      snapshot: () => new Map(notes),
+      restore: (snapshot) => {
+        notes.clear()
+        for (const [id, note] of snapshot as Map<string, Note>) notes.set(id, note)
+      },
+    }),
     ...options,
   })
 
@@ -174,6 +195,7 @@ describe('actions', () => {
       { id: 'notes.create', describe: undefined, effect: 'mutate' },
       { id: 'notes.run', describe: 'Work through a note, reporting progress.', effect: 'mutate' },
       { id: 'notes.boom', describe: undefined, effect: 'mutate' },
+      { id: 'notes.markThenFail', describe: undefined, effect: 'mutate' },
     ])
   })
 
@@ -324,12 +346,13 @@ describe('output schemas', () => {
     const warnings: string[] = []
     setup({ onWarning: (message) => warnings.push(message) })
 
-    expect(warnings).toHaveLength(1)
-    expect(warnings[0]).toContain('notes.run')
-    expect(warnings[0]).toContain('notes.boom')
+    const unchecked = warnings.filter((warning) => warning.includes('No output schema'))
+    expect(unchecked).toHaveLength(1)
+    expect(unchecked[0]).toContain('notes.run')
+    expect(unchecked[0]).toContain('notes.boom')
     // These two declare output, so they must not be named.
-    expect(warnings[0]).not.toContain('notes.list')
-    expect(warnings[0]).not.toContain('notes.create')
+    expect(unchecked[0]).not.toContain('notes.list')
+    expect(unchecked[0]).not.toContain('notes.create')
   })
 
   it('throws when a read returns something its schema rejects', async () => {
@@ -734,6 +757,31 @@ describe('threads', () => {
 
     expect(warnings.filter((warning) => warning.includes('outside a thread'))).toHaveLength(1)
     expect(warnings.find((warning) => warning.includes('outside a thread'))).toContain('notes.run')
+  })
+})
+
+describe('commit semantics', () => {
+  it('rolls a failed action back, so state and subscribers cannot disagree', async () => {
+    const { runtime, frames } = setup()
+    const created = await runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { title: 'x' },
+      { principal },
+    )
+    const id = created.output.note.id
+    frames.length = 0
+
+    await expect(runtime.invoke('notes.markThenFail', { id }, { principal })).rejects.toThrow()
+
+    // Nothing was published, which is right — the invocation failed.
+    const projected = frames.filter(([, frame]) => frame.t === 'resource.updated')
+    expect(projected).toHaveLength(0)
+
+    // And nothing was written either. Publishing on failure would be wrong;
+    // writing on failure and staying silent is worse, because a read returns
+    // one answer while every subscriber holds another, and only an unrelated
+    // later mutation reconciles them.
+    expect((await notes.get(id))?.status).toBe('pending')
   })
 })
 

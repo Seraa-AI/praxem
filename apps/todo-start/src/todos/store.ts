@@ -1,4 +1,4 @@
-import { resourceStore, type ResourceStore } from '@noda/core'
+import { createMemoryTransactionRunner, resourceStore, type ResourceStore } from '@noda/core'
 import type { Todo, TodoStatus } from './schema'
 
 export interface TodoQuery {
@@ -35,6 +35,24 @@ export type TodoStore = ResourceStore<Todo, TodoQuery, CreateTodo, Partial<Todo>
  */
 const byOrg = new Map<string, Map<string, Todo>>()
 let counter = 0
+
+/**
+ * Rollback for the in-memory store.
+ *
+ * A snapshot is a copy of every org's map and a restore puts them back, which
+ * is enough to give the demo the same commit semantics a deployed app gets: an
+ * action that writes and then fails leaves nothing behind. A Postgres adapter
+ * replaces this with a real transaction and nothing above it changes.
+ */
+export const todoTransactions = createMemoryTransactionRunner({
+  snapshot: () => new Map([...byOrg].map(([org, todos]) => [org, new Map(todos)])),
+  restore: (snapshot) => {
+    byOrg.clear()
+    for (const [org, todos] of snapshot as Map<string, Map<string, Todo>>) {
+      byOrg.set(org, new Map(todos))
+    }
+  },
+})
 
 export function createTodoStore({ organizationId }: { organizationId: string }): {
   todos: TodoStore

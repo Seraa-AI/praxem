@@ -24,3 +24,4 @@ Working architectural and product ideas. These are design inputs, not frozen spe
 - [Resource persistence and database schema](./noda-resource-persistence-and-schema.md) — define Resources once, derive ORM artifacts, use normal migrations, and verify deployed schema compatibility.
 - [Performance, memory, and load testing](./noda-performance-and-load-testing.md) — representative workloads, budgets, soak and chaos tests, observability, and bounded-resource guarantees.
 - [Auth ideas](./auth-ideas.md) — auth as a plugin, portable session contract, host binding, and authorization across every access path.
+- [Topic access and filtering](./noda-topic-access-and-filtering.md) — deny-by-default topic exposure, server-owned subscription authorization, optional event filtering, replay safety, and policy freshness.

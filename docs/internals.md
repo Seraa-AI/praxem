@@ -689,6 +689,44 @@ empty, so opening a step that plainly ran would show nothing.
 The result is two readable levels: the parent narrates the sequence, each step
 narrates its own detail.
 
+## 8i. The commit boundary
+
+An invocation runs inside one transaction. The action's writes, the versions
+they produce, and the projection intent they justify commit together or not at
+all — and only after that commit does anything get delivered.
+
+This was not true until recently, and the gap is worth understanding because it
+was invisible from the outside. Tracked stores write through to the database as
+the action runs; the ChangeSet only records what to _tell people_ afterwards. So
+an action that wrote and then threw left canonical state changed and published
+nothing:
+
+```
+action writes  ✓   the row changed
+action throws  ✗   ChangeSet discarded, nothing published
+```
+
+A read then returned one answer while every subscriber held another, and only an
+unrelated later mutation reconciled them. "Commit-safe projection" was a claim
+about _ordering_, not atomicity.
+
+`createRuntime({ transactions })` takes a `TransactionRunner`: the runtime hands
+it the whole invocation, it hands back an opaque handle, and the plugin's store
+factory receives that handle so its writes are scoped to the transaction.
+`createMemoryTransactionRunner` gives the same semantics over in-memory state by
+snapshotting and restoring, so the reference app is honest too. Without a runner
+the runtime says so once at construction rather than letting it be discovered.
+
+Two consequences worth naming:
+
+**Delivery happens after the commit, never inside it.** Publishing something a
+transaction then rolls back is the exact failure the boundary exists to prevent.
+
+**Work that must survive a failure needs its own transition.** The Todo app
+records a failed run through a nested `todos.fail` invocation rather than
+writing the status inline, for the same reason `todos.start` exists: an inline
+write rolls back with the thing it was describing.
+
 ## 9. Hosting
 
 Three portable seams, which is what makes the framework host-agnostic:

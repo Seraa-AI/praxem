@@ -21,6 +21,8 @@ import { createMemoryOutbox, createProjectionWorker } from './outbox'
 import type { Outbox, ProjectionWorker } from './outbox'
 import type { IdempotencyStore } from './idempotency'
 import type { EnqueueOptions, Job, JobQueue } from './jobs'
+import { noTransactions } from './transaction'
+import type { TransactionHandle, TransactionRunner } from './transaction'
 import { defaultTopicScheme } from './topics'
 import { nullThreadWriter } from './thread'
 import { toolNameOf, type ToolDescriptor, type ToolsOptions } from './tools'
@@ -94,6 +96,16 @@ export interface RuntimeOptions {
    * to make delivery retryable within a process but not across a restart.
    */
   outbox?: Outbox
+  /**
+   * Runs each invocation atomically — the store's writes and the projection
+   * intent commit together or not at all.
+   *
+   * Without one, writes land as they happen and a failing action leaves them
+   * behind with nothing published, so a read and every subscriber disagree.
+   * The runtime says so once at construction rather than letting it be
+   * discovered.
+   */
+  transactions?: TransactionRunner
   /** Deduplicates repeated requests. Without one, `requestKey` is ignored. */
   idempotency?: IdempotencyStore
   /**
@@ -154,6 +166,7 @@ export class Runtime {
   private readonly options: RuntimeOptions
   private readonly newId: (prefix: string) => string
   private readonly projections: ProjectionWorker
+  private readonly transactions: TransactionRunner
 
   constructor(options: RuntimeOptions) {
     this.options = options
@@ -161,6 +174,7 @@ export class Runtime {
     this.topics = options.topics ?? defaultTopicScheme
     this.newId = options.newId ?? defaultNewId
     this.options.outbox ??= createMemoryOutbox()
+    this.transactions = options.transactions ?? noTransactions
     this.projections = createProjectionWorker({
       outbox: this.options.outbox,
       backplane: options.backplane,
@@ -176,6 +190,17 @@ export class Runtime {
         ),
     })
     this.warnAboutUncheckedOutput()
+    this.warnAboutMissingTransactions()
+  }
+
+  private warnAboutMissingTransactions(): void {
+    if (this.options.transactions) return
+    ;(this.options.onWarning ?? defaultWarning)(
+      'No transaction runner: an action that writes and then fails will leave those writes ' +
+        'behind with nothing published, so a read and every subscriber disagree until an ' +
+        'unrelated mutation reconciles them. Pass `transactions` to createRuntime.',
+      {},
+    )
   }
 
   /**
@@ -371,11 +396,6 @@ export class Runtime {
     const parsed = action.input ? await validateOrThrow(action.input, input) : undefined
     const changeSet = new ChangeSet()
     const projection = this.options.projection ?? 'on-success'
-    if (projection === 'on-commit') {
-      changeSet.onCommit((change) => {
-        void this.record([change])
-      })
-    }
     const controller = new AbortController()
     options.signal?.addEventListener('abort', () => controller.abort(options.signal?.reason))
 
@@ -387,65 +407,90 @@ export class Runtime {
         : {}),
     }
 
-    const env = this.envFor(plugin, changeSet, {
-      principal: options.principal,
-      signal: controller.signal,
-      trace,
-      thread: options.thread,
-      actionId,
+    // Everything from here to the commit runs inside one transaction: the
+    // action's writes, the version bumps they produce, and the projection
+    // intent they justify. Either all of it lands or none of it does, which is
+    // what stops a read and a subscriber from disagreeing after a failure.
+    const committed = await this.transactions.run(async (tx) => {
+      // `on-commit` records each mutation as its store call returns. The
+      // appends are collected rather than fired and forgotten, so the
+      // transaction cannot commit before the intent it depends on is written —
+      // and an append that fails fails the invocation instead of vanishing
+      // into an unhandled rejection.
+      const recorded: Array<Promise<void>> = []
+      if (projection === 'on-commit') {
+        changeSet.onCommit((change) => {
+          recorded.push(this.record([change], trace.invocationId))
+        })
+      }
+
+      const env = this.envFor(plugin, changeSet, {
+        principal: options.principal,
+        signal: controller.signal,
+        trace,
+        thread: options.thread,
+        actionId,
+        tx,
+      })
+
+      const facilities = action.context ? await action.context(env) : {}
+      const ctx = {
+        // One definition of what every action gets. Rebuilding it here is how
+        // `schedule` came to exist on the type and not at runtime.
+        ...baseContext(env),
+        // A plugin's own stores are base context, not a composed facility: the
+        // plugin declared them once, and no action varies in whether it has them.
+        ...(plugin.store ? { store: env.stores.forCurrentPlugin() } : {}),
+        ...facilities,
+      }
+
+      const invocation: InvocationMeta = {
+        kind: 'action',
+        id: action.id,
+        pluginId: plugin.id,
+        effect: effectOf(action),
+        describe: action.describe,
+      }
+
+      let output: unknown
+      try {
+        // app -> plugin -> action -> execute. Denial is a throw, so nothing
+        // after a rejected check runs, including the store mutations.
+        const run = chainMiddleware(
+          // host -> app -> plugin -> action: each layer can constrain the next
+          // and none can escape the one outside it.
+          [
+            ...(this.options.middleware ?? []),
+            ...this.app.middleware,
+            ...plugin.middleware,
+            ...(action.use ?? []),
+          ],
+          { ...(ctx as object), invocation, input: parsed } as MiddlewareContext<any>,
+          () => Promise.resolve(action.execute(parsed as never, ctx as never)),
+        )
+        output = await run()
+      } catch (error) {
+        // Rethrowing rolls the transaction back, so the writes go with it.
+        throw asRuntimeError(error)
+      }
+
+      if (action.output) {
+        output = await this.validateOutput(action, output)
+      }
+
+      if (projection === 'on-success') await this.record(changeSet.changes(), trace.invocationId)
+      else await Promise.all(recorded)
+
+      return {
+        output: output as T,
+        changes: changeSet.changes(),
+        resources: this.envelopesFrom(action, output),
+      }
     })
 
-    const facilities = action.context ? await action.context(env) : {}
-    const ctx = {
-      // One definition of what every action gets. Rebuilding it here is how
-      // `schedule` came to exist on the type and not at runtime.
-      ...baseContext(env),
-      // A plugin's own stores are base context, not a composed facility: the
-      // plugin declared them once, and no action varies in whether it has them.
-      ...(plugin.store ? { store: env.stores.forCurrentPlugin() } : {}),
-      ...facilities,
-    }
-
-    const invocation: InvocationMeta = {
-      kind: 'action',
-      id: action.id,
-      pluginId: plugin.id,
-      effect: effectOf(action),
-      describe: action.describe,
-    }
-
-    let output: unknown
-    try {
-      // app -> plugin -> action -> execute. Denial is a throw, so nothing after
-      // a rejected check runs, including the store mutations.
-      const run = chainMiddleware(
-        // host -> app -> plugin -> action: each layer can constrain the next
-        // and none can escape the one outside it.
-        [
-          ...(this.options.middleware ?? []),
-          ...this.app.middleware,
-          ...plugin.middleware,
-          ...(action.use ?? []),
-        ],
-        { ...(ctx as object), invocation, input: parsed } as MiddlewareContext<any>,
-        () => Promise.resolve(action.execute(parsed as never, ctx as never)),
-      )
-      output = await run()
-    } catch (error) {
-      // Nothing was published: the ChangeSet is discarded with the failure.
-      throw asRuntimeError(error)
-    }
-
-    if (action.output) {
-      output = await this.validateOutput(action, output)
-    }
-
-    if (projection === 'on-success') await this.record(changeSet.changes())
-    return {
-      output: output as T,
-      changes: changeSet.changes(),
-      resources: this.envelopesFrom(action, output),
-    }
+    // Only now, with the data durable, is there anything worth telling anyone.
+    this.deliver()
+    return committed
   }
 
   /**
@@ -640,19 +685,37 @@ export class Runtime {
    * has the frame. A disconnected browser cannot make an action fail, and a
    * failed publish cannot lose a change that already committed.
    */
-  private async record(changes: Change[]): Promise<void> {
+  /**
+   * Write down what to publish. Called inside the invocation's transaction, so
+   * the intent commits with the data that justifies it — a crash between the
+   * two would otherwise lose the update permanently.
+   *
+   * Delivery is deliberately not part of this: it happens after the commit,
+   * because publishing something a transaction then rolls back is the failure
+   * this whole boundary exists to prevent.
+   */
+  private async record(changes: Change[], invocationId: string): Promise<void> {
     if (changes.length === 0) return
 
     const records = changes.map((change) => ({
       id: this.newId('proj'),
-      invocationId: this.newId('inv'),
+      // The invocation that produced it, not a fresh id — otherwise a
+      // projection cannot be traced back to the work that caused it, which is
+      // exactly what you want during a recovery.
+      invocationId,
       createdAt: new Date().toISOString(),
       ...this.frameFor(change),
     }))
 
     await this.options.outbox!.append(records)
-    // Delivery is not awaited: it is retried until it succeeds, and the caller
-    // is not waiting on anyone's socket.
+  }
+
+  /**
+   * Hand the outbox to the delivery worker. Called after the commit returns,
+   * and not awaited: delivery is retried until it succeeds and the caller is
+   * not waiting on anyone's socket.
+   */
+  private deliver(): void {
     void this.projections.drain()
   }
 
@@ -745,11 +808,13 @@ export class Runtime {
       thread?: { threadId: string; messageId: string } | undefined
       /** Names the invocation in warnings — e.g. a write discarded outside a thread. */
       actionId?: string
+      /** Scopes this invocation's writes to one transaction. */
+      tx?: TransactionHandle
     },
   ): RuntimeEnv {
     const stores = () =>
       trackStores(
-        (plugin.store?.({ principal: call.principal }) ?? {}) as StoreRecord,
+        (plugin.store?.({ principal: call.principal, tx: call.tx }) ?? {}) as StoreRecord,
         changeSet,
         (type, entity) => this.app.resources[type]?.versionOf(entity),
       )

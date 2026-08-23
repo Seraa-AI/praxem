@@ -10,6 +10,30 @@ section by what blocks the most.
 
 ## Blocking real use
 
+**Idempotency does not make retries safe.** The key is `${orgId}:${requestKey}`
+— no action id, no input — so two different actions sharing a request key return
+each other's results. Worse, `complete()` runs _after_ the commit, so a crash in
+that window releases the key and a retry re-executes work that already landed.
+There is no lease and no fencing token. The invocation record should be the
+authority: claim a leased, fenced attempt, and after the commit boundary a retry
+finalizes rather than executes.
+
+**Concurrent turns on one thread lose their cancel.** `ThreadRuntime` keys the
+abort controller by thread id, so two overlapping sends overwrite each other and
+the first to finish deletes the second's controller — after which `stop()` can no
+longer cancel the run still going. Nothing serialises turns per thread and
+nothing rejects a concurrent one. Track by invocation, not thread.
+
+**The protocol trusts what it is sent.** Frames are cast after checking for a
+string `t`: no structural validation, no version negotiation, no size limit. The
+server also returns raw internal exception text to clients. And nothing is
+bounded — replay buffers live frames without a ceiling, `node-ws` ignores socket
+backpressure, and the client's outbound queue can grow without limit.
+
+**Cursors are compared as strings.** Both `session.ts` and the client reducer use
+plain `<=`, which holds for the padded in-memory cursor and breaks for Redis
+Stream ids. Cursors should be opaque, compared by whatever produced them.
+
 **Durability is in-memory.** The outbox, idempotency store, thread log, backplane
 and Todo store are all interfaces with memory implementations. Delivery is
 retryable within a process, not across a restart, and nothing is multi-process.

@@ -120,6 +120,9 @@ export type {
 export { createHttpHandler, createRouteHandlers } from './http'
 export type { HttpHandlerOptions, RouteHandlers, RouteInput, WireChange } from './http'
 
+export { createMemoryTransactionRunner, noTransactions } from './transaction'
+export type { TransactionHandle, TransactionRunner } from './transaction'
+
 export { createMemoryJobQueue } from './jobs'
 export type { EnqueueOptions, Job, JobQueue, Schedule } from './jobs'
 

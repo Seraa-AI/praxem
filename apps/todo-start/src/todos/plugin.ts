@@ -147,6 +147,19 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
        * runners note prescribes: canonical `running` is a transition with its
        * own recovery semantics, not a progress event in disguise.
        */
+      fail: action({
+        describe: 'Record that a run failed. Its own transition, so it survives the run.',
+        input: z.object({ todo: resourceRef('todo'), message: z.string() }),
+        output: z.object({ todo: TodoSchema }),
+        returns: { todo: 'todo' },
+        execute: async (input, ctx) => ({
+          todo: await ctx.store.todos.update(input.todo.id, {
+            status: 'failed',
+            summary: input.message,
+          }),
+        }),
+      }),
+
       start: action({
         describe: 'Mark a Todo as started.',
         input: z.object({ todo: resourceRef('todo') }),
@@ -399,8 +412,15 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
             }
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error)
-            await ctx.store.todos.update(todo.id, { status: 'failed' })
+            // The thread part still goes out — a thread is a record of what
+            // happened, and this did happen. The status write does not: it
+            // would roll back with the invocation, leaving the read and every
+            // subscriber agreeing that the Todo is still running.
             await ctx.thread.write(todoParts.failure({ todoId: todo.id, message }))
+            // Recording the failure durably is its own committed transition,
+            // for the same reason starting is: it must survive the failure of
+            // the run it describes.
+            await ctx.invoke('todos.fail', { todo: input.todo, message })
             throw error
           }
 
