@@ -52,6 +52,8 @@ export function createNodaHooks<A extends App<any>>() {
       load?: (
         client: ReturnType<typeof useNodaClient<A>>,
       ) => Promise<ResourceEntity<ResourcesOf<A>[Type]>>
+      /** Hydrate through discovery when the cache has never seen this record. */
+      resolve?: boolean
     }): ResourceEntity<ResourcesOf<A>[Type]> | undefined => useResourceBase<A, Type>(input),
 
     useCollection: <T>(name: string, source: CollectionSource<T>): UseCollectionResult<T> =>

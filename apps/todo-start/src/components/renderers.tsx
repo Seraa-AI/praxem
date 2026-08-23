@@ -1,5 +1,7 @@
 import { definePartRenderers } from '@noda/react'
 import type { TodoApp } from '../server/app'
+import { useResource } from '../noda/hooks'
+import { TodoStatusBadge } from './TodoStatusBadge'
 
 /**
  * Typed renderers, keyed by part name. A typo in `todos.progress` is a compile
@@ -40,14 +42,10 @@ export const todoRenderers = definePartRenderers<TodoApp>({
     </div>
   ),
 
-  resource: ({ type, id }) => (
-    <div className="part part-resource">
-      <span className="part-label">Resource</span>
-      <code>
-        {type}/{id}
-      </code>
-    </div>
-  ),
+  // A resource part is a ResourceRef, which is also a cache key and a topic —
+  // so it can render as a live card rather than a dead mention. The thread stays
+  // a log of what was said; the artifacts it names stay current.
+  resource: ({ type, id }) => <LiveResource type={type} id={id} />,
 
   command: ({ action }) => (
     <div className="part part-command">
@@ -62,3 +60,34 @@ export const todoRenderers = definePartRenderers<TodoApp>({
     </div>
   ),
 })
+
+/**
+ * Resolves the reference through the cache and subscribes to its topic, so the
+ * card updates when the Todo changes — including from somewhere else entirely,
+ * long after the message was written.
+ *
+ * `resolve: true` hydrates it through discovery when this client has never
+ * loaded the record, which is the normal case for a thread opened cold.
+ */
+function LiveResource({ type, id }: { type: string; id: string }) {
+  const todo = useResource({ type: 'todo', id, resolve: true })
+
+  if (type !== 'todo') {
+    return (
+      <div className="part part-resource">
+        <span className="part-label">Resource</span>
+        <code>
+          {type}/{id}
+        </code>
+      </div>
+    )
+  }
+
+  return (
+    <div className="part part-resource">
+      <span className="part-label">Resource</span>
+      <span className="todo-title">{todo?.title ?? id}</span>
+      {todo ? <TodoStatusBadge status={todo.status} /> : null}
+    </div>
+  )
+}

@@ -459,6 +459,40 @@ Plugin middleware is typed with that plugin's stores, so an ownership check can
 load the record it is guarding. `ctx.input` is the validated input, and the value
 a middleware returns instead of calling `next()` becomes the result.
 
+## 8d. Live resource parts
+
+A `resource` part is `{ type, id }` — which is also a cache key and a topic. So a
+mention in a thread renders through `useResource({ type, id, resolve: true })`
+rather than as text, and the card stays current:
+
+```
+Thread, 10:02   "Marked the NDA as reviewed."   [ NDA · reviewed ]
+                                                        ▲
+                Someone edits it at 10:40 ──────────────┘   the card updates
+```
+
+`resolve: true` hydrates through discovery when this client has never loaded the
+record, which is the normal case for a thread opened cold — and it works for any
+resource that implements `resolve`, without the renderer knowing which action
+would fetch it.
+
+This is what a chat transcript cannot do. The narrative stays a log of what was
+said; the artifacts it names stay current. For a product where the thread is
+evidence, "what did it look like then" and "what does it look like now" are
+different questions, and this answers the second honestly instead of pretending
+a stale snapshot answers the first.
+
+## 8e. Error vocabulary
+
+A plugin raises `errors.notFound(...)`, `unauthorized`, `forbidden`,
+`badRequest` or `conflict` to say **what** went wrong; the transports decide
+**how** it is reported. A plain `Error` can only be classified as
+`action_failed`, which is why a missing record used to reach the client as a 500.
+
+```ts
+if (!todo) throw errors.notFound(`No todo with id ${input.todo.id}`) // 404
+```
+
 ## 9. Hosting
 
 Three portable seams, which is what makes the framework host-agnostic:

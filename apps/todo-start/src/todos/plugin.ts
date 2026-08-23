@@ -1,4 +1,4 @@
-import { definePlugin, threadContext, type ContextProvider } from '@noda/core'
+import { definePlugin, errors, threadContext, type ContextProvider } from '@noda/core'
 import { z } from 'zod'
 import { todoParts } from './parts'
 import { resourceRef, TodoSchema, TodoStatusSchema, type Todo } from './schema'
@@ -82,7 +82,8 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
         returns: 'todo',
         execute: async (input, ctx) => {
           const todo = await ctx.store.todos.get(input.todo.id)
-          if (!todo) throw new Error(`No todo with id ${input.todo.id}`)
+          // A plain Error would reach the client as a 500; this is a 404.
+          if (!todo) throw errors.notFound(`No todo with id ${input.todo.id}`)
           return todo
         },
       }),
@@ -132,7 +133,7 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
         returns: { todo: 'todo' },
         execute: async (input, ctx) => {
           const existing = await ctx.store.todos.get(input.todo.id)
-          if (!existing) throw new Error(`No todo with id ${input.todo.id}`)
+          if (!existing) throw errors.notFound(`No todo with id ${input.todo.id}`)
 
           // A nested invocation is a separate commit boundary, so this reaches
           // subscribers now rather than when the whole run finishes.

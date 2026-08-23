@@ -107,7 +107,7 @@ export { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 export type { Backplane, Subscription } from './backplane'
 
 // Runtime and hosts (brief §11, §12, §15)
-export { Runtime, RuntimeError, createRuntime } from './runtime'
+export { Runtime, RuntimeError, createRuntime, errors } from './runtime'
 export type {
   ActionManifestEntry,
   InvokeOptions,

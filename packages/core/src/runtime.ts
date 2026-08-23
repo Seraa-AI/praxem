@@ -34,6 +34,27 @@ export class RuntimeError extends Error {
   }
 }
 
+/**
+ * Errors a plugin raises to say what went wrong, rather than how.
+ *
+ * Without these a plugin throws a plain `Error`, which the runtime can only
+ * classify as `action_failed` — so "there is no such Todo" reaches the client
+ * as a 500. The transports already map a code to a status; this is how domain
+ * code reaches that vocabulary without importing anything about HTTP.
+ */
+export const errors = {
+  /** The thing asked for does not exist, or must not be admitted to exist. */
+  notFound: (message: string) => new RuntimeError('not_found', message),
+  /** No identity, or an identity that has not proven itself. */
+  unauthorized: (message: string) => new RuntimeError('unauthorized', message),
+  /** The caller may act, but not on this. */
+  forbidden: (message: string) => new RuntimeError('forbidden', message),
+  /** The request is malformed in a way a schema did not catch. */
+  badRequest: (message: string) => new RuntimeError('bad_request', message),
+  /** The current state refuses this — a version clash, a duplicate in flight. */
+  conflict: (message: string) => new RuntimeError('conflict', message),
+} as const
+
 export interface RuntimeOptions {
   app: App<any>
   backplane: Backplane

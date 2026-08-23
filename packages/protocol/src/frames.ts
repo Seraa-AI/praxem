@@ -101,6 +101,7 @@ export interface WireError {
 export type ErrorCode =
   | 'bad_request'
   | 'unauthorized'
+  | 'forbidden'
   | 'not_found'
   | 'validation_failed'
   | 'action_failed'
@@ -115,6 +116,8 @@ export function statusForCode(code: ErrorCode): number {
       return 400
     case 'unauthorized':
       return 401
+    case 'forbidden':
+      return 403
     case 'not_found':
       return 404
     case 'validation_failed':

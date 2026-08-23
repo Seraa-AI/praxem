@@ -25,9 +25,16 @@ export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A
    * their response, but a read mutates nothing, so it has to say what it loaded.
    */
   load?: (client: Client<A>) => Promise<ResourceEntity<ResourcesOf<A>[Type]>>
+  /**
+   * Fetch through discovery when the cache has no copy, instead of naming a
+   * read. Useful where the type is only known at runtime — a `resource` part in
+   * a thread mentioning something this client never loaded — since
+   * `resources.resolve` works for any resource that implements it.
+   */
+  resolve?: boolean
 }): ResourceEntity<ResourcesOf<A>[Type]> | undefined {
   const client = useNodaClient<A>()
-  const { type, id, load } = input
+  const { type, id, load, resolve } = input
   const handle = useMemo(() => (id ? client.resource(type, id) : undefined), [client, type, id])
 
   const subscribe = useCallback(
@@ -48,15 +55,20 @@ export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A
   useEffect(() => {
     // Guarded by id, not by `entity`: re-running after a successful load would
     // fetch forever if the payload ever failed to land in the cache.
-    if (!id || !loadRef.current || requested.current === id || entity) return
+    if (!id || entity || requested.current === id) return
+    const fetcher = loadRef.current
+    if (!fetcher && !resolve) return
+
     requested.current = id
-    void loadRef
-      .current(client)
-      .then((loaded) => client.normalize(type, loaded))
-      .catch(() => {
-        requested.current = undefined
-      })
-  }, [client, type, id, entity])
+    const pending = fetcher
+      ? fetcher(client).then((loaded) => client.normalize(type, loaded))
+      : // Envelopes normalize on the way in, so nothing else is needed here.
+        client.resources.resolve(type, [id]).then(() => undefined)
+
+    void pending.catch(() => {
+      requested.current = undefined
+    })
+  }, [client, type, id, entity, resolve])
 
   return entity
 }
