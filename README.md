@@ -74,8 +74,9 @@ is shaped this way, read [docs/ideas](./docs/ideas/README.md).
 
 1. **Actions return results, never continuations.** The same action works from a
    thread, a direct call or a job. Outside a thread the writer is a no-op sink.
-2. **Context is composed, not declared.** `actionsWith(composeActionContext(...))`
-   gives compile-time failure when an action reaches for a facility it wasn't given.
+2. **Context is composed, not declared.** A plugin's own stores are base context;
+   everything else is composed with `action.with(...)`, and reaching for a facility
+   that was not composed is a compile error.
 3. **Nothing uncommitted is published.** Changes project at commit boundaries by
    default (`projection: 'on-commit'`), or at action end for transactional stores.
 4. **The app owns its topic vocabulary.** The protocol treats a topic as an opaque
@@ -84,6 +85,42 @@ is shaped this way, read [docs/ideas](./docs/ideas/README.md).
    no React, no AI SDK anywhere in `src/todos`.
 6. **Validate at both ends.** Part payloads are checked against their schema before
    they are persisted, and again before the client renders them.
+
+## Action effect
+
+Every action declares whether it changes anything. **The default is `'mutate'`.**
+
+```ts
+list:   action({ effect: 'read', ... })   // changes nothing
+create: action({ ... })                   // no effect declared -> 'mutate'
+```
+
+The default is the restrictive one on purpose. A read mislabelled as a mutation
+is merely pessimistic — it loses some caching. A mutation mislabelled as a read
+is retried by a cron, a queue and an API caller that all assume replay is free,
+and each of those retries writes again. So the dangerous mistake is the one you
+have to make deliberately.
+
+`effect` is a property of the work, not a hint for a model. It is the field the
+following key off:
+
+| Consumer          | Uses `effect` to decide                                      |
+| ----------------- | ------------------------------------------------------------ |
+| retry policy      | whether a failed attempt may be replayed at all              |
+| idempotency       | whether a request key is required before a queue accepts it  |
+| caching           | whether a result may be reused                               |
+| cron / scheduling | whether an action is eligible to run unattended              |
+| output validation | a read throws on a bad payload; a committed mutation reports |
+
+That last row is the one that surprises people, so it is worth stating plainly:
+when output fails its own schema, a **read throws** (nothing happened, nothing is
+lost) while a **mutation reports through `onWarning` and still returns its
+result** — because the write already committed, and discarding it to punish a
+schema mismatch leaves the caller believing nothing happened while the database
+disagrees.
+
+Actions without an `output` schema are listed once at startup, since their
+results cross the wire unvalidated.
 
 ## Transport split
 
