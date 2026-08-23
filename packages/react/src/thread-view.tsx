@@ -44,13 +44,24 @@ export function ThreadView<A extends App<any>>({
 }: ThreadViewProps<A>): ReactNode {
   if (messages.length === 0) return <>{empty ?? null}</>
 
+  const spoken = withDefaults(renderers, { showCommand: false })
+  const unspoken = withDefaults(renderers, { showCommand: true })
+
   return (
     <div className="noda-thread">
       {messages.map((message) => (
         <article key={message.id} className={`noda-turn noda-turn-${message.role}`}>
           <div className="noda-turn-body">
             {message.parts.map((part) => (
-              <PartRenderer key={part.id} part={part} renderers={withDefaults(renderers)} />
+              <PartRenderer
+                key={part.id}
+                part={part}
+                // A command is hidden only when the turn also says, in words,
+                // what was asked. A programmatic sender — a script, a cron,
+                // another service — often sends the command alone, and hiding
+                // it there leaves a blank bubble where the request should be.
+                renderers={saysWhatItAsked(message) ? spoken : unspoken}
+              />
             ))}
 
             {/* A turn that is still open and has produced nothing yet reads as a
@@ -75,7 +86,20 @@ export function ThreadView<A extends App<any>>({
  * rather than a card competing with the prose. This is also what makes a human
  * click and a model tool call look identical in the transcript, which they are.
  */
-function withDefaults<A extends App<any>>(renderers: PartRenderers<A>): PartRenderers<A> {
+/** Whether this turn already reads as a request without its command part. */
+function saysWhatItAsked(message: ThreadMessageLike): boolean {
+  return message.parts.some(
+    (part) =>
+      part.name === 'text' &&
+      typeof (part.data as { text?: unknown } | undefined)?.text === 'string' &&
+      (part.data as { text: string }).text.trim().length > 0,
+  )
+}
+
+function withDefaults<A extends App<any>>(
+  renderers: PartRenderers<A>,
+  options: { showCommand: boolean },
+): PartRenderers<A> {
   const defaults: {
     [K in keyof BuiltinParts]: ComponentType<BuiltinParts[K]>
   } = {
@@ -91,10 +115,12 @@ function withDefaults<A extends App<any>>(renderers: PartRenderers<A>): PartRend
       </p>
     ),
 
-    // A command inside a user turn is the machine-readable half of a request
-    // whose readable half is the accompanying text. Rendering both would say
-    // the same thing twice.
-    command: () => null,
+    // The machine-readable half of a request. Hidden when the turn also states
+    // the request in words, since rendering both says the same thing twice.
+    // Phrased as an ask rather than a report — it sits in the turn where
+    // someone asked for the work, not the one accounting for it.
+    command: ({ action }) =>
+      options.showCommand ? <p className="noda-asked">Run {action}</p> : null,
 
     resource: ({ type, id }) => (
       <span className="noda-ref">

@@ -505,6 +505,11 @@ Three consequences worth stating:
 alongside the command part, because a transcript that opens with a command card
 records something nobody would have said.
 
+Hiding the command outright was wrong, though: a programmatic sender — a script,
+a cron, another service — often sends the command _alone_, and suppressing it
+left a blank bubble where the request should be. So it is hidden only when the
+turn already says what was asked.
+
 **An action speaks its outcome.** `ctx.thread.text(...)` rather than a result
 part, so the answer is the assistant's line rather than a card the reader has to
 interpret.
