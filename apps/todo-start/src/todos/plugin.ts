@@ -18,7 +18,9 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
   return definePlugin({
     id: 'todos',
 
-    store: ({ principal }) => createTodoStore({ organizationId: principal.orgId }),
+    // The factory carries its own transaction runner, so nothing here or in
+    // `createRuntime` mentions one.
+    store: createTodoStore,
 
     // `resource` knows this plugin's stores too, which is what lets a resource
     // implement its own search without an action wrapping it.

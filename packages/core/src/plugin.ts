@@ -3,7 +3,7 @@ import { createActionFactory } from './action'
 import type { Part, PartRecord } from './part'
 import { setPartName } from './part'
 import type { Principal } from './context'
-import type { TransactionHandle } from './transaction'
+import type { TransactionHandle, TransactionRunner } from './transaction'
 import type { Resource, ResourceFactory } from './resource'
 import { createResourceFactory } from './resource'
 import type { StoreRecord } from './store'
@@ -226,6 +226,15 @@ export interface App<Plugins extends readonly AnyPlugin[] = readonly AnyPlugin[]
   /** Which plugin declared each resource, so discovery can build its context. */
   readonly pluginOfResource: Record<string, AnyPlugin>
   readonly middleware: readonly Middleware<any>[]
+  /**
+   * How this app commits, discovered from its stores rather than declared.
+   *
+   * A store adapter knows what a transaction means for the data layer it wraps,
+   * so it carries the runner and the app never wires one up. That is the
+   * difference between the commit boundary being a property of the framework
+   * and being a concept every developer has to hold.
+   */
+  readonly transactions: TransactionRunner | undefined
   readonly _types: {
     actions: AppActions<Plugins>
     resources: AppResources<Plugins>
@@ -299,5 +308,34 @@ export function defineApp<const Plugins extends readonly AnyPlugin[]>(
     pluginOf,
     pluginOfResource,
     middleware: definition.middleware ?? [],
+    transactions: transactionsOf(definition.plugins),
   } as App<Plugins>
+}
+
+/**
+ * The one runner covering every plugin's stores.
+ *
+ * Two different data layers cannot commit atomically with each other, and
+ * pretending otherwise would produce exactly the half-applied invocation the
+ * boundary exists to prevent. So this refuses rather than picking one — an app
+ * that genuinely spans two databases needs to say how they reconcile, and no
+ * default is right.
+ */
+function transactionsOf(plugins: readonly AnyPlugin[]): TransactionRunner | undefined {
+  const runners = new Set<TransactionRunner>()
+
+  for (const plugin of plugins) {
+    const carried = (plugin.store as { transactions?: TransactionRunner } | undefined)?.transactions
+    if (carried) runners.add(carried)
+  }
+
+  if (runners.size > 1) {
+    throw new Error(
+      'Plugins declare stores from two different data layers, which cannot commit together. ' +
+        'Pass one `transactions` runner to createRuntime that spans both, or keep them in ' +
+        'separate apps.',
+    )
+  }
+
+  return [...runners][0]
 }

@@ -11,6 +11,7 @@ import type {
   TopicScheme,
 } from '@noda/core'
 import { defaultTopicScheme, validate } from '@noda/core'
+import { ActionCallError } from './transport'
 import type {
   MessagePartWire,
   OutboundMessage,
@@ -19,6 +20,7 @@ import type {
   ResourceVersion,
   ServerFrame,
   ThreadEvent,
+  WireError,
 } from '@noda/protocol'
 import { NormalizedCache } from './cache'
 import {
@@ -97,6 +99,8 @@ export interface ClientOptions {
 
 export interface ResourceHandle<T> {
   get(): T | undefined
+  /** Whether what `get` returns is showing while a fresh read is owed. */
+  isStale(): boolean
   /** Joins the resource topic while subscribed, leaves on unsubscribe. */
   subscribe(listener: (value: T | undefined) => void): () => void
 }
@@ -173,10 +177,21 @@ export class Client<A extends App<any>> {
         if (!id.includes('.')) return this.actionProxy(id)
 
         return async (input: unknown, callOptions?: { signal?: AbortSignal }) => {
-          const response = await this.options.http.call(id, input, callOptions)
-          this.applyChanges(response.changes)
-          this.applyResources(response.resources)
-          return response.data
+          try {
+            const response = await this.options.http.call(id, input, callOptions)
+            this.applyChanges(response.changes)
+            this.applyResources(response.resources)
+            return response.data
+          } catch (error) {
+            // A failed mutation says what it touched. Whatever this client holds
+            // for those was formed against a state that may have been rolled
+            // back, and it cannot tell which — so it stops trusting them rather
+            // than guessing, and reads again.
+            if (error instanceof ActionCallError && error.invalidate) {
+              this.repair(error.invalidate)
+            }
+            throw error
+          }
         }
       },
     })
@@ -213,6 +228,19 @@ export class Client<A extends App<any>> {
    * read live: the entities land in the cache under their identities, so the
    * next `useResource` finds them and every later projection updates them.
    */
+  /**
+   * Stop trusting what a failed mutation touched.
+   *
+   * Dropping an entity rather than tombstoning it: the record may be perfectly
+   * alive, and a tombstone would make every later update look stale and be
+   * refused. Anything rendering it reads again through its own load path, and
+   * the next canonical value is accepted whatever its version.
+   */
+  private repair(invalidate: NonNullable<WireError['invalidate']>): void {
+    for (const resource of invalidate.resources) this.cache.invalidateEntity(resource)
+    for (const collection of invalidate.collections) this.cache.invalidateCollection(collection)
+  }
+
   private applyResources(resources: ResourceEnvelope[] | undefined): void {
     for (const envelope of resources ?? []) {
       this.project({ type: envelope.type, id: envelope.id }, envelope.data, envelope.version)
@@ -324,6 +352,14 @@ export class Client<A extends App<any>> {
 
     return {
       get: () => this.cache.getEntity<Entity>(ref),
+      /**
+       * Whether what `get` returns is owed a fresh read.
+       *
+       * True after a failed mutation touched this record: the value is still
+       * shown, because losing correct-a-second-ago data to show a spinner is
+       * the wrong trade, and a read is issued behind it.
+       */
+      isStale: () => this.cache.isStale(ref),
       subscribe: (listener) => {
         const leave = this.topicManager?.join(this.topics.resource(type, id))
         const off = this.cache.onEntity(ref, () => listener(this.cache.getEntity<Entity>(ref)))
@@ -509,6 +545,10 @@ export class Client<A extends App<any>> {
   /** Route one server frame into the cache or a thread view. */
   private applyFrame(frame: ServerFrame): void {
     switch (frame.t) {
+      case 'resource.invalidated':
+        this.cache.invalidateEntity(frame.resource)
+        break
+
       case 'resource.updated':
         this.project(frame.resource, frame.data, frame.version)
         break

@@ -12,7 +12,6 @@ import {
   type Principal,
 } from '@noda/core'
 import { app } from './app'
-import { todoTransactions } from '../todos/store'
 import { createBullJobQueue, startJobWorker, usingBull } from './jobs'
 
 /**
@@ -54,12 +53,6 @@ export function getNoda(): RuntimeBundle {
     outbox: createMemoryOutbox(),
     // Repeated request keys execute once. In memory here; Redis SET NX later.
     idempotency: createMemoryIdempotencyStore(),
-
-    // The commit boundary. Without it an action that writes and then throws —
-    // `todos.execute` marking a run failed before rethrowing, for one — leaves
-    // the write behind and publishes nothing, so a reader and a watcher
-    // disagree until something unrelated reconciles them.
-    transactions: todoTransactions,
 
     // Real BullMQ against Redis. Without it `ctx.schedule` throws rather than
     // dropping the job, which is the right failure: a queue that silently

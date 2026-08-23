@@ -722,6 +722,31 @@ Two consequences worth naming:
 **Delivery happens after the commit, never inside it.** Publishing something a
 transaction then rolls back is the exact failure the boundary exists to prevent.
 
+**A rollback fixes the server, not the clients.** Three ways a client ends up
+believing something the server has since discarded: `on-commit` published as the
+mutations landed and they were rolled back; a write committed and something
+after it failed, so the caller was told "failed" while the row stands; or there
+is no transaction runner and the writes simply stayed.
+
+In none of those can a client work out what is true, and guessing is worse than
+asking. So a failed **mutation** publishes `resource.invalidated` for everything
+it touched — to the _topics_, so every open window repairs itself rather than
+only the caller — and hands the same refs back on the error for a caller that is
+watching nothing. A failed **read** publishes nothing: it changed nothing, and
+the error is the whole answer.
+
+`resource.invalidated` is deliberately not `resource.deleted`. The row is
+probably alive; asserting otherwise would make every later update look like a
+resurrection and be refused.
+
+**Invalidated does not mean gone.** The client keeps the value and flags it. A
+tombstone would be a lie, and dropping it would send whatever renders it back to
+a loading state — losing correct-a-moment-ago data to show a spinner makes the
+app feel worse for being more correct. So readers show what they have, ask again
+behind it, and the next canonical value clears the flag. `useCollection` reports
+that as `isPending`, distinct from `isLoading`: a blank slate deserves a
+skeleton, a refresh deserves at most a quiet indicator.
+
 **Work that must survive a failure needs its own transition.** The Todo app
 records a failed run through a nested `todos.fail` invocation rather than
 writing the status inline, for the same reason `todos.start` exists: an inline

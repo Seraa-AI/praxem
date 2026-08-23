@@ -401,6 +401,54 @@ describe('thread reducer', () => {
     expect(state.messages[0]?.parts.map((part) => part.id)).toEqual(['answer'])
   })
 
+  it('keeps a disowned entity on screen and marks it for re-reading', () => {
+    const cache = new NormalizedCache()
+    const ref = { type: 'todo', id: 't1' }
+    cache.writeEntity(ref, { id: 't1', title: 'Draft' }, 1)
+
+    cache.invalidateEntity(ref)
+
+    // Still there, because losing correct-a-second-ago data to show a spinner
+    // is the wrong trade — and flagged, so a reader knows to ask again.
+    expect(cache.getEntity(ref)).toEqual({ id: 't1', title: 'Draft' })
+    expect(cache.isStale(ref)).toBe(true)
+
+    // A canonical value ends the doubt.
+    cache.writeEntity(ref, { id: 't1', title: 'Drafted' }, 2)
+    expect(cache.isStale(ref)).toBe(false)
+    expect(cache.getEntity(ref)).toEqual({ id: 't1', title: 'Drafted' })
+  })
+
+  it('does not tombstone on invalidation, so a later update is still accepted', () => {
+    const cache = new NormalizedCache()
+    const ref = { type: 'todo', id: 't1' }
+    cache.writeEntity(ref, { id: 't1', title: 'Draft' }, 5)
+
+    cache.invalidateEntity(ref)
+
+    // A tombstone would make this look like a resurrection and refuse it. The
+    // record was never claimed dead — only doubted.
+    cache.writeEntity(ref, { id: 't1', title: 'Fresh' }, 6)
+    expect(cache.getEntity(ref)).toEqual({ id: 't1', title: 'Fresh' })
+  })
+
+  it('changes snapshot identity when doubt is cast, or nothing would re-read', () => {
+    const cache = new NormalizedCache()
+    const ref = { type: 'todo', id: 't1' }
+    cache.writeEntity(ref, { id: 't1', title: 'Draft' })
+
+    let notified = 0
+    cache.onEntity(ref, () => {
+      notified += 1
+    })
+
+    cache.invalidateEntity(ref)
+
+    // useSyncExternalStore compares snapshots by identity: flagging in place
+    // would leave every reader unaware that a re-read is owed.
+    expect(notified).toBe(1)
+  })
+
   it('records failure on the message it belongs to', () => {
     let state = emptyThreadState()
     state = applyThreadEvent(

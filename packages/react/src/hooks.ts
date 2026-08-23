@@ -48,27 +48,43 @@ export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A
     () => handle?.get(),
   )
 
+  // Separate from the value, because the value does not change when the server
+  // says to stop trusting it — that is the whole point of keeping it on screen.
+  const stale = useSyncExternalStore(
+    subscribe,
+    () => handle?.isStale() ?? false,
+    () => false,
+  )
+
   const loadRef = useRef(load)
   loadRef.current = load
-  const requested = useRef<string | undefined>(undefined)
+  const inFlight = useRef<string | undefined>(undefined)
 
   useEffect(() => {
-    // Guarded by id, not by `entity`: re-running after a successful load would
-    // fetch forever if the payload ever failed to land in the cache.
-    if (!id || entity || requested.current === id) return
+    if (!id) return
+
+    // Read when there is nothing, and again when what there is has been
+    // disowned. The key distinguishes those two so a revalidation is not
+    // suppressed by the first read having already happened.
+    const needed = !entity || stale
+    if (!needed) return
+
+    const attempt = stale ? `${id}:revalidate` : id
+    if (inFlight.current === attempt) return
+
     const fetcher = loadRef.current
     if (!fetcher && !resolve) return
 
-    requested.current = id
+    inFlight.current = attempt
     const pending = fetcher
       ? fetcher(client).then((loaded) => client.normalize(type, loaded))
       : // Envelopes normalize on the way in, so nothing else is needed here.
         client.resources.resolve(type, [id]).then(() => undefined)
 
     void pending.catch(() => {
-      requested.current = undefined
+      inFlight.current = undefined
     })
-  }, [client, type, id, entity, resolve])
+  }, [client, type, id, entity, stale, resolve])
 
   return entity
 }
@@ -77,6 +93,16 @@ export interface UseCollectionResult<T> {
   data: T[] | undefined
   isStale: boolean
   isLoading: boolean
+  /**
+   * Showing data while a fresh read is on its way.
+   *
+   * The distinction that matters for rendering: `isLoading` with no data is a
+   * blank slate and deserves a skeleton, while this is correct-a-moment-ago
+   * data being refreshed and deserves at most a quiet indicator. Sending a
+   * populated list back to a spinner because the server said "read again" makes
+   * the app feel worse for being more correct.
+   */
+  isPending: boolean
   error: Error | undefined
   refetch: () => Promise<void>
 }
@@ -137,7 +163,15 @@ export function useCollection<T>(
     if (isStale && !isLoading && !error) void refetch()
   }, [isStale, isLoading, error, refetch])
 
-  return { data, isStale, isLoading, error, refetch }
+  return {
+    data,
+    isStale,
+    isLoading,
+    // Data on screen with a read in flight behind it.
+    isPending: data !== undefined && (isLoading || isStale),
+    error,
+    refetch,
+  }
 }
 
 export interface UseActionResult<In, Out> {

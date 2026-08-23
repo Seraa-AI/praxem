@@ -30,6 +30,15 @@ import { validate, ValidationError } from './schema'
 import type { StandardSchemaV1 } from './schema'
 
 export class RuntimeError extends Error {
+  /**
+   * What the caller should stop trusting, set when a mutation failed.
+   *
+   * The same refs are published to their topics so every open client repairs
+   * itself; this copy is for a caller that has no socket, and for one that made
+   * the request before it had joined anything.
+   */
+  invalidate?: { resources: Array<{ type: string; id: string }>; collections: string[] }
+
   constructor(
     readonly code: ErrorCode,
     message: string,
@@ -174,7 +183,8 @@ export class Runtime {
     this.topics = options.topics ?? defaultTopicScheme
     this.newId = options.newId ?? defaultNewId
     this.options.outbox ??= createMemoryOutbox()
-    this.transactions = options.transactions ?? noTransactions
+    // Declared explicitly, else whatever the app's stores brought with them.
+    this.transactions = options.transactions ?? options.app.transactions ?? noTransactions
     this.projections = createProjectionWorker({
       outbox: this.options.outbox,
       backplane: options.backplane,
@@ -194,7 +204,7 @@ export class Runtime {
   }
 
   private warnAboutMissingTransactions(): void {
-    if (this.options.transactions) return
+    if (this.transactions !== noTransactions) return
     ;(this.options.onWarning ?? defaultWarning)(
       'No transaction runner: an action that writes and then fails will leave those writes ' +
         'behind with nothing published, so a read and every subscriber disagree until an ' +
@@ -411,86 +421,155 @@ export class Runtime {
     // action's writes, the version bumps they produce, and the projection
     // intent they justify. Either all of it lands or none of it does, which is
     // what stops a read and a subscriber from disagreeing after a failure.
-    const committed = await this.transactions.run(async (tx) => {
-      // `on-commit` records each mutation as its store call returns. The
-      // appends are collected rather than fired and forgotten, so the
-      // transaction cannot commit before the intent it depends on is written —
-      // and an append that fails fails the invocation instead of vanishing
-      // into an unhandled rejection.
-      const recorded: Array<Promise<void>> = []
-      if (projection === 'on-commit') {
-        changeSet.onCommit((change) => {
-          recorded.push(this.record([change], trace.invocationId))
-        })
-      }
+    try {
+      const committed = await this.transactions.run(async (tx) => {
+        // `on-commit` records each mutation as its store call returns. The
+        // appends are collected rather than fired and forgotten, so the
+        // transaction cannot commit before the intent it depends on is written —
+        // and an append that fails fails the invocation instead of vanishing
+        // into an unhandled rejection.
+        const recorded: Array<Promise<void>> = []
+        if (projection === 'on-commit') {
+          changeSet.onCommit((change) => {
+            recorded.push(this.record([change], trace.invocationId))
+          })
+        }
 
-      const env = this.envFor(plugin, changeSet, {
-        principal: options.principal,
-        signal: controller.signal,
-        trace,
-        thread: options.thread,
-        actionId,
-        tx,
+        const env = this.envFor(plugin, changeSet, {
+          principal: options.principal,
+          signal: controller.signal,
+          trace,
+          thread: options.thread,
+          actionId,
+          tx,
+        })
+
+        const facilities = action.context ? await action.context(env) : {}
+        const ctx = {
+          // One definition of what every action gets. Rebuilding it here is how
+          // `schedule` came to exist on the type and not at runtime.
+          ...baseContext(env),
+          // A plugin's own stores are base context, not a composed facility: the
+          // plugin declared them once, and no action varies in whether it has them.
+          ...(plugin.store ? { store: env.stores.forCurrentPlugin() } : {}),
+          ...facilities,
+        }
+
+        const invocation: InvocationMeta = {
+          kind: 'action',
+          id: action.id,
+          pluginId: plugin.id,
+          effect: effectOf(action),
+          describe: action.describe,
+        }
+
+        let output: unknown
+        try {
+          // app -> plugin -> action -> execute. Denial is a throw, so nothing
+          // after a rejected check runs, including the store mutations.
+          const run = chainMiddleware(
+            // host -> app -> plugin -> action: each layer can constrain the next
+            // and none can escape the one outside it.
+            [
+              ...(this.options.middleware ?? []),
+              ...this.app.middleware,
+              ...plugin.middleware,
+              ...(action.use ?? []),
+            ],
+            { ...(ctx as object), invocation, input: parsed } as MiddlewareContext<any>,
+            () => Promise.resolve(action.execute(parsed as never, ctx as never)),
+          )
+          output = await run()
+        } catch (error) {
+          // Rethrowing rolls the transaction back, so the writes go with it.
+          throw asRuntimeError(error)
+        }
+
+        if (action.output) {
+          output = await this.validateOutput(action, output)
+        }
+
+        if (projection === 'on-success') await this.record(changeSet.changes(), trace.invocationId)
+        else await Promise.all(recorded)
+
+        return {
+          output: output as T,
+          changes: changeSet.changes(),
+          resources: this.envelopesFrom(action, output),
+        }
       })
 
-      const facilities = action.context ? await action.context(env) : {}
-      const ctx = {
-        // One definition of what every action gets. Rebuilding it here is how
-        // `schedule` came to exist on the type and not at runtime.
-        ...baseContext(env),
-        // A plugin's own stores are base context, not a composed facility: the
-        // plugin declared them once, and no action varies in whether it has them.
-        ...(plugin.store ? { store: env.stores.forCurrentPlugin() } : {}),
-        ...facilities,
+      // Only now, with the data durable, is there anything worth telling anyone.
+      this.deliver()
+      return committed
+    } catch (error) {
+      const failure = asRuntimeError(error)
+
+      // A read changed nothing, so there is nothing to put right.
+      if (effectOf(action) === 'read') throw failure
+
+      const touched = changeSet.changes()
+      await this.repair(touched, trace.invocationId)
+
+      // The caller may have no socket, so the refs travel with the error too.
+      failure.invalidate = {
+        resources: touched.flatMap((change) => (change.kind === 'collection' ? [] : [change.ref])),
+        collections: touched.flatMap((change) =>
+          change.kind === 'collection' ? [change.collection] : [],
+        ),
       }
+      throw failure
+    }
+  }
 
-      const invocation: InvocationMeta = {
-        kind: 'action',
-        id: action.id,
-        pluginId: plugin.id,
-        effect: effectOf(action),
-        describe: action.describe,
-      }
+  /**
+   * Tell everyone to re-read what a failed mutation touched.
+   *
+   * A rollback makes the *server* consistent again; it does nothing for a client
+   * that already believes something. Three ways that happens: `on-commit`
+   * published as the mutations landed and they were then rolled back; a write
+   * committed and something after it failed, so the caller was told "failed"
+   * while the row stands; or there is no transaction runner and the writes
+   * simply stayed.
+   *
+   * In none of those can the client work out what is true, and guessing would
+   * be worse than asking — so it is told to re-read, and the server does not
+   * pretend to know either. This runs after the rollback, so its records are
+   * not the ones that just went away with it.
+   *
+   * Only for mutations. A failed read changed nothing, so there is nothing to
+   * repair and the error alone is the honest answer.
+   */
+  private async repair(changes: Change[], invocationId: string): Promise<void> {
+    if (changes.length === 0) return
 
-      let output: unknown
-      try {
-        // app -> plugin -> action -> execute. Denial is a throw, so nothing
-        // after a rejected check runs, including the store mutations.
-        const run = chainMiddleware(
-          // host -> app -> plugin -> action: each layer can constrain the next
-          // and none can escape the one outside it.
-          [
-            ...(this.options.middleware ?? []),
-            ...this.app.middleware,
-            ...plugin.middleware,
-            ...(action.use ?? []),
-          ],
-          { ...(ctx as object), invocation, input: parsed } as MiddlewareContext<any>,
-          () => Promise.resolve(action.execute(parsed as never, ctx as never)),
-        )
-        output = await run()
-      } catch (error) {
-        // Rethrowing rolls the transaction back, so the writes go with it.
-        throw asRuntimeError(error)
-      }
+    const records = changes.map((change) => ({
+      id: this.newId('proj'),
+      invocationId,
+      createdAt: new Date().toISOString(),
+      ...this.invalidationFor(change),
+    }))
 
-      if (action.output) {
-        output = await this.validateOutput(action, output)
-      }
-
-      if (projection === 'on-success') await this.record(changeSet.changes(), trace.invocationId)
-      else await Promise.all(recorded)
-
-      return {
-        output: output as T,
-        changes: changeSet.changes(),
-        resources: this.envelopesFrom(action, output),
-      }
-    })
-
-    // Only now, with the data durable, is there anything worth telling anyone.
+    await this.options.outbox!.append(records)
     this.deliver()
-    return committed
+  }
+
+  /** What to publish so a client stops trusting what a failed change touched. */
+  private invalidationFor(change: Change): { topic: Topic; frame: ServerFrame } {
+    if (change.kind === 'collection') {
+      return {
+        topic: this.topics.collection(change.collection),
+        frame: { t: 'collection.invalidated', collection: change.collection },
+      }
+    }
+
+    // Both an update and a delete become the same admission: this may not be
+    // what you think. Publishing a delete would assert something the rollback
+    // makes untrue.
+    return {
+      topic: this.topics.resource(change.ref.type, change.ref.id),
+      frame: { t: 'resource.invalidated', resource: change.ref },
+    }
   }
 
   /**

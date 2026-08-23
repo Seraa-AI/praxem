@@ -129,6 +129,14 @@ function buildApp() {
           throw new Error('nope')
         },
       }),
+      // A read that fails. Nothing to repair afterwards, however it failed.
+      peek: action({
+        effect: 'read',
+        input: z.object({ id: z.string() }),
+        execute: async () => {
+          throw new Error('unavailable')
+        },
+      }),
       // Writes, then fails — the shape of every "mark it failed and rethrow"
       // handler, including the Todo app's.
       markThenFail: action({
@@ -195,6 +203,7 @@ describe('actions', () => {
       { id: 'notes.create', describe: undefined, effect: 'mutate' },
       { id: 'notes.run', describe: 'Work through a note, reporting progress.', effect: 'mutate' },
       { id: 'notes.boom', describe: undefined, effect: 'mutate' },
+      { id: 'notes.peek', describe: undefined, effect: 'read' },
       { id: 'notes.markThenFail', describe: undefined, effect: 'mutate' },
     ])
   })
@@ -782,6 +791,55 @@ describe('commit semantics', () => {
     // one answer while every subscriber holds another, and only an unrelated
     // later mutation reconciles them.
     expect((await notes.get(id))?.status).toBe('pending')
+  })
+})
+
+describe('repair after a failed mutation', () => {
+  it('tells every open client to re-read what it touched', async () => {
+    const { runtime, frames } = setup()
+    const created = await runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { title: 'x' },
+      { principal },
+    )
+    const id = created.output.note.id
+    frames.length = 0
+
+    await expect(runtime.invoke('notes.markThenFail', { id }, { principal })).rejects.toThrow()
+
+    // Published to the resource's topic, so a window that never made the
+    // request repairs itself too — the rollback fixed the server, not them.
+    const invalidations = frames.filter(([, frame]) => frame.t === 'resource.invalidated')
+    expect(invalidations).toHaveLength(1)
+    expect(invalidations[0]?.[0]).toBe(`resource/note/${id}`)
+
+    // Never a delete: the row is alive, and asserting otherwise would make
+    // every later update look like a resurrection and be refused.
+    expect(frames.some(([, frame]) => frame.t === 'resource.deleted')).toBe(false)
+  })
+
+  it('hands the caller the same refs, for one that is watching nothing', async () => {
+    const { runtime } = setup()
+    const created = await runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { title: 'x' },
+      { principal },
+    )
+    const id = created.output.note.id
+
+    await expect(runtime.invoke('notes.markThenFail', { id }, { principal })).rejects.toMatchObject(
+      {
+        invalidate: { resources: [{ type: 'note', id }] },
+      },
+    )
+  })
+
+  it('says nothing after a failed read, because a read changed nothing', async () => {
+    const { runtime, frames } = setup()
+    frames.length = 0
+
+    await expect(runtime.invoke('notes.peek', { id: 'note_1' }, { principal })).rejects.toThrow()
+    expect(frames.filter(([, frame]) => frame.t === 'resource.invalidated')).toHaveLength(0)
   })
 })
 

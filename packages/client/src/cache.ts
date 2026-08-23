@@ -27,6 +27,15 @@ export interface EntityRecord<T = unknown> {
   ref: ResourceRefWire
   value: T
   version: ResourceVersion | undefined
+  /**
+   * The server said to stop trusting this, and a fresh read has not landed yet.
+   *
+   * The value stays: dropping it would send whatever renders it back to a
+   * loading state, and a spinner where correct-a-second-ago data used to be is
+   * a worse answer than the data with a caveat. Consumers show what they have
+   * and re-read behind it.
+   */
+  stale?: true
 }
 
 export interface CollectionState {
@@ -106,6 +115,8 @@ export class NormalizedCache {
       if (Object.is(current.value, projection.value)) return
     }
 
+    // A canonical value ends any doubt about this record, so `stale` is simply
+    // absent from the new one.
     this.entities.set(key, {
       ref: projection.ref,
       value: projection.value,
@@ -132,6 +143,33 @@ export class NormalizedCache {
   }
 
   /** The version currently held, if the resource carries one. */
+  /**
+   * Mark this entity as no longer trustworthy, without throwing it away.
+   *
+   * Not a tombstone: the record may be perfectly alive, and a tombstone would
+   * make every later update look stale and be refused. Not a deletion either —
+   * that would send whatever renders it back to a loading state, and losing
+   * correct-a-second-ago data to show a spinner is the wrong trade.
+   *
+   * So the value stays and is flagged. Readers show it, ask again behind it,
+   * and the next canonical value clears the flag. A new record object is stored
+   * rather than the flag being set in place, because `useSyncExternalStore`
+   * compares snapshots by identity and would otherwise never hear about it.
+   */
+  invalidateEntity(ref: ResourceRefWire): void {
+    const key = entityKey(ref)
+    const current = this.entities.get(key)
+    if (!current || current.stale) return
+
+    this.entities.set(key, { ...current, stale: true })
+    this.afterChange(key, { membershipChanged: false })
+  }
+
+  /** Whether this record is showing while a fresh read is owed. */
+  isStale(ref: ResourceRefWire): boolean {
+    return this.entities.get(entityKey(ref))?.stale === true
+  }
+
   versionOf(ref: ResourceRefWire): ResourceVersion | undefined {
     return this.entities.get(entityKey(ref))?.version
   }

@@ -18,6 +18,11 @@ There is no lease and no fencing token. The invocation record should be the
 authority: claim a leased, fenced attempt, and after the commit boundary a retry
 finalizes rather than executes.
 
+**Optimistic layering.** Now that a failed mutation tells clients what to
+re-read, an optimistic write has somewhere honest to land: apply it to a layer
+above the canonical map, and drop that layer on the invalidation rather than
+trying to reverse it.
+
 **Concurrent turns on one thread lose their cancel.** `ThreadRuntime` keys the
 abort controller by thread id, so two overlapping sends overwrite each other and
 the first to finish deletes the second's controller — after which `stop()` can no

@@ -89,7 +89,16 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
       options.onError?.(error, {})
       if (error instanceof RuntimeError) {
         return json(
-          { error: { code: error.code, message: error.message } },
+          {
+            error: {
+              code: error.code,
+              message: error.message,
+              // What the caller should re-read. Set only when a mutation
+              // failed, and also published to the topics so every other open
+              // client repairs itself rather than only this one.
+              ...(error.invalidate ? { invalidate: error.invalidate } : {}),
+            },
+          },
           statusForCode(error.code),
         )
       }

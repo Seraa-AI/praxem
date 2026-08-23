@@ -1,4 +1,4 @@
-import { createMemoryTransactionRunner, resourceStore, type ResourceStore } from '@noda/core'
+import { memoryStore } from '@noda/core'
 import type { Todo, TodoStatus } from './schema'
 
 export interface TodoQuery {
@@ -26,101 +26,45 @@ export function childrenCollection(parentId: string): string {
   return `todos.children:${parentId}`
 }
 
-export type TodoStore = ResourceStore<Todo, TodoQuery, CreateTodo, Partial<Todo>>
-
 /**
- * In-memory for the spike, shaped like the Redis layout the brief describes
- * (HASH todo:{org}:{id} + ZSET todos:{org}), so swapping the backing store does
- * not touch actions, the runtime or the client.
- */
-const byOrg = new Map<string, Map<string, Todo>>()
-let counter = 0
-
-/**
- * Rollback for the in-memory store.
+ * Everything about a Todo that is specific to Todos, and nothing else.
  *
- * A snapshot is a copy of every org's map and a restore puts them back, which
- * is enough to give the demo the same commit semantics a deployed app gets: an
- * action that writes and then fails leaves nothing behind. A Postgres adapter
- * replaces this with a real transaction and nothing above it changes.
+ * The CRUD, the org scoping, the ids and timestamps, and — the part worth
+ * noticing — the transaction this store commits in all come from `memoryStore`.
+ * Rollback is not something this app implements or wires up; it arrives with
+ * the store, and `defineApp` finds it there.
+ *
+ * Swapping in Postgres replaces this call. The plugin, its actions, the runtime
+ * and the client are untouched.
  */
-export const todoTransactions = createMemoryTransactionRunner({
-  snapshot: () => new Map([...byOrg].map(([org, todos]) => [org, new Map(todos)])),
-  restore: (snapshot) => {
-    byOrg.clear()
-    for (const [org, todos] of snapshot as Map<string, Map<string, Todo>>) {
-      byOrg.set(org, new Map(todos))
-    }
+export const createTodoStore = memoryStore('todos', {
+  resourceType: 'todo',
+
+  // A Todo belongs to the list of everything, and to the one list it actually
+  // appears in on screen: the roots, or its parent's steps. Naming both is what
+  // lets a create refresh the right list without a client asking.
+  collections: (todo: Todo) => [
+    'todos.list',
+    todo.parentId ? childrenCollection(todo.parentId) : 'todos.roots',
+  ],
+
+  insert: (input: CreateTodo, { id, now }): Todo => ({
+    id,
+    title: input.title,
+    ...(input.description ? { description: input.description } : {}),
+    ...(input.parentId ? { parentId: input.parentId } : {}),
+    status: 'pending',
+    threadId: input.threadId,
+    createdAt: now,
+    updatedAt: now,
+  }),
+
+  matches: (todo: Todo, query: TodoQuery) => {
+    if (query.status && todo.status !== query.status) return false
+    // `undefined` is no filter; `null` asks for the roots.
+    if (query.parentId !== undefined && (todo.parentId ?? null) !== query.parentId) return false
+    return true
   },
+
+  compare: (a: Todo, b: Todo) => a.createdAt.localeCompare(b.createdAt),
 })
-
-export function createTodoStore({ organizationId }: { organizationId: string }): {
-  todos: TodoStore
-} {
-  const todos = byOrg.get(organizationId) ?? new Map<string, Todo>()
-  byOrg.set(organizationId, todos)
-
-  const impl: TodoStore = {
-    async get(id) {
-      return todos.get(id) ?? null
-    },
-    async list(query) {
-      const all = [...todos.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-      const byStatus = query?.status ? all.filter((todo) => todo.status === query.status) : all
-
-      if (query?.parentId === undefined) return byStatus
-      // `null` asks for the roots; a string asks for one parent's children.
-      return byStatus.filter((todo) => (todo.parentId ?? null) === query.parentId)
-    },
-    async create(data) {
-      const now = new Date().toISOString()
-      const todo: Todo = {
-        id: `todo_${++counter}`,
-        title: data.title,
-        ...(data.description ? { description: data.description } : {}),
-        ...(data.parentId ? { parentId: data.parentId } : {}),
-        status: 'pending',
-        threadId: data.threadId,
-        createdAt: now,
-        updatedAt: now,
-      }
-      todos.set(todo.id, todo)
-      return todo
-    },
-    async update(id, patch) {
-      const current = todos.get(id)
-      if (!current) throw new Error(`No todo with id ${id}`)
-      const next: Todo = {
-        ...current,
-        ...patch,
-        id: current.id,
-        updatedAt: new Date().toISOString(),
-      }
-      todos.set(id, next)
-      return next
-    },
-    async delete(id) {
-      if (!todos.delete(id)) throw new Error(`No todo with id ${id}`)
-    },
-  }
-
-  // Binding the store to its resource type is what lets the runtime record
-  // mutations and project them; actions never publish anything themselves.
-  return {
-    todos: resourceStore('todo', impl, {
-      collection: 'todos.list',
-      // A Todo belongs to the root list and, when it is a step of something, to
-      // that parent's children. Creating a subtask has to invalidate both, or
-      // the parent's list stays stale until an unrelated read happens to
-      // refresh it.
-      collections: (todo) => [
-        // Everything, for anyone reading the whole set.
-        'todos.list',
-        // And the one list this Todo actually appears in on screen: the roots,
-        // or its parent's steps. Naming both is what lets a create refresh the
-        // right list without a client asking.
-        todo.parentId ? childrenCollection(todo.parentId) : 'todos.roots',
-      ],
-    }),
-  }
-}

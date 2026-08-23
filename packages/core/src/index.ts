@@ -120,6 +120,9 @@ export type {
 export { createHttpHandler, createRouteHandlers } from './http'
 export type { HttpHandlerOptions, RouteHandlers, RouteInput, WireChange } from './http'
 
+export { memoryStore, memoryTransactions } from './memory-store'
+export type { MemoryStoreOptions, StoreFactoryWithTransactions } from './memory-store'
+
 export { createMemoryTransactionRunner, noTransactions } from './transaction'
 export type { TransactionHandle, TransactionRunner } from './transaction'
 

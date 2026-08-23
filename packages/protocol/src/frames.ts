@@ -107,12 +107,33 @@ export type ServerFrame =
   | { t: 'thread.event'; threadId: string; cursor?: Cursor; event: ThreadEvent; transient?: true }
   | { t: 'resource.updated'; resource: ResourceRefWire; data: unknown; version?: ResourceVersion }
   | { t: 'resource.deleted'; resource: ResourceRefWire; version?: ResourceVersion }
+  /**
+   * This resource may no longer be what you think — read it again.
+   *
+   * Distinct from `resource.updated`, which carries the new value, and from
+   * `resource.deleted`, which asserts it is gone. This one admits uncertainty:
+   * a mutation touched the record and then failed, so whatever a client is
+   * holding was formed against a state that may have been rolled back.
+   * Guessing which way would be worse than asking.
+   */
+  | { t: 'resource.invalidated'; resource: ResourceRefWire }
   | { t: 'collection.invalidated'; collection: string; key?: string }
   | { t: 'error'; code: ErrorCode; message: string; topic?: Topic }
 
 export interface WireError {
   code: ErrorCode
   message: string
+  /**
+   * What the caller should stop trusting.
+   *
+   * Present when a *mutating* action failed: the client cannot know how far it
+   * got, so rather than guessing it re-reads what was touched. A failed read
+   * carries nothing, because a read changed nothing.
+   */
+  invalidate?: {
+    resources: ResourceRefWire[]
+    collections: string[]
+  }
 }
 
 export type ErrorCode =

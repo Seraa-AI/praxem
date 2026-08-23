@@ -1,5 +1,5 @@
 import type { ResourceEnvelope, WireChange } from '@noda/core'
-import type { ClientFrame, ServerFrame, Topic } from '@noda/protocol'
+import type { ClientFrame, ServerFrame, Topic, WireError } from '@noda/protocol'
 import { decodeServerFrame, encodeFrame } from '@noda/protocol'
 
 /** HTTP carries canonical reads and ordinary action calls (brief §11). */
@@ -53,7 +53,7 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
         data?: unknown
         changes?: WireChange[]
         resources?: ResourceEnvelope[]
-        error?: { code: string; message: string }
+        error?: { code: string; message: string; invalidate?: WireError['invalidate'] }
       }
       if (body.error) throw new ActionCallError(body.error.code, body.error.message)
       if (!response.ok) throw new ActionCallError('internal', `Request failed (${response.status})`)
@@ -75,21 +75,35 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
         },
       )
       const result = (await response.json()) as DiscoveryResponse & {
-        error?: { code: string; message: string }
+        error?: { code: string; message: string; invalidate?: WireError['invalidate'] }
       }
-      if (result.error) throw new ActionCallError(result.error.code, result.error.message)
+      if (result.error) {
+        throw new ActionCallError(result.error.code, result.error.message, result.error.invalidate)
+      }
       return result
     },
   }
 }
 
 export class ActionCallError extends Error {
+  /**
+   * What the server says to stop trusting.
+   *
+   * Set when a *mutating* action failed: the caller cannot know how far it got,
+   * so rather than guessing it re-reads what was touched. The same refs go out
+   * on their topics, so a client watching them repairs itself without this —
+   * this is for the caller that has not joined anything.
+   */
+  readonly invalidate?: WireError['invalidate']
+
   constructor(
     readonly code: string,
     message: string,
+    invalidate?: WireError['invalidate'],
   ) {
     super(message)
     this.name = 'ActionCallError'
+    if (invalidate) this.invalidate = invalidate
   }
 }
 
