@@ -7,6 +7,13 @@ export const TodoSchema = z.object({
   title: z.string(),
   description: z.string().optional(),
   status: TodoStatusSchema,
+  /**
+   * The Todo this one is a step of, if any.
+   *
+   * One field, and it is what turns a flat list into a plan: a parent is a
+   * goal, its children are the work, and running the parent runs them in order.
+   */
+  parentId: z.string().optional(),
   /** Every Todo owns the thread its execution is narrated in (idea doc §1). */
   threadId: z.string(),
   summary: z.string().optional(),

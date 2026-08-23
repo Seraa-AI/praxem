@@ -3,12 +3,27 @@ import type { Todo, TodoStatus } from './schema'
 
 export interface TodoQuery {
   status?: TodoStatus | undefined
+  /**
+   * Which group to read.
+   *
+   * `undefined` means "no filter", `null` means "top level only". They are
+   * different questions and conflating them is how a list of everything ends up
+   * rendering the same subtask twice — once under its parent and once at the
+   * root.
+   */
+  parentId?: string | null | undefined
 }
 
 export interface CreateTodo {
   title: string
   description?: string | undefined
+  parentId?: string | undefined
   threadId: string
+}
+
+/** The collection name for one parent's children. */
+export function childrenCollection(parentId: string): string {
+  return `todos.children:${parentId}`
 }
 
 export type TodoStore = ResourceStore<Todo, TodoQuery, CreateTodo, Partial<Todo>>
@@ -33,7 +48,11 @@ export function createTodoStore({ organizationId }: { organizationId: string }):
     },
     async list(query) {
       const all = [...todos.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-      return query?.status ? all.filter((todo) => todo.status === query.status) : all
+      const byStatus = query?.status ? all.filter((todo) => todo.status === query.status) : all
+
+      if (query?.parentId === undefined) return byStatus
+      // `null` asks for the roots; a string asks for one parent's children.
+      return byStatus.filter((todo) => (todo.parentId ?? null) === query.parentId)
     },
     async create(data) {
       const now = new Date().toISOString()
@@ -41,6 +60,7 @@ export function createTodoStore({ organizationId }: { organizationId: string }):
         id: `todo_${++counter}`,
         title: data.title,
         ...(data.description ? { description: data.description } : {}),
+        ...(data.parentId ? { parentId: data.parentId } : {}),
         status: 'pending',
         threadId: data.threadId,
         createdAt: now,
@@ -68,5 +88,21 @@ export function createTodoStore({ organizationId }: { organizationId: string }):
 
   // Binding the store to its resource type is what lets the runtime record
   // mutations and project them; actions never publish anything themselves.
-  return { todos: resourceStore('todo', impl, { collection: 'todos.list' }) }
+  return {
+    todos: resourceStore('todo', impl, {
+      collection: 'todos.list',
+      // A Todo belongs to the root list and, when it is a step of something, to
+      // that parent's children. Creating a subtask has to invalidate both, or
+      // the parent's list stays stale until an unrelated read happens to
+      // refresh it.
+      collections: (todo) => [
+        // Everything, for anyone reading the whole set.
+        'todos.list',
+        // And the one list this Todo actually appears in on screen: the roots,
+        // or its parent's steps. Naming both is what lets a create refresh the
+        // right list without a client asking.
+        todo.parentId ? childrenCollection(todo.parentId) : 'todos.roots',
+      ],
+    }),
+  }
 }

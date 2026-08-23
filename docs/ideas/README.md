@@ -22,4 +22,5 @@ Working architectural and product ideas. These are design inputs, not frozen spe
 - [Streaming lessons](./noda-streaming-lessons.md) — what a production turn runtime and the AI SDK already know: the transport seam, chunk lifecycles, durable replay, and the failure modes that only appear in production.
 - [Client runtime](./noda-client-runtime.md) — scoped normalized state, race-free reconciliation, ordered threads, overlays, and recovery guarantees.
 - [Resource persistence and database schema](./noda-resource-persistence-and-schema.md) — define Resources once, derive ORM artifacts, use normal migrations, and verify deployed schema compatibility.
+- [Performance, memory, and load testing](./noda-performance-and-load-testing.md) — representative workloads, budgets, soak and chaos tests, observability, and bounded-resource guarantees.
 - [Auth ideas](./auth-ideas.md) — auth as a plugin, portable session contract, host binding, and authorization across every access path.

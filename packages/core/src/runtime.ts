@@ -285,26 +285,33 @@ export class Runtime {
    * outcome instead of running it twice.
    */
   async runJob(job: Job, options: { jobId: string }): Promise<InvokeResult> {
-    const call = {
-      principal: job.principal,
-      requestKey: options.jobId,
-    }
+    const call = { principal: job.principal, requestKey: options.jobId }
 
     if (!job.thread) return this.invoke(job.actionId, job.input, call)
 
-    // A job that narrates opens its own turn. Without this the action runs with
-    // the null writer and every part it writes is discarded: the work happens,
-    // the resource projects, and the thread stays empty — which reads exactly
-    // like a job that never ran.
-    const { threadId } = job.thread
+    return this.asTurnOf(job.thread.threadId, (thread) =>
+      this.invoke(job.actionId, job.input, { ...call, thread }),
+    )
+  }
+
+  /**
+   * Run something as its own turn in a thread.
+   *
+   * Opens an assistant message, hands the binding to the work, and closes the
+   * message either way. Shared by jobs and by a nested invocation that names a
+   * thread, because both have the same problem: an action with nowhere to
+   * narrate writes into the null sink, and the work then leaves no account of
+   * itself anywhere a reader would look.
+   */
+  private async asTurnOf<T>(
+    threadId: string,
+    run: (thread: { threadId: string; messageId: string }) => Promise<T>,
+  ): Promise<T> {
     const messageId = this.newId('msg')
     await this.emitThreadEvent(threadId, { type: 'message.started', messageId, role: 'assistant' })
 
     try {
-      const result = await this.invoke(job.actionId, job.input, {
-        ...call,
-        thread: { threadId, messageId },
-      })
+      const result = await run({ threadId, messageId })
       await this.emitThreadEvent(threadId, { type: 'message.completed', messageId })
       return result
     } catch (error) {
@@ -760,11 +767,24 @@ export class Runtime {
               call.actionId ? { actionId: call.actionId } : {},
             ),
           ),
-      invoke: async (actionId, input) => {
-        const result = await this.invoke(actionId, input, {
+      invoke: async (actionId, input, options) => {
+        const nested = {
           principal: call.principal,
           signal: call.signal,
           trace: { parentInvocationId: call.trace.invocationId },
+        }
+
+        // A named thread means the callee owns its own transcript, so it gets
+        // its own turn rather than appending to the caller's.
+        if (options?.threadId) {
+          const result = await this.asTurnOf(options.threadId, (thread) =>
+            this.invoke(actionId, input, { ...nested, thread }),
+          )
+          return result.output
+        }
+
+        const result = await this.invoke(actionId, input, {
+          ...nested,
           ...(call.thread ? { thread: call.thread } : {}),
         })
         return result.output

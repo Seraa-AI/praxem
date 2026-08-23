@@ -650,6 +650,42 @@ browsers watching a Todo — a scheduled run turns the row `running` in a window
 nobody is touching. **A separate worker process needs a backplane both processes
 share**; the port exists, the Redis implementation does not.
 
+## 8h. Grouped resources
+
+`parentId` on a Todo is one field, and it is what turns a flat list into a plan:
+a parent is a goal, its children are the work, and running the parent runs them
+in order. It exercises three things a real app needs, and each one exposed a gap.
+
+**A store declares which collections an entity belongs to.** A single fixed name
+only works while every entity of a type belongs to the same one list. The moment
+records are grouped — subtasks under a parent, documents in a matter, messages in
+a channel — membership depends on the entity:
+
+```ts
+collections: (todo) => [
+  'todos.list',
+  todo.parentId ? `todos.children:${todo.parentId}` : 'todos.roots',
+]
+```
+
+`update` now reads the before-state so a move between groups invalidates the list
+it left as well as the one it joined; without that a reparented record lingers in
+its old parent until something unrelated refetches.
+
+**There is no "todo tree" subscription.** The UI is a root collection plus one
+children collection per expanded parent, each invalidated precisely. Nothing
+watches a shape; small lists know when they changed.
+
+**A nested invocation can own its own turn.** `ctx.invoke(id, input, { threadId })`
+opens a message in that thread rather than appending to the caller's. Inheriting
+is right for a step of the same turn — `todos.start` belongs in the message that
+started it — and wrong when the callee owns a transcript: a plan runner would put
+every step's detail in the parent's thread and leave each step's own thread
+empty, so opening a step that plainly ran would show nothing.
+
+The result is two readable levels: the parent narrates the sequence, each step
+narrates its own detail.
+
 ## 9. Hosting
 
 Three portable seams, which is what makes the framework host-agnostic:

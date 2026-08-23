@@ -22,18 +22,42 @@ export interface BoundStore {
   key: string
   /** Collections invalidated when this store's membership changes. */
   collection: string
+  /**
+   * Which collections a given entity belongs to.
+   *
+   * A single fixed name only works while every entity of a type belongs to the
+   * same one list. The moment records are grouped — subtasks under a parent,
+   * documents in a matter, messages in a channel — membership depends on the
+   * entity, and a creation has to invalidate the group it joined as well as the
+   * list of everything.
+   */
+  collectionsOf: (entity: unknown) => readonly string[]
   impl: ResourceStore<any, any, any, any>
 }
 
 export function resourceStore<T, Query, Create, Patch>(
   resourceType: string,
   impl: ResourceStore<T, Query, Create, Patch>,
-  options: { collection?: string; key?: string } = {},
+  options: {
+    collection?: string
+    key?: string
+    /**
+     * Every collection this entity belongs to, including the base list.
+     *
+     * Return names a client would use with `useCollection`, so a create, delete
+     * or reparent invalidates exactly the lists that changed and nothing else.
+     */
+    collections?: (entity: T) => readonly string[]
+  } = {},
 ): ResourceStore<T, Query, Create, Patch> & { readonly [BOUND]: BoundStore } {
+  const collection = options.collection ?? `${resourceType}.list`
   const bound: BoundStore = {
     resourceType,
     key: options.key ?? 'id',
-    collection: options.collection ?? `${resourceType}.list`,
+    collection,
+    collectionsOf: options.collections
+      ? (entity) => options.collections!(entity as T)
+      : () => [collection],
     impl,
   }
   return Object.assign(Object.create(impl) as ResourceStore<T, Query, Create, Patch>, {
@@ -145,7 +169,7 @@ function wrap(
   changeSet: ChangeSet,
   versionOf: VersionLookup,
 ): ResourceStore<any, any, any, any> {
-  const { impl, resourceType, collection, key } = bound
+  const { impl, resourceType, collection, collectionsOf, key } = bound
   const keyOf = (entity: unknown): string => String((entity as Record<string, unknown>)[key])
 
   return {
@@ -158,22 +182,37 @@ function wrap(
         entity,
         versionOf(resourceType, entity),
       )
-      changeSet.invalidated(collection)
+      for (const name of collectionsOf(entity)) changeSet.invalidated(name)
       return entity
     },
     async update(id, patch) {
+      // Read first, so a move between groups invalidates the list it left as
+      // well as the one it joined. Without the before-state a reparented record
+      // silently lingers in its old parent until something else refetches.
+      const before = await impl.get(id)
       const entity = await impl.update(id, patch)
       changeSet.updated(
         { type: resourceType, id: keyOf(entity) },
         entity,
         versionOf(resourceType, entity),
       )
+
+      const left = before ? collectionsOf(before) : []
+      const joined = collectionsOf(entity)
+      for (const name of new Set([...left, ...joined])) {
+        if (left.includes(name) !== joined.includes(name)) changeSet.invalidated(name)
+      }
       return entity
     },
     async delete(id) {
+      // Same reason: a delete has to invalidate the groups it was in, and only
+      // the entity knows which those are.
+      const before = await impl.get(id)
       await impl.delete(id)
       changeSet.deleted({ type: resourceType, id })
-      changeSet.invalidated(collection)
+      for (const name of before ? collectionsOf(before) : [collection]) {
+        changeSet.invalidated(name)
+      }
     },
   }
 }

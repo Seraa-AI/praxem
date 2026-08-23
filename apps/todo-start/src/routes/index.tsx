@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { useAction, useCollection, useNodaClient, useResource } from '../noda/hooks'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Todo } from '../todos/schema'
 import { TodoStatusById } from '../components/TodoStatusBadge'
 import { ConnectionBadge } from '../components/ConnectionBadge'
@@ -15,7 +15,12 @@ function TodoListPage() {
   // collection keeps only their keys.
   // No `type` needed: todos.list declares `returns: 'todo'`, so the response
   // carries identified envelopes and the cache normalizes them itself.
-  const todos = useCollection<Todo>('todos.list', { action: 'todos.list' })
+  // Roots only: a step is rendered under its parent, and a list of everything
+  // would show each one twice.
+  const todos = useCollection<Todo>('todos.roots', {
+    action: 'todos.list',
+    input: { parentId: 'root' },
+  })
   const createTodo = useAction('todos.create')
 
   const submit = async (event: React.FormEvent) => {
@@ -68,6 +73,14 @@ function TodoListPage() {
 /** Seconds a "Later" click puts between now and the run. */
 const LATER_SECONDS = 30
 
+/**
+ * One Todo, and its steps beneath it.
+ *
+ * The steps are their own collection — `todos.children:<id>` — so creating one
+ * invalidates exactly that list and the root list, and every window watching
+ * either refetches. Nothing here subscribes to "the todo tree"; there is no
+ * such thing, only small lists that know when they changed.
+ */
 function TodoRow({ todo: listed }: { todo: Todo }) {
   const client = useNodaClient()
   const scheduleRun = useAction('todos.schedule')
@@ -105,40 +118,160 @@ function TodoRow({ todo: listed }: { todo: Todo }) {
   // or by the agent is just as real as one started here.
   const running = todo.status === 'running'
   const dueIn = useCountdown(todo.scheduledFor)
+  const steps = useCollection<Todo>(`todos.children:${todo.id}`, {
+    action: 'todos.list',
+    input: { parentId: todo.id },
+  })
+
+  const [open, setOpen] = useState(true)
+  const stepCount = steps.data?.length ?? 0
+  const done = (steps.data ?? []).filter((step) => step.status === 'completed').length
 
   return (
-    <li>
-      <Link to="/todos/$todoId" params={{ todoId: todo.id }} className="todo-title">
-        {todo.title}
+    <li className="todo">
+      <div className="todo-main">
+        {stepCount > 0 ? (
+          <button
+            className="todo-disclosure"
+            aria-expanded={open}
+            aria-label={open ? 'Hide steps' : 'Show steps'}
+            onClick={() => setOpen((current) => !current)}
+          >
+            <span className={open ? 'chevron chevron-open' : 'chevron'} aria-hidden="true" />
+          </button>
+        ) : (
+          <span className="todo-disclosure-spacer" aria-hidden="true" />
+        )}
+
+        <Link to="/todos/$todoId" params={{ todoId: todo.id }} className="todo-title">
+          {todo.title}
+        </Link>
+
+        {/* Subscribes to this Todo's resource topic, so the row goes live while
+            another window runs it (idea doc §32). */}
+        <TodoStatusById todoId={todo.id} />
+
+        {stepCount > 0 ? (
+          <span className="todo-count">
+            {done}/{stepCount} steps
+          </span>
+        ) : null}
+
+        {dueIn !== undefined ? <span className="todo-due">runs in {dueIn}s</span> : null}
+
+        <RowMenu
+          disabled={{ run: running, later: running || dueIn !== undefined }}
+          onRun={run}
+          onLater={() =>
+            void scheduleRun.run({ ...ref, delaySeconds: LATER_SECONDS }).catch(() => {})
+          }
+          onThread={() => select({ id: todo.threadId, label: todo.title })}
+          onDelete={() => void remove.run(ref).catch(() => {})}
+        />
+      </div>
+
+      {open && stepCount > 0 ? (
+        <ol className="todo-steps">
+          {(steps.data ?? []).map((step, index) => (
+            <TodoStep key={step.id} step={step} index={index + 1} />
+          ))}
+        </ol>
+      ) : null}
+    </li>
+  )
+}
+
+/**
+ * Row actions, behind one control.
+ *
+ * A list is for reading: forty rows of four buttons each is a wall, and the
+ * thing people actually scan for — what it is and how it is going — competes
+ * with controls they use occasionally. The menu keeps the row to title, status
+ * and progress, and puts the verbs one click away.
+ */
+function RowMenu({
+  disabled,
+  onRun,
+  onLater,
+  onThread,
+  onDelete,
+}: {
+  disabled: { run: boolean; later: boolean }
+  onRun: () => void
+  onLater: () => void
+  onThread: () => void
+  onDelete: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const container = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+
+    const close = (event: Event) => {
+      if (!container.current?.contains(event.target as Node)) setOpen(false)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+
+    document.addEventListener('pointerdown', close)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', close)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  const choose = (action: () => void) => () => {
+    setOpen(false)
+    action()
+  }
+
+  return (
+    <div className="row-menu" ref={container}>
+      <button
+        className="row-menu-trigger"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label="Actions"
+        onClick={() => setOpen((current) => !current)}
+      >
+        ⋯
+      </button>
+
+      {open ? (
+        <div className="row-menu-popover" role="menu">
+          <button role="menuitem" onClick={choose(onRun)} disabled={disabled.run}>
+            Run now
+          </button>
+          <button role="menuitem" onClick={choose(onLater)} disabled={disabled.later}>
+            Run in 30s
+          </button>
+          <button role="menuitem" onClick={choose(onThread)}>
+            View thread
+          </button>
+          <div className="row-menu-divider" />
+          <button role="menuitem" className="danger" onClick={choose(onDelete)}>
+            Delete
+          </button>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+/** A step reads as part of its parent, so it gets less chrome, not a smaller copy. */
+function TodoStep({ step, index }: { step: Todo; index: number }) {
+  const live = useResource({ type: 'todo', id: step.id }) ?? step
+
+  return (
+    <li className="todo-step">
+      <span className="step-index">{index}</span>
+      <Link to="/todos/$todoId" params={{ todoId: live.id }} className="todo-title">
+        {live.title}
       </Link>
-
-      {/* Subscribes to this Todo's resource topic, so the row goes live while
-          another window runs it (idea doc §32). */}
-      <TodoStatusById todoId={todo.id} />
-
-      <button onClick={run} disabled={running}>
-        {running ? 'Running…' : 'Run'}
-      </button>
-
-      {/* The same action the agent calls, and the same one an operator would
-          hit from a script — scheduling is not a UI feature. */}
-      <button
-        onClick={() =>
-          void scheduleRun.run({ ...ref, delaySeconds: LATER_SECONDS }).catch(() => {})
-        }
-        disabled={running || scheduleRun.isPending || dueIn !== undefined}
-      >
-        {dueIn !== undefined ? `Runs in ${dueIn}s` : 'Later'}
-      </button>
-      <button
-        className="link-button"
-        onClick={() => select({ id: todo.threadId, label: todo.title })}
-      >
-        Thread
-      </button>
-      <button className="danger" onClick={() => void remove.run(ref).catch(() => {})}>
-        Delete
-      </button>
+      <TodoStatusById todoId={live.id} />
     </li>
   )
 }

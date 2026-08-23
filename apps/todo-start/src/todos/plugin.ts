@@ -66,12 +66,28 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
     // whatever inference stack the application injected.
     actions: (action) => ({
       list: action({
-        describe: 'List every Todo, oldest first. Optionally filter by status.',
+        describe:
+          'List Todos, oldest first. Filter by status, or by parent — pass ' +
+          'parentId to read one Todo\'s steps, or "root" for top-level Todos only.',
         effect: 'read',
-        input: z.object({ status: TodoStatusSchema.optional() }).optional(),
+        input: z
+          .object({
+            status: TodoStatusSchema.optional(),
+            parentId: z.union([z.string(), z.literal('root')]).optional(),
+          })
+          .optional(),
         output: z.array(TodoSchema),
         returns: 'todo',
-        execute: (input, ctx) => ctx.store.todos.list(input),
+        execute: (input, ctx) =>
+          ctx.store.todos.list({
+            ...(input?.status ? { status: input.status } : {}),
+            // "root" rather than null on the wire: a JSON body cannot
+            // distinguish an absent field from a null one once it round-trips
+            // through an optional schema, and the difference matters here.
+            ...(input?.parentId === undefined
+              ? {}
+              : { parentId: input.parentId === 'root' ? null : input.parentId }),
+          }),
       }),
 
       get: action({
@@ -89,18 +105,33 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
       }),
 
       create: action({
-        describe: 'Create a Todo. Use the shortest title that still makes sense.',
+        describe:
+          'Create a Todo. Use the shortest title that still makes sense. Pass ' +
+          'parentId to add it as a step of another Todo.',
         input: z.object({
           title: z.string().min(1).max(200),
           description: z.string().max(2000).optional(),
+          parentId: z.string().optional(),
         }),
         output: z.object({ todo: TodoSchema }),
         returns: { todo: 'todo' },
         execute: async (input, ctx) => {
           // Each Todo gets the thread its execution will be narrated in.
+          if (input.parentId) {
+            const parent = await ctx.store.todos.get(input.parentId)
+            if (!parent) throw errors.notFound(`No todo with id ${input.parentId}`)
+            // One level. Deeper nesting is a product decision this demo has no
+            // reason to make, and refusing it here beats discovering a cycle
+            // later in a runner that follows children forever.
+            if (parent.parentId) {
+              throw errors.badRequest('A step cannot have steps of its own.')
+            }
+          }
+
           const todo = await ctx.store.todos.create({
             title: input.title,
             description: input.description,
+            ...(input.parentId ? { parentId: input.parentId } : {}),
             threadId: `thread_${ctx.trace.invocationId}`,
           })
           return { todo }
@@ -193,6 +224,50 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
             todo: Todo
           }
           let todo: Todo = started.todo
+
+          /**
+           * A Todo with steps is a plan, and running it runs them.
+           *
+           * Each step is a full nested invocation — its own commit boundary,
+           * its own middleware pass, its own projection — so a watcher sees
+           * step three go running while steps one and two already read
+           * completed. The parent narrates the sequence into its own thread
+           * while each child narrates the detail into its own, which is what
+           * makes a long plan readable at two levels instead of one.
+           */
+          const steps = await ctx.store.todos.list({ parentId: todo.id })
+          if (steps.length > 0) {
+            for (const [index, step] of steps.entries()) {
+              await ctx.thread.write(
+                todoParts.progress(
+                  {
+                    todoId: todo.id,
+                    progress: index / steps.length,
+                    message: `Step ${index + 1} of ${steps.length}: ${step.title}`,
+                  },
+                  { id: ctx.thread.partId() },
+                ),
+              )
+
+              // Into the step's *own* thread. Inheriting this one would put
+              // every step's detail in the parent's transcript and leave each
+              // step's thread empty — so opening a step that plainly ran would
+              // show nothing.
+              await ctx.invoke(
+                'todos.execute',
+                { todo: { type: 'todo', id: step.id } },
+                { threadId: step.threadId },
+              )
+            }
+
+            const summary = `Ran ${steps.length} step${steps.length === 1 ? '' : 's'}.`
+            await ctx.thread.text(summary)
+            const finished = await ctx.store.todos.update(todo.id, {
+              status: 'completed',
+              summary,
+            })
+            return { todo: finished, summary }
+          }
 
           const progressId = ctx.thread.partId()
           const answerId = ctx.thread.partId()

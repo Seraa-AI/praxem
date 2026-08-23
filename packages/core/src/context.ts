@@ -18,8 +18,26 @@ export interface TraceMeta {
   callId?: string
 }
 
+export interface InvokeFromActionOptions {
+  /**
+   * Narrate this call into a different thread, as a turn of its own.
+   *
+   * By default a nested invocation inherits the caller's thread, which is right
+   * for a step of the same turn — `todos.start` belongs in the message that
+   * started it. It is wrong when the callee owns a thread of its own: a plan
+   * runner invoking each of its steps would put every step's detail in the
+   * parent's transcript and leave each step's own thread empty, so opening a
+   * step shows nothing despite it having run.
+   */
+  threadId?: string
+}
+
 /** Invoke another action from inside an action — result in, result out (brief §3). */
-export type Invoke = (actionId: string, input?: unknown) => Promise<unknown>
+export type Invoke = (
+  actionId: string,
+  input?: unknown,
+  options?: InvokeFromActionOptions,
+) => Promise<unknown>
 
 /**
  * Everything the runtime itself can offer a context provider.
