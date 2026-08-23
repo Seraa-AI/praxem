@@ -95,6 +95,7 @@ export type { BoundStore, Change, ResourceStore, StoreRecord, StoreRegistry } fr
 export { nullThreadWriter } from './thread'
 export type { Thread, ThreadMessage, ThreadStore, ThreadWrite, ThreadWriter } from './thread'
 export { ThreadRuntime, createThreadRuntime } from './thread-runtime'
+export type { ThreadMessageContext, ThreadRuntimeOptions } from './thread-runtime'
 
 // Durability (invocation lifecycle: commit, then deliver)
 export { createMemoryOutbox, createProjectionWorker } from './outbox'
@@ -118,6 +119,9 @@ export type {
 
 export { createHttpHandler, createRouteHandlers } from './http'
 export type { HttpHandlerOptions, RouteHandlers, RouteInput, WireChange } from './http'
+
+export { actionIdOf, toolNameOf } from './tools'
+export type { ToolDescriptor, ToolsOptions } from './tools'
 
 export { selectResume } from './resume'
 export type { ResumeMode, ResumeRequest, ResumeResolution } from './resume'

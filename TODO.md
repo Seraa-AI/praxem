@@ -80,14 +80,19 @@ meet this the moment one action's stream contains another's — which the Todo a
 already does, since `todos.execute` invokes `todos.start`. Write the rule down
 before it presents as a loop. → `docs/ideas/noda-streaming-lessons.md`
 
-**Tools.** `runtime.tools({ principal, thread })` returning format-neutral
-descriptors — Standard Schema values, not JSON Schema, since Vercel AI SDK and
-Mastra both take schema objects. Deliberately last: the shape should be decided
-with a real agent on the other end, not guessed.
+**A second orchestrator.** `fromVercelAI` exists in the Todo app and works
+against a real model. Vendor-neutrality stays an intention until a second
+adapter — even a bad one — proves the message model isn't shaped by the first.
+→ `docs/ideas/noda-thread-protocol.md`
 
-**A thread registry slot.** Threads have no declaration, so a `run()` handler,
-subject reference and part subset have nowhere to live — which is what blocks the
-handler above. → `docs/ideas/noda-plugin-registry-and-versioning.md` §3
+**Approval as an `interaction` part.** The `PartCategory: 'interaction'` exists
+and nothing uses it. This is where HITL lands, and where a human approving a
+mutation a _cron_ proposed is the same shape — which no vendor protocol covers.
+
+**A thread registry slot.** Threads have no declaration, so a subject reference
+and a part subset have nowhere to live. The `onMessage` handler covers the
+run-a-message case; declaring a thread's shape is still open.
+→ `docs/ideas/noda-plugin-registry-and-versioning.md` §3
 
 ---
 

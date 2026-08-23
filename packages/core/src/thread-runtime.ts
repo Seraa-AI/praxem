@@ -1,5 +1,7 @@
 import type { OutboundMessage, OutboundPart } from '@noda/protocol'
 import type { Principal } from './context'
+import type { PartRecord } from './part'
+import type { ThreadWriter } from './thread'
 import type { Runtime } from './runtime'
 import { RuntimeError } from './runtime'
 
@@ -8,10 +10,43 @@ import { RuntimeError } from './runtime'
  * then an assistant message built incrementally from typed parts while the
  * requested action runs. The action itself knows nothing about any of this.
  */
+/** What the app's handler is given when a message carries no command. */
+export interface ThreadMessageContext {
+  threadId: string
+  /** The assistant message being built. Write parts to it through `thread`. */
+  messageId: string
+  message: OutboundMessage
+  /** The text the user actually typed, already extracted. */
+  text: string
+  principal: Principal
+  signal: AbortSignal
+  /** Write parts into the assistant message — the same writer an action gets. */
+  thread: ThreadWriter<PartRecord>
+}
+
+export interface ThreadRuntimeOptions {
+  /**
+   * Where a message with no command goes.
+   *
+   * A command part is an explicit "run this action". A message without one is
+   * a request in words, and until now it had nowhere to land — the thread wrote
+   * the user message and then completed an empty assistant message.
+   *
+   * This is the slot an agent loop lives in. It stays a slot rather than a
+   * built-in loop because Noda has no business deciding which orchestrator the
+   * app uses; the handler is handed a writer and the principal and does the
+   * rest.
+   */
+  onMessage?: (context: ThreadMessageContext) => Promise<void>
+}
+
 export class ThreadRuntime {
   private readonly running = new Map<string, AbortController>()
 
-  constructor(private readonly runtime: Runtime) {}
+  constructor(
+    private readonly runtime: Runtime,
+    private readonly options: ThreadRuntimeOptions = {},
+  ) {}
 
   async send(input: {
     threadId: string
@@ -40,13 +75,33 @@ export class ThreadRuntime {
     try {
       // A command part is what turns a message into work. Everything else in the
       // message is durable context for it.
-      for (const command of message.parts.filter(isCommand)) {
+      const commands = message.parts.filter(isCommand)
+
+      for (const command of commands) {
         await this.runCommand({
           threadId,
           assistantMessageId,
           command: { action: command.action, input: command.input },
           principal,
           signal: controller.signal,
+        })
+      }
+
+      // No command: the request is in words. Hand it to the app's handler, which
+      // is where an agent loop lives. Without one, the message is durable
+      // context and nothing more — which is the honest outcome, not an error.
+      if (commands.length === 0 && this.options.onMessage) {
+        await this.options.onMessage({
+          threadId,
+          messageId: assistantMessageId,
+          message,
+          text: message.parts
+            .filter((part): part is Extract<OutboundPart, { type: 'text' }> => part.type === 'text')
+            .map((part) => part.text)
+            .join('\n'),
+          principal,
+          signal: controller.signal,
+          thread: this.runtime.threadWriter(threadId, assistantMessageId),
         })
       }
       await this.runtime.emitThreadEvent(threadId, {
@@ -166,6 +221,9 @@ function dataOf(part: OutboundPart): unknown {
   }
 }
 
-export function createThreadRuntime(runtime: Runtime): ThreadRuntime {
-  return new ThreadRuntime(runtime)
+export function createThreadRuntime(
+  runtime: Runtime,
+  options: ThreadRuntimeOptions = {},
+): ThreadRuntime {
+  return new ThreadRuntime(runtime, options)
 }

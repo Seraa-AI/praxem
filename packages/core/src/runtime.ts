@@ -21,6 +21,7 @@ import type { Outbox, ProjectionWorker } from './outbox'
 import type { IdempotencyStore } from './idempotency'
 import { defaultTopicScheme } from './topics'
 import { nullThreadWriter } from './thread'
+import { toolNameOf, type ToolDescriptor, type ToolsOptions } from './tools'
 import { validate, ValidationError } from './schema'
 import type { StandardSchemaV1 } from './schema'
 
@@ -197,6 +198,38 @@ export class Runtime {
       describe: action.describe,
       effect: effectOf(action),
     }))
+  }
+
+  /**
+   * The app's actions, described for whatever agent stack the app picked.
+   *
+   * The thesis made operational: an agent calling `todos.create` goes through
+   * `invoke` exactly as a button does, so it meets the same validation,
+   * middleware, commit boundary, idempotency and projection. There is no
+   * agent-shaped side door, which is why "the architecture does not change when
+   * AI becomes an actor" is a property rather than a slogan.
+   */
+  tools(options: ToolsOptions): ToolDescriptor[] {
+    return Object.values(this.app.actions)
+      .map((action) => ({
+        id: action.id,
+        name: toolNameOf(action.id),
+        describe: action.describe,
+        effect: effectOf(action),
+        input: action.input,
+        output: action.output,
+      }))
+      .filter((descriptor) => options.filter?.(descriptor) ?? true)
+      .map((descriptor) => ({
+        ...descriptor,
+        call: async (input: unknown) => {
+          const { output } = await this.invoke(descriptor.id, input, {
+            principal: options.principal,
+            ...(options.thread ? { thread: options.thread } : {}),
+          })
+          return output
+        },
+      }))
   }
 
   /**

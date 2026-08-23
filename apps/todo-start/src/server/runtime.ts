@@ -45,7 +45,23 @@ export function getNoda(): RuntimeBundle {
 
   const bundle: RuntimeBundle = {
     runtime,
-    threads: createThreadRuntime(runtime),
+    // A message with no command goes to the agent. Without a key there is no
+    // agent, and the app still works — every button, action and projection is
+    // unaffected, which is the point of inference being a facility rather than
+    // a dependency.
+    threads: createThreadRuntime(runtime, {
+      onMessage: async (context) => {
+        if (!process.env.ANTHROPIC_API_KEY) {
+          await context.thread.text(
+            'No ANTHROPIC_API_KEY is set, so there is no agent to answer. Set one in .env and restart.',
+            { id: context.thread.partId() },
+          )
+          return
+        }
+        const { runAgent } = await import('./agent')
+        await runAgent(context)
+      },
+    }),
     routes: createRouteHandlers(runtime, {
       prefix: '/api',
       principal: (request) => principalFor(request),

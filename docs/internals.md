@@ -510,6 +510,43 @@ A plugin raises `errors.notFound(...)`, `unauthorized`, `forbidden`,
 if (!todo) throw errors.notFound(`No todo with id ${input.todo.id}`) // 404
 ```
 
+## 8f. Agent exposure
+
+`runtime.tools({ principal, thread, filter })` describes the app's actions for
+whatever agent stack the app picked. Two decisions carry the design:
+
+**Format-neutral.** `input` and `output` are the action's own Standard Schema
+values, not JSON Schema. Vercel AI SDK and Mastra both take schema objects and
+convert internally, so emitting JSON Schema here would force a lossy conversion
+on every caller and pick a winner between formats Noda has no stake in. An
+adapter is a `.map()`.
+
+**No side door.** `descriptor.call` goes through `invoke`, so a tool call meets
+the same validation, middleware, commit boundary, idempotency and projection as
+a button click. That is what makes the thesis a property rather than a slogan —
+and it is visible in the reference app's log, where an agent's `todos.execute`
+produces the same `[audit]` line and the same nested `todos.start` transition
+that the Execute button does.
+
+Binding a `thread` is what puts the work in the conversation: an action's parts
+are written to the agent's assistant message, so a progress bar and a result
+card render inside the agent's reply with the renderer that already existed.
+
+**A message with no command** goes to `createThreadRuntime(runtime, { onMessage })`.
+A command part is an explicit "run this action"; a message without one is a
+request in words, and this is the slot an agent loop lives in. It stays a slot —
+Noda has no business deciding which orchestrator an app uses.
+
+`apps/todo-start/src/server/agent.ts` is the whole adapter, and its dropped
+cases are the point: `start-step` describes the shape of one library's agent
+loop, and putting it on the wire would teach Noda's protocol a concept it has no
+use for.
+
+One constraint adapters inherit: **tool-calling vendors require a top-level
+object schema**. `todos.list` takes an _optional_ object, which converts to JSON
+Schema with no `type` and is rejected by the provider. Unwrapping the optional
+belongs in the adapter, since it is a constraint of the format being adapted to.
+
 ## 9. Hosting
 
 Three portable seams, which is what makes the framework host-agnostic:
