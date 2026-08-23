@@ -110,3 +110,7 @@ on both.
 Not built yet: Redis persistence and backplane (the in-memory implementations sit
 behind the interfaces they'll replace), a production Node server for `vite build`
 output, approvals/human-pause parts, and permissions beyond a minimal principal.
+
+## Licence
+
+Apache-2.0. See [LICENSE](./LICENSE) and [NOTICE](./NOTICE).

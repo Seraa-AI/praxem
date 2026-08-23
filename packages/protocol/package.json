@@ -2,7 +2,7 @@
   "name": "@noda/protocol",
   "version": "0.0.0",
   "description": "Wire frames, codecs and error codes for the Noda runtime.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
   "files": [
@@ -30,5 +30,14 @@
     "tsup": "^8.5.0",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
-  }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LanteiRaph/noda.git",
+    "directory": "packages/protocol"
+  },
+  "author": "The Noda Authors"
 }

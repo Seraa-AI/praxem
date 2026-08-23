@@ -2,7 +2,7 @@
   "name": "@noda/core",
   "version": "0.0.0",
   "description": "Noda runtime: plugins, resources, actions, parts, threads and projections.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
   "files": [
@@ -34,5 +34,14 @@
     "typescript": "^5.7.2",
     "vitest": "^2.1.8",
     "zod": "^3.24.1"
-  }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LanteiRaph/noda.git",
+    "directory": "packages/core"
+  },
+  "author": "The Noda Authors"
 }
