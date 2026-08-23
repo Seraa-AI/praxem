@@ -353,6 +353,37 @@ Three deliberate choices:
 A resource with no `list` raises `not_found` rather than returning an empty page,
 so a missing implementation can never be mistaken for a missing record.
 
+## 8c. Middleware
+
+Middleware wraps an invocation at three levels, composed **app → plugin → action**
+so broad policy sits outside and a plugin cannot order its way around an app-wide
+rule.
+
+```ts
+const requireUser: Middleware = async (ctx, next) => {
+  if (!ctx.principal.userId) throw new RuntimeError('unauthorized', 'Sign in required')
+  return next()
+}
+```
+
+Wrapping rather than vetoing is the point. A guard that only answers yes or no
+cannot time a call, attach a trace, log what an action decided, release a lock in
+a `finally`, or return a cached result — and each of those arrives shortly after
+authorization does.
+
+Two properties worth knowing:
+
+- **Denial is a throw.** An action that must not run must not be able to continue
+  by accident, and a thrown `RuntimeError` already carries a code the transports
+  map to a status.
+- **Discovery runs the same chain.** `list` and `resolve` are access paths too, and
+  a check that only guards actions leaves reads open — reading another tenant's
+  records is a breach even when nothing is written.
+
+Plugin middleware is typed with that plugin's stores, so an ownership check can
+load the record it is guarding. `ctx.input` is the validated input, and the value
+a middleware returns instead of calling `next()` becomes the result.
+
 ## 9. Hosting
 
 Three portable seams, which is what makes the framework host-agnostic:

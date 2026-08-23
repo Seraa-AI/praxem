@@ -6,6 +6,7 @@ import type { Principal } from './context'
 import type { Resource, ResourceFactory } from './resource'
 import { createResourceFactory } from './resource'
 import type { StoreRecord } from './store'
+import type { Middleware } from './middleware'
 import type { TopicBuilder, TopicRecord } from './topics'
 
 export type ResourceRecord = Record<string, Resource<any, any, any>>
@@ -55,6 +56,12 @@ export interface PluginDefinition<
    * ```
    */
   actions?: Actions | ((action: PluginActions<Stores>) => Actions)
+  /**
+   * Middleware for everything this plugin exposes — every action and every
+   * discovery read. Typed with the plugin's stores, so an ownership check can
+   * load the record it is checking.
+   */
+  middleware?: readonly Middleware<{ store: Stores }>[]
 }
 
 export interface Plugin<
@@ -72,6 +79,7 @@ export interface Plugin<
   readonly parts: Parts
   readonly topics: Topics
   readonly actions: Actions
+  readonly middleware: readonly Middleware<{ store: Stores }>[]
 }
 
 /**
@@ -123,6 +131,7 @@ export function definePlugin<
     kind: 'plugin',
     id: definition.id,
     store: definition.store,
+    middleware: definition.middleware ?? [],
     resources,
     parts,
     topics,

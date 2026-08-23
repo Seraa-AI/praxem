@@ -1,6 +1,8 @@
 import type { ErrorCode, ServerFrame, ThreadEvent, Topic } from '@noda/protocol'
 import type { Action, ActionEffect } from './action'
-import type { Resource, ResourceListInput } from './resource'
+import type { Resource, ResourceListInput, ResourceListResult } from './resource'
+import { chainMiddleware } from './middleware'
+import type { InvocationMeta, Middleware, MiddlewareContext } from './middleware'
 import type { Backplane, Subscription } from './backplane'
 import type { App, AnyPlugin } from './plugin'
 import type { PartRecord } from './part'
@@ -70,6 +72,12 @@ export interface RuntimeOptions {
   outbox?: Outbox
   /** Deduplicates repeated requests. Without one, `requestKey` is ignored. */
   idempotency?: IdempotencyStore
+  /**
+   * Middleware for every invocation in the app, running outside each plugin's.
+   * Broad policy on the outside, so a plugin cannot order its way around an
+   * app-wide rule.
+   */
+  middleware?: readonly Middleware<any>[]
 }
 
 export interface InvokeOptions {
@@ -248,9 +256,24 @@ export class Runtime {
       ...facilities,
     }
 
+    const invocation: InvocationMeta = {
+      kind: 'action',
+      id: action.id,
+      pluginId: plugin.id,
+      effect: effectOf(action),
+      describe: action.describe,
+    }
+
     let output: unknown
     try {
-      output = await action.execute(parsed as never, ctx as never)
+      // app -> plugin -> action -> execute. Denial is a throw, so nothing after
+      // a rejected check runs, including the store mutations.
+      const run = chainMiddleware(
+        [...(this.options.middleware ?? []), ...plugin.middleware, ...(action.use ?? [])],
+        { ...(ctx as object), invocation, input: parsed } as MiddlewareContext<any>,
+        () => Promise.resolve(action.execute(parsed as never, ctx as never)),
+      )
+      output = await run()
     } catch (error) {
       // Nothing was published: the ChangeSet is discarded with the failure.
       throw asRuntimeError(error)
@@ -317,7 +340,9 @@ export class Runtime {
       throw new RuntimeError('not_found', `Resource "${type}" is not searchable`)
     }
 
-    const result = await resource.list(input, ctx)
+    const result = (await this.guarded(type, 'list', ctx, input, () =>
+      Promise.resolve(resource.list!(input, ctx as never)),
+    )) as ResourceListResult<unknown>
     return {
       items: result.items,
       ...(result.nextCursor !== undefined ? { nextCursor: result.nextCursor } : {}),
@@ -337,8 +362,39 @@ export class Runtime {
       throw new RuntimeError('not_found', `Resource "${type}" cannot be resolved`)
     }
 
-    const items = await resource.resolve(ids, ctx)
+    const items = (await this.guarded(type, 'resolve', ctx, { ids }, () =>
+      Promise.resolve(resource.resolve!(ids, ctx as never)),
+    )) as unknown[]
     return { items, resources: this.envelopesOf(type, items) }
+  }
+
+  /**
+   * Discovery is an access path too, so it runs the same middleware an action
+   * would. A check that only guards actions leaves `list` and `resolve` open,
+   * and reading another tenant's records is a breach even when nothing is
+   * written.
+   */
+  private guarded(
+    type: string,
+    operation: 'list' | 'resolve',
+    ctx: unknown,
+    input: unknown,
+    run: () => Promise<unknown>,
+  ): Promise<unknown> {
+    const plugin = this.app.pluginOfResource[type]
+    const invocation: InvocationMeta = {
+      kind: 'discovery',
+      id: `${type}.${operation}`,
+      pluginId: plugin?.id ?? '',
+      effect: 'read',
+      describe: this.app.resources[type]?.describe,
+    }
+
+    return chainMiddleware(
+      [...(this.options.middleware ?? []), ...(plugin?.middleware ?? [])],
+      { ...(ctx as object), invocation, input } as MiddlewareContext<any>,
+      run,
+    )()
   }
 
   /**

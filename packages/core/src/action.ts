@@ -1,4 +1,5 @@
 import type { ActionContext, ContextProvider } from './context'
+import type { Middleware } from './middleware'
 import type { InferIn, InferOut, StandardSchemaV1 } from './schema'
 
 /**
@@ -55,6 +56,12 @@ export interface ActionDefinition<
    * object into the cache under a real identity.
    */
   returns?: ReturnsDeclaration
+  /**
+   * Middleware for this action alone, running inside the app's and the
+   * plugin's. Use it for a rule that genuinely belongs to one action —
+   * anything broader belongs on the plugin, where it cannot be forgotten.
+   */
+  use?: readonly Middleware<Facilities>[]
   execute: (input: ActionInput<In>, ctx: ActionContext<Facilities>) => Result | Promise<Result>
 }
 

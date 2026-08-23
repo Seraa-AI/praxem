@@ -4,12 +4,13 @@ import type { ServerFrame } from '@noda/protocol'
 import { defineAction } from './action'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import { createMemoryIdempotencyStore } from './idempotency'
+import type { Middleware } from './middleware'
 import { createContextProvider, threadContext } from './context'
 import { definePart } from './part'
 import { defineApp, definePlugin } from './plugin'
 import { defineResource } from './resource'
 import { createHttpHandler } from './http'
-import { createRuntime, type Runtime, type RuntimeOptions } from './runtime'
+import { createRuntime, RuntimeError, type Runtime, type RuntimeOptions } from './runtime'
 import { resourceStore, type ResourceStore } from './store'
 import { createThreadRuntime } from './thread-runtime'
 
@@ -485,6 +486,155 @@ describe('projection', () => {
       'nope',
     )
     expect(frames).toEqual([])
+  })
+})
+
+describe('middleware', () => {
+  const trace: string[] = []
+  beforeEach(() => {
+    trace.length = 0
+  })
+
+  const label =
+    (name: string): Middleware<any> =>
+    async (ctx, next) => {
+      trace.push(`${name}:before:${ctx.invocation.id}`)
+      const result = await next()
+      trace.push(`${name}:after:${ctx.invocation.id}`)
+      return result
+    }
+
+  it('runs app, then plugin, then action, wrapping the work', async () => {
+    const plugin = definePlugin({
+      id: 'guarded',
+      middleware: [label('plugin')],
+      actions: {
+        run: defineAction({
+          use: [label('action')],
+          output: z.literal('done'),
+          execute: () => {
+            trace.push('execute')
+            return 'done' as const
+          },
+        }),
+      },
+    })
+
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [plugin] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      middleware: [label('app')],
+      onWarning: () => {},
+    })
+
+    await runtime.invoke('guarded.run', undefined, { principal })
+
+    expect(trace).toEqual([
+      'app:before:guarded.run',
+      'plugin:before:guarded.run',
+      'action:before:guarded.run',
+      'execute',
+      'action:after:guarded.run',
+      'plugin:after:guarded.run',
+      'app:after:guarded.run',
+    ])
+  })
+
+  it('stops the work when a check throws, and nothing is written', async () => {
+    const denyWrites: Middleware<any> = async (ctx, next) => {
+      if (ctx.invocation.effect === 'mutate') {
+        throw new RuntimeError('unauthorized', 'read-only principal')
+      }
+      return next()
+    }
+
+    const { runtime, frames } = setup({ middleware: [denyWrites] })
+
+    await expect(runtime.invoke('notes.create', { title: 'x' }, { principal })).rejects.toThrow(
+      /read-only principal/,
+    )
+    await runtime.drainProjections()
+
+    expect(frames).toEqual([])
+    const all = await runtime.list('note', {}, { principal })
+    expect(all.items).toEqual([])
+  })
+
+  it('guards discovery, not only actions', async () => {
+    const seen: string[] = []
+    const audit: Middleware<any> = async (ctx, next) => {
+      seen.push(`${ctx.invocation.kind}:${ctx.invocation.id}`)
+      return next()
+    }
+
+    const { runtime } = setup({ middleware: [audit] })
+    await runtime.invoke('notes.create', { title: 'x' }, { principal })
+    await runtime.list('note', { query: 'x' }, { principal })
+    await runtime.resolve('note', ['note_1'], { principal })
+
+    expect(seen).toEqual(['action:notes.create', 'discovery:note.list', 'discovery:note.resolve'])
+  })
+
+  it('can see the input and replace the result', async () => {
+    const cached: Middleware<any> = async (ctx, next) => {
+      const input = ctx.input as { title?: string } | undefined
+      if (input?.title === 'cached')
+        return { note: { id: 'from-cache', title: 'cached', status: 'x' } }
+      return next()
+    }
+
+    const { runtime } = setup({ middleware: [cached] })
+    const result = await runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { title: 'cached' },
+      { principal },
+    )
+
+    expect(result.output.note.id).toBe('from-cache')
+    // Short-circuited, so nothing was stored.
+    expect((await runtime.list('note', {}, { principal })).items).toEqual([])
+  })
+
+  it('sees the plugin store, so an ownership check can load what it guards', async () => {
+    const mustExist: Middleware<{ store: ReturnType<typeof createNoteStore> }> = async (
+      ctx,
+      next,
+    ) => {
+      const input = ctx.input as { id?: string } | undefined
+      if (input?.id && !(await ctx.store.notes.get(input.id))) {
+        throw new RuntimeError('not_found', `No note ${input.id}`)
+      }
+      return next()
+    }
+
+    const plugin = definePlugin({
+      id: 'owned',
+      store: createNoteStore,
+      middleware: [mustExist],
+      actions: (action) => ({
+        touch: action({
+          input: z.object({ id: z.string() }),
+          output: NoteSchema,
+          execute: async (input, ctx) => {
+            const note = await ctx.store.notes.get(input.id)
+            if (!note) throw new Error('unreachable: middleware already checked')
+            return note
+          },
+        }),
+      }),
+    })
+
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [plugin] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+
+    await expect(runtime.invoke('owned.touch', { id: 'missing' }, { principal })).rejects.toThrow(
+      /No note missing/,
+    )
   })
 })
 

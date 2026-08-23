@@ -6,6 +6,7 @@ import {
   createMemoryThreadStore,
   createRuntime,
   createThreadRuntime,
+  type Middleware,
   type Principal,
 } from '@noda/core'
 import { app } from './app'
@@ -39,6 +40,7 @@ export function getNoda(): RuntimeBundle {
     outbox: createMemoryOutbox(),
     // Repeated request keys execute once. In memory here; Redis SET NX later.
     idempotency: createMemoryIdempotencyStore(),
+    middleware: [auditMutations],
   })
 
   const bundle: RuntimeBundle = {
@@ -53,6 +55,31 @@ export function getNoda(): RuntimeBundle {
 
   globalThis.__nodaRuntime = bundle
   return bundle
+}
+
+/**
+ * Every mutation, in order, with what it cost. Illustrative but not throwaway:
+ * this is the shape an audit trail takes, and doing it as middleware means no
+ * action has to remember to record itself.
+ */
+const auditMutations: Middleware = async (ctx, next) => {
+  if (ctx.invocation.effect === 'read') return next()
+
+  const startedAt = Date.now()
+  try {
+    const result = await next()
+    console.info(
+      `[audit] ${ctx.invocation.id} by ${ctx.principal.userId} (${Date.now() - startedAt}ms)`,
+    )
+    return result
+  } catch (error) {
+    console.warn(
+      `[audit] ${ctx.invocation.id} by ${ctx.principal.userId} FAILED: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    )
+    throw error
+  }
 }
 
 /** Minimal principal for the spike — a real app resolves this from a session. */

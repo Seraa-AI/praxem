@@ -62,6 +62,10 @@ export type {
   StoreFactory,
 } from './plugin'
 
+// Middleware (auth and every other check that wraps an invocation)
+export { chainMiddleware } from './middleware'
+export type { InvocationMeta, Middleware, MiddlewareContext } from './middleware'
+
 // Context composition (brief §4). Inference is NOT here — it is injected by the
 // app through `createContextProvider`, so core never depends on a model stack.
 export { baseContext, composeActionContext, createContextProvider, threadContext } from './context'
