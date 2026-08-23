@@ -1,14 +1,32 @@
 import type { ResourceRefWire, ResourceVersion } from '@noda/protocol'
 
 /**
- * Apollo-style normalized entity cache (brief §10). Resources have stable
- * type + id identity, so one canonical copy is stored per entity and
- * collections hold references rather than copies.
+ * Normalized entity store (brief §10).
+ *
+ * Two invariants hold everything else up:
+ *
+ *  1. For every resource identity the cache holds at most one canonical
+ *     snapshot, and only a strictly newer server version may replace it.
+ *     Collections never own resource data; they only reference it.
+ *  2. Every canonical change invalidates AND notifies every derived view that
+ *     depends on it. Dropping a memoised array is not enough on its own —
+ *     nothing re-reads a view whose listeners never fired.
  */
-export type EntityKey = `${string}:${string}`
+export type EntityKey = string
 
+/**
+ * Length-prefixed rather than `type:id`, because `foo:bar` + `baz` and `foo` +
+ * `bar:baz` produce the same naive key, and two resources sharing one cache
+ * entry is the worst failure this store can have.
+ */
 export function entityKey(ref: ResourceRefWire): EntityKey {
-  return `${ref.type}:${ref.id}`
+  return `${ref.type.length}:${ref.type}:${ref.id}`
+}
+
+export interface EntityRecord<T = unknown> {
+  ref: ResourceRefWire
+  value: T
+  version: ResourceVersion | undefined
 }
 
 export interface CollectionState {
@@ -16,33 +34,98 @@ export interface CollectionState {
   refs: EntityKey[] | undefined
   /** Set when the server said membership may have changed (brief §10). */
   stale: boolean
+  /**
+   * Bumped on every invalidation. A refetch captures it before starting and
+   * discards its own result if it moved, so a response that left before an
+   * invalidation cannot mark the collection fresh after it.
+   */
+  revision: number
 }
+
+/** Shared instance: an unresolved collection must not be a new object per read. */
+const UNRESOLVED: CollectionState = { refs: undefined, stale: true, revision: 0 }
+
+/** One canonical write, whatever transport it arrived on. */
+export type Projection =
+  | { ref: ResourceRefWire; value: unknown; version?: ResourceVersion }
+  | { ref: ResourceRefWire; deleted: true; version?: ResourceVersion }
 
 type Listener = () => void
 
-interface EntityEntry {
-  value: unknown
-  version: ResourceVersion | undefined
-}
-
 export class NormalizedCache {
-  private readonly entities = new Map<EntityKey, EntityEntry>()
+  private readonly entities = new Map<EntityKey, EntityRecord>()
   /**
-   * Deleted identities, with the version at which they died. Kept so a slow
-   * update that predates the delete cannot resurrect an entity; a genuinely
-   * newer version still can.
+   * Deleted identities with the version they died at, so a slow update that
+   * predates the delete cannot resurrect an entity while a genuinely newer one
+   * still can.
    */
   private readonly tombstones = new Map<EntityKey, ResourceVersion | undefined>()
-  /**
-   * Resolved collections, cached by name. `useSyncExternalStore` compares
-   * snapshots by identity, so returning a freshly mapped array on every read
-   * would re-render forever. Entries are dropped whenever anything they
-   * reference changes.
-   */
-  private readonly resolved = new Map<string, unknown[]>()
   private readonly collections = new Map<string, CollectionState>()
+  /**
+   * Which collections reference each entity. Without it every update walks
+   * every collection times every ref it holds; with it an update costs what it
+   * actually affects.
+   */
+  private readonly dependents = new Map<EntityKey, Set<string>>()
+  /** Resolved collections, cached so `useSyncExternalStore` sees stable arrays. */
+  private readonly resolved = new Map<string, unknown[]>()
   private readonly entityListeners = new Map<EntityKey, Set<Listener>>()
   private readonly collectionListeners = new Map<string, Set<Listener>>()
+
+  // -------------------------------------------------------------------------
+  // The one door
+  // -------------------------------------------------------------------------
+
+  /**
+   * Apply canonical server state. HTTP envelopes, socket frames and hydration
+   * all arrive here, which is what keeps ordering and notification identical
+   * regardless of how the data reached the client.
+   */
+  applyProjection(projection: Projection): void {
+    const key = entityKey(projection.ref)
+
+    if ('deleted' in projection) {
+      this.tombstones.set(key, projection.version ?? this.entities.get(key)?.version)
+      if (!this.entities.delete(key)) return
+      this.afterChange(key, { membershipChanged: true })
+      return
+    }
+
+    if (this.tombstones.has(key)) {
+      // An unknown death version means this write cannot be proven newer.
+      if (!isNewer(projection.version, this.tombstones.get(key))) return
+      this.tombstones.delete(key)
+    }
+
+    const current = this.entities.get(key)
+    if (current && !isNewer(projection.version, current.version)) {
+      // Comparable and not newer: a duplicate or a straggler, either way stale.
+      if (projection.version !== undefined && current.version !== undefined) return
+      // Not comparable: fall back to identity, so unversioned resources keep
+      // last-write-wins without re-rendering on an identical payload.
+      if (Object.is(current.value, projection.value)) return
+    }
+
+    this.entities.set(key, {
+      ref: projection.ref,
+      value: projection.value,
+      version: projection.version,
+    })
+    this.afterChange(key, { membershipChanged: current === undefined })
+  }
+
+  /** Convenience over `applyProjection`, for a value that arrived on its own. */
+  writeEntity(ref: ResourceRefWire, value: unknown, version?: ResourceVersion): void {
+    this.applyProjection({ ref, value, ...(version !== undefined ? { version } : {}) })
+  }
+
+  deleteEntity(ref: ResourceRefWire, version?: ResourceVersion): void {
+    this.applyProjection({ ref, deleted: true, ...(version !== undefined ? { version } : {}) })
+  }
+
+  // -------------------------------------------------------------------------
+  // Reading
+  // -------------------------------------------------------------------------
 
   getEntity<T>(ref: ResourceRefWire): T | undefined {
     return this.entities.get(entityKey(ref))?.value as T | undefined
@@ -53,103 +136,13 @@ export class NormalizedCache {
     return this.entities.get(entityKey(ref))?.version
   }
 
-  /**
-   * Replace one canonical entity, if the incoming write is newer.
-   *
-   * Both transports write here — an action response and a socket projection —
-   * and they race. Without versions the loser is whichever arrives last, which
-   * is how a slow HTTP response overwrites a newer live update. With versions
-   * the rule is simply monotonic: older or equal is ignored.
-   *
-   * A resource that declares no version has no such protection and keeps
-   * last-write-wins.
-   */
-  writeEntity(ref: ResourceRefWire, data: unknown, version?: ResourceVersion): void {
-    const key = entityKey(ref)
-
-    if (this.tombstones.has(key)) {
-      const diedAt = this.tombstones.get(key)
-      // Unknown death version means we cannot prove this write is newer.
-      if (!isNewer(version, diedAt)) return
-      this.tombstones.delete(key)
-    }
-
-    const current = this.entities.get(key)
-    if (current) {
-      if (!isNewer(version, current.version)) {
-        // Identical payloads are common and harmless; a stale one is dropped.
-        if (version !== undefined && current.version !== undefined) return
-        if (Object.is(current.value, data)) return
-      }
-    }
-
-    this.entities.set(key, { value: data, version })
-    this.dropResolved(key)
-    this.notify(this.entityListeners.get(key))
-  }
-
-  deleteEntity(ref: ResourceRefWire, version?: ResourceVersion): void {
-    const key = entityKey(ref)
-    this.tombstones.set(key, version ?? this.entities.get(key)?.version)
-    if (!this.entities.delete(key)) return
-    this.dropResolved(key)
-    this.notify(this.entityListeners.get(key))
-    // Membership of any collection holding it is now questionable.
-    for (const [name, state] of this.collections) {
-      if (state.refs?.includes(key)) this.invalidateCollection(name)
-    }
-  }
-
   getCollection(name: string): CollectionState {
-    return this.collections.get(name) ?? { refs: undefined, stale: true }
-  }
-
-  /**
-   * Normalize an HTTP result into the cache: entities are stored canonically and
-   * the collection keeps only their keys.
-   */
-  writeCollection(
-    name: string,
-    type: string,
-    entities: unknown[],
-    keyOf: (entity: unknown) => string,
-  ): void {
-    const refs: EntityKey[] = []
-    for (const entity of entities) {
-      const ref = { type, id: keyOf(entity) }
-      // Through writeEntity, so a snapshot cannot undo a newer live update.
-      this.writeEntity(ref, entity)
-      refs.push(entityKey(ref))
-    }
-    this.collections.set(name, { refs, stale: false })
-    this.resolved.delete(name)
-    this.notify(this.collectionListeners.get(name))
-    // Entity listeners were already notified by writeEntity, and only for the
-    // entities that actually changed. Notifying again here would re-render
-    // every row of a list on every refetch.
-  }
-
-  /**
-   * v1 deliberately does not try to maintain arbitrary filtered membership
-   * (brief §22): mark stale and let the consumer refetch over HTTP.
-   */
-  invalidateCollection(name: string): void {
-    const current = this.getCollection(name)
-    this.collections.set(name, { ...current, stale: true })
-    this.notify(this.collectionListeners.get(name))
-  }
-
-  /** Set membership from refs the server already identified. */
-  writeCollectionRefs(name: string, refs: ResourceRefWire[]): void {
-    this.collections.set(name, { refs: refs.map(entityKey), stale: false })
-    this.resolved.delete(name)
-    this.notify(this.collectionListeners.get(name))
+    return this.collections.get(name) ?? UNRESOLVED
   }
 
   /**
    * Resolve a collection's references into entities. The same array instance is
-   * returned until something it references changes, so React can compare it by
-   * identity.
+   * returned until something it references changes.
    */
   readCollection<T>(name: string): T[] | undefined {
     const cached = this.resolved.get(name)
@@ -160,19 +153,67 @@ export class NormalizedCache {
 
     const entities: unknown[] = []
     for (const key of state.refs) {
-      const entry = this.entities.get(key)
-      if (entry !== undefined) entities.push(entry.value)
+      const record = this.entities.get(key)
+      if (record !== undefined) entities.push(record.value)
     }
     this.resolved.set(name, entities)
     return entities as T[]
   }
 
-  /** Forget any resolved array that included this entity. */
-  private dropResolved(key: EntityKey): void {
-    for (const [name, state] of this.collections) {
-      if (state.refs?.includes(key)) this.resolved.delete(name)
-    }
+  // -------------------------------------------------------------------------
+  // Collections
+  // -------------------------------------------------------------------------
+
+  /** Membership plus the entities themselves, from a canonical read. */
+  writeCollection(
+    name: string,
+    type: string,
+    entities: unknown[],
+    keyOf: (entity: unknown) => string,
+  ): void {
+    this.writeCollectionRefs(
+      name,
+      entities.map((entity) => ({ type, id: keyOf(entity) })),
+      entities,
+    )
   }
+
+  /** Membership from refs the server already identified. */
+  writeCollectionRefs(name: string, refs: ResourceRefWire[], values?: unknown[]): void {
+    // Entities first, through the one door, so a snapshot cannot undo a newer
+    // live update and every dependent view is notified exactly once.
+    values?.forEach((value, index) => {
+      const ref = refs[index]
+      if (ref) this.writeEntity(ref, value)
+    })
+
+    const keys = refs.map(entityKey)
+    const previous = this.collections.get(name)
+
+    this.collections.set(name, { refs: keys, stale: false, revision: previous?.revision ?? 0 })
+    this.reindex(name, previous?.refs, keys)
+    this.resolved.delete(name)
+    this.notify(this.collectionListeners.get(name))
+  }
+
+  /**
+   * v1 does not try to maintain arbitrary filtered membership (brief §22):
+   * mark stale and let the consumer answer with a canonical read.
+   */
+  invalidateCollection(name: string): void {
+    const current = this.getCollection(name)
+    this.collections.set(name, { ...current, stale: true, revision: current.revision + 1 })
+    this.notify(this.collectionListeners.get(name))
+  }
+
+  /** Capture before a refetch, compare when it returns. */
+  revisionOf(name: string): number {
+    return this.getCollection(name).revision
+  }
+
+  // -------------------------------------------------------------------------
+  // Subscriptions
+  // -------------------------------------------------------------------------
 
   onEntity(ref: ResourceRefWire, listener: Listener): () => void {
     return this.subscribe(this.entityListeners, entityKey(ref), listener)
@@ -180,6 +221,41 @@ export class NormalizedCache {
 
   onCollection(name: string, listener: Listener): () => void {
     return this.subscribe(this.collectionListeners, name, listener)
+  }
+
+  // -------------------------------------------------------------------------
+  // Internals
+  // -------------------------------------------------------------------------
+
+  /**
+   * Everything that must happen when one entity changes: drop the memoised
+   * arrays that included it, notify every derived view that depends on it, and
+   * notify its own watchers.
+   */
+  private afterChange(key: EntityKey, options: { membershipChanged: boolean }): void {
+    for (const name of this.dependents.get(key) ?? []) {
+      this.resolved.delete(name)
+      // An entity appearing or disappearing may change what belongs in a
+      // filtered collection, and the client cannot decide that for itself.
+      if (options.membershipChanged) {
+        const current = this.getCollection(name)
+        this.collections.set(name, { ...current, stale: true, revision: current.revision + 1 })
+      }
+      this.notify(this.collectionListeners.get(name))
+    }
+
+    this.notify(this.entityListeners.get(key))
+  }
+
+  /** Keep the reverse index in step with a collection's membership. */
+  private reindex(name: string, before: EntityKey[] | undefined, after: EntityKey[]): void {
+    for (const key of before ?? []) this.dependents.get(key)?.delete(name)
+
+    for (const key of after) {
+      const set = this.dependents.get(key) ?? new Set<string>()
+      set.add(name)
+      this.dependents.set(key, set)
+    }
   }
 
   private subscribe<K>(registry: Map<K, Set<Listener>>, key: K, listener: Listener): () => void {
@@ -200,8 +276,7 @@ export class NormalizedCache {
 
 /**
  * Strictly newer, and only when both sides are comparable. An unversioned write
- * against a versioned entry cannot be ordered, so it is treated as not newer
- * and falls through to the identity check.
+ * against a versioned entry cannot be ordered, so it counts as not newer.
  */
 function isNewer(
   incoming: ResourceVersion | undefined,

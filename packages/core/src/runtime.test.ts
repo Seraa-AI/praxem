@@ -504,7 +504,7 @@ describe('middleware', () => {
       return result
     }
 
-  it('runs app, then plugin, then action, wrapping the work', async () => {
+  it('runs host, then app, then plugin, then action, wrapping the work', async () => {
     const plugin = definePlugin({
       id: 'guarded',
       middleware: [label('plugin')],
@@ -521,16 +521,17 @@ describe('middleware', () => {
     })
 
     const runtime = createRuntime({
-      app: defineApp({ plugins: [plugin] }),
+      app: defineApp({ plugins: [plugin], middleware: [label('app')] }),
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      middleware: [label('app')],
+      middleware: [label('host')],
       onWarning: () => {},
     })
 
     await runtime.invoke('guarded.run', undefined, { principal })
 
     expect(trace).toEqual([
+      'host:before:guarded.run',
       'app:before:guarded.run',
       'plugin:before:guarded.run',
       'action:before:guarded.run',
@@ -538,6 +539,7 @@ describe('middleware', () => {
       'action:after:guarded.run',
       'plugin:after:guarded.run',
       'app:after:guarded.run',
+      'host:after:guarded.run',
     ])
   })
 

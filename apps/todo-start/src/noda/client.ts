@@ -1,5 +1,6 @@
 import { createClient, httpTransport, websocketTransport } from '@noda/client'
 import { todoParts } from '../todos/parts'
+import { TodoSchema } from '../todos/schema'
 import type { TodoApp } from '../server/app'
 
 /**
@@ -16,8 +17,11 @@ export function createTodoClient() {
   return createClient<TodoApp>({
     http: httpTransport('/api'),
     realtime: websocketTransport(websocketUrl()),
-    // Schemas only — inbound part payloads are validated before rendering.
+    // Schemas only — inbound payloads are validated before they reach the cache
+    // or the UI. A resource projection must be a complete Todo; a summary that
+    // shares an id is rejected rather than allowed to narrow the record.
     parts: todoParts,
+    resources: { todo: TodoSchema },
     onError: (error) => console.error('[noda]', error.message),
   })
 }

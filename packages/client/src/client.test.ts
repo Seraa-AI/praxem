@@ -59,6 +59,79 @@ describe('normalized cache', () => {
   })
 })
 
+describe('derived views', () => {
+  it('notifies a collection when an entity it contains changes', () => {
+    const cache = new NormalizedCache()
+    cache.writeCollection('todos.list', 'todo', [todo('pending')], () => '1')
+
+    let notified = 0
+    cache.onCollection('todos.list', () => notified++)
+
+    // The list renders entity data, so a change to a member is a change to
+    // the list. Dropping the memoised array is not enough on its own —
+    // nothing re-reads it unless the collection's own listeners fire.
+    cache.writeEntity(ref, todo('running'))
+
+    expect(notified).toBe(1)
+    expect(cache.readCollection<{ status: string }>('todos.list')?.[0]?.status).toBe('running')
+  })
+
+  it('returns a stable snapshot for a collection that does not exist', () => {
+    const cache = new NormalizedCache()
+    expect(cache.getCollection('missing')).toBe(cache.getCollection('missing'))
+  })
+
+  it('notifies every collection that references the entity, and only those', () => {
+    const cache = new NormalizedCache()
+    cache.writeCollection('mine', 'todo', [todo('pending')], () => '1')
+    cache.writeCollection('due-today', 'todo', [todo('pending')], () => '1')
+    cache.writeCollection('other-list', 'todo', [{ id: '9', title: 'x', status: 'p' }], () => '9')
+
+    const notified: string[] = []
+    cache.onCollection('mine', () => notified.push('mine'))
+    cache.onCollection('due-today', () => notified.push('due-today'))
+    cache.onCollection('other-list', () => notified.push('other-list'))
+
+    cache.writeEntity(ref, todo('running'))
+
+    expect(notified.sort()).toEqual(['due-today', 'mine'])
+  })
+
+  it('marks membership stale when an entity appears or disappears', () => {
+    const cache = new NormalizedCache()
+    cache.writeCollection('todos.list', 'todo', [todo('pending')], () => '1')
+    expect(cache.getCollection('todos.list').stale).toBe(false)
+
+    // An update to a known member is not a membership question.
+    cache.writeEntity(ref, todo('running'))
+    expect(cache.getCollection('todos.list').stale).toBe(false)
+
+    // A delete is: the client cannot know what the server would return now.
+    cache.deleteEntity(ref, 9)
+    expect(cache.getCollection('todos.list').stale).toBe(true)
+  })
+
+  it('bumps a revision on invalidation, so an in-flight refetch can tell', () => {
+    const cache = new NormalizedCache()
+    cache.writeCollection('todos.list', 'todo', [todo('pending')], () => '1')
+
+    const before = cache.revisionOf('todos.list')
+    cache.invalidateCollection('todos.list')
+
+    expect(cache.revisionOf('todos.list')).toBeGreaterThan(before)
+  })
+
+  it('keeps two resources apart when a type or id contains the separator', () => {
+    const cache = new NormalizedCache()
+    // `foo:bar` + `baz` and `foo` + `bar:baz` collide under a naive key.
+    cache.writeEntity({ type: 'foo:bar', id: 'baz' }, 'first')
+    cache.writeEntity({ type: 'foo', id: 'bar:baz' }, 'second')
+
+    expect(cache.getEntity({ type: 'foo:bar', id: 'baz' })).toBe('first')
+    expect(cache.getEntity({ type: 'foo', id: 'bar:baz' })).toBe('second')
+  })
+})
+
 describe('monotonic reconciliation', () => {
   it('ignores a write that is older than what is held', () => {
     const cache = new NormalizedCache()

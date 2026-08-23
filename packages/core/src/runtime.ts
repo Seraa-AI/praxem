@@ -73,9 +73,10 @@ export interface RuntimeOptions {
   /** Deduplicates repeated requests. Without one, `requestKey` is ignored. */
   idempotency?: IdempotencyStore
   /**
-   * Middleware for every invocation in the app, running outside each plugin's.
-   * Broad policy on the outside, so a plugin cannot order its way around an
-   * app-wide rule.
+   * Host middleware, running outside the app's own. For concerns that belong to
+   * the deployment rather than the application — request logging, tracing, a
+   * kill switch — while rules the application always wants belong on
+   * `defineApp`.
    */
   middleware?: readonly Middleware<any>[]
 }
@@ -269,7 +270,14 @@ export class Runtime {
       // app -> plugin -> action -> execute. Denial is a throw, so nothing after
       // a rejected check runs, including the store mutations.
       const run = chainMiddleware(
-        [...(this.options.middleware ?? []), ...plugin.middleware, ...(action.use ?? [])],
+        // host -> app -> plugin -> action: each layer can constrain the next
+        // and none can escape the one outside it.
+        [
+          ...(this.options.middleware ?? []),
+          ...this.app.middleware,
+          ...plugin.middleware,
+          ...(action.use ?? []),
+        ],
         { ...(ctx as object), invocation, input: parsed } as MiddlewareContext<any>,
         () => Promise.resolve(action.execute(parsed as never, ctx as never)),
       )
@@ -391,7 +399,7 @@ export class Runtime {
     }
 
     return chainMiddleware(
-      [...(this.options.middleware ?? []), ...(plugin?.middleware ?? [])],
+      [...(this.options.middleware ?? []), ...this.app.middleware, ...(plugin?.middleware ?? [])],
       { ...(ctx as object), invocation, input } as MiddlewareContext<any>,
       run,
     )()

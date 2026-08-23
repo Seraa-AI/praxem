@@ -306,27 +306,54 @@ Ordering matters: acking first would leave a window where live events arrive bef
 
 ## 7. The client cache
 
-`packages/client/src/cache.ts`
+`packages/client/src/cache.ts` holds two invariants, and everything else in the file exists to serve them:
 
-Three maps:
+> 1. For every resource identity the cache holds **at most one canonical snapshot**, and only a strictly newer server version may replace it. Collections never own resource data; they only reference it.
+> 2. Every canonical change **invalidates and notifies** every derived view that depends on it.
+
+The second is the one that is easy to half-do: dropping a memoised array is not enough, because nothing re-reads a view whose listeners never fired.
+
+### Storage
 
 ```ts
-entities    Map<`${type}:${id}`, unknown>       one canonical copy per identity
-collections Map<name, { refs, stale }>          membership as keys, never copies
-resolved    Map<name, unknown[]>                memoised dereference
+entities    Map<EntityKey, { ref, value, version }>   one canonical copy
+tombstones  Map<EntityKey, version>                   deletes, with when they died
+collections Map<name, { refs, stale, revision }>      membership as keys
+dependents  Map<EntityKey, Set<collection>>           reverse index
+resolved    Map<name, unknown[]>                      memoised dereference
 ```
 
-`writeCollection` stores each entity canonically and keeps only keys in the collection. So updating one entity updates every list that references it, with no copying.
+`dependents` is what keeps an update proportional to what it affects. Without it every entity write walks every collection times every ref it holds — fine at three collections, not at a thousand.
 
-`resolved` exists for one reason: **`useSyncExternalStore` compares snapshots by identity.** Returning a freshly mapped array on every read is an infinite render loop, which is exactly the "Maximum update depth exceeded" bug this hit. `dropResolved(key)` clears any resolved array containing a changed entity. `emptyThreadState()` returns a shared constant for the same reason (`thread-state.ts:27`).
+`resolved` exists because `useSyncExternalStore` compares snapshots by identity: a freshly mapped array per read is an infinite render loop. For the same reason an unresolved collection returns a **shared constant** rather than a new object.
 
-**Collections are deliberately dumb.** `invalidateCollection` marks stale; it never guesses membership. The client answers staleness with a canonical HTTP read. Noda does not know whether a changed Todo still belongs in "pending todos", and does not try.
+Keys are length-prefixed (`4:todo:123`) because `foo:bar` + `baz` and `foo` + `bar:baz` collide under a naive `type:id`, and two resources sharing a cache entry is the worst failure this store can have.
 
-**Versions.** A resource declares where its version lives (`defineResource({ version })`), defaulting to a `version` field then `updatedAt`. The runtime reads it when a store mutation is recorded, and it rides on both transports — the socket frame and the action response. `writeEntity` then applies a strict monotonic rule: older or equal is ignored, so a slow HTTP response can no longer overwrite a newer live update. Deletes leave a tombstone carrying the version they died at, so a stale update cannot resurrect an entity while a genuinely newer one still can.
+### One door
 
-A resource that declares no version and has no `updatedAt` keeps last-write-wins. That is a deliberate fallback rather than an oversight: versioning something with no monotonic field would mean inventing one.
+`applyProjection` is the only way canonical state enters — HTTP envelopes, socket frames and hydration all pass through it — which is what makes ordering and notification identical regardless of transport. It:
 
----
+1. rejects a write against a tombstone unless it is provably newer (a stale update cannot resurrect a delete; a genuine recreation can);
+2. rejects a version older than or equal to what is held, falling back to identity comparison only when versions are absent on both sides;
+3. writes, then notifies the entity's watchers **and** every collection in `dependents`.
+
+An entity appearing or disappearing also marks its collections stale, since the client cannot know whether a filtered list would still contain it.
+
+### Complete snapshots, enforced
+
+A projection must be a whole resource. `createClient({ resources })` takes the schemas and validates each payload, so a summary that shares an id — a list returning `{ id, title }` for a record that also has a description and a status — is **dropped rather than allowed to narrow the record**.
+
+That is what lets Noda skip the field-level merge machinery that GraphQL caches need. It works because Noda controls the resource contract: a projection is a declared resource or it is not applied.
+
+Validation is synchronous whenever the validator is, so two frames cannot reorder.
+
+### Collections stay deliberately dumb
+
+`invalidateCollection` marks stale and bumps a **revision**; it never guesses membership. A refetch captures the revision before it leaves and discards its own membership if it moved, so a response that departed before an invalidation cannot mark the collection fresh after it. The entities it carried are still applied — a stale membership does not make the records it named wrong.
+
+### Not built, by choice
+
+Garbage collection and optimistic layering. Entities live until the page reloads, and optimistic writes would have to go through the one door as canonical, which is wrong. Both need a layer above the canonical map rather than changes to it, and the one door is what makes adding that possible later.
 
 ## 8. React bindings
 

@@ -156,6 +156,16 @@ export type AnyPlugin = Plugin<string, any, any, any, any, any>
 
 export interface AppDefinition<Plugins extends readonly AnyPlugin[]> {
   plugins: Plugins
+  /**
+   * Middleware for every invocation in the app, running outside every plugin's.
+   *
+   * It belongs on the app graph rather than only on the runtime because it is a
+   * property of the application — the same set of rules should apply whether
+   * the app is served by a dev server, a worker, or a test harness. Host
+   * middleware passed to `createRuntime` stays further out still, for concerns
+   * that belong to the deployment rather than the application.
+   */
+  middleware?: readonly Middleware<any>[]
 }
 
 /** `${pluginId}.${actionKey}` -> action, flattened across every plugin. */
@@ -205,6 +215,7 @@ export interface App<Plugins extends readonly AnyPlugin[] = readonly AnyPlugin[]
   readonly pluginOf: Record<string, AnyPlugin>
   /** Which plugin declared each resource, so discovery can build its context. */
   readonly pluginOfResource: Record<string, AnyPlugin>
+  readonly middleware: readonly Middleware<any>[]
   readonly _types: {
     actions: AppActions<Plugins>
     resources: AppResources<Plugins>
@@ -266,5 +277,6 @@ export function defineApp<const Plugins extends readonly AnyPlugin[]>(
     topics,
     pluginOf,
     pluginOfResource,
+    middleware: definition.middleware ?? [],
   } as App<Plugins>
 }

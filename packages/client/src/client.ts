@@ -7,10 +7,17 @@ import type {
   App,
   PartRecord,
   ResourceEntity,
+  StandardSchemaV1,
   TopicScheme,
 } from '@noda/core'
 import { defaultTopicScheme, validate } from '@noda/core'
-import type { OutboundMessage, ServerFrame, ThreadEvent } from '@noda/protocol'
+import type {
+  OutboundMessage,
+  ResourceRefWire,
+  ResourceVersion,
+  ServerFrame,
+  ThreadEvent,
+} from '@noda/protocol'
 import { NormalizedCache } from './cache'
 import { applyThreadEvent, emptyThreadState, type ThreadState } from './thread-state'
 import {
@@ -67,6 +74,16 @@ export interface ClientOptions {
    * Parts with no registered schema pass through untouched.
    */
   parts?: PartRecord
+  /**
+   * Resource schemas, by type. A projection must be a COMPLETE resource, and
+   * this is what enforces it: a summary payload that happens to share an id —
+   * a list returning `{ id, title }` where the record also has a description
+   * and a status — is rejected rather than allowed to overwrite the full
+   * record with a narrower one.
+   *
+   * Resources with no registered schema pass through unchecked.
+   */
+  resources?: Record<string, StandardSchemaV1>
   /** Called when a frame fails validation or the server reports an error. */
   onError?: (error: Error) => void
 }
@@ -177,8 +194,7 @@ export class Client<A extends App<any>> {
    */
   private applyChanges(changes: WireChange[] | undefined): void {
     for (const change of changes ?? []) {
-      if (change.kind === 'updated')
-        this.cache.writeEntity(change.resource, change.data, change.version)
+      if (change.kind === 'updated') this.project(change.resource, change.data, change.version)
       else if (change.kind === 'deleted') this.cache.deleteEntity(change.resource, change.version)
       else this.cache.invalidateCollection(change.collection)
     }
@@ -191,12 +207,54 @@ export class Client<A extends App<any>> {
    */
   private applyResources(resources: ResourceEnvelope[] | undefined): void {
     for (const envelope of resources ?? []) {
-      this.cache.writeEntity(
-        { type: envelope.type, id: envelope.id },
-        envelope.data,
-        envelope.version,
-      )
+      this.project({ type: envelope.type, id: envelope.id }, envelope.data, envelope.version)
     }
+  }
+
+  /**
+   * The client's half of the one door: validate, then apply.
+   *
+   * Validation is synchronous whenever the validator is, which every practical
+   * one is, so ordering between two frames is preserved. A schema that returns
+   * a promise falls back to an async apply, where the version guard is what
+   * keeps the result correct.
+   */
+  private project(ref: ResourceRefWire, value: unknown, version?: ResourceVersion): void {
+    const schema = this.options.resources?.[ref.type]
+    const apply = (checked: unknown) =>
+      this.cache.applyProjection({
+        ref,
+        value: checked,
+        ...(version !== undefined ? { version } : {}),
+      })
+
+    if (!schema) {
+      apply(value)
+      return
+    }
+
+    const result = schema['~standard'].validate(value)
+
+    if (result instanceof Promise) {
+      void result.then((settled) => {
+        if (settled.issues) return this.reportInvalid(ref, settled.issues)
+        apply(settled.value)
+      })
+      return
+    }
+
+    if (result.issues) return this.reportInvalid(ref, result.issues)
+    apply(result.value)
+  }
+
+  private reportInvalid(ref: ResourceRefWire, issues: readonly { message: string }[]): void {
+    this.options.onError?.(
+      new Error(
+        `Dropped ${ref.type}:${ref.id} — not a complete ${ref.type}: ${issues
+          .map((issue) => issue.message)
+          .join('; ')}`,
+      ),
+    )
   }
 
   /**
@@ -276,6 +334,10 @@ export class Client<A extends App<any>> {
    */
   collection<T>(name: string, source: CollectionSource<T>): CollectionHandle<T> {
     const refetch = async (): Promise<T[]> => {
+      // Captured before the request leaves: if an invalidation lands while it
+      // is in flight, this response describes a membership that is already
+      // known to be out of date and must not mark the collection fresh.
+      const startedAt = this.cache.revisionOf(name)
       const response = await this.options.http.call(source.action, source.input)
       this.applyChanges(response.changes)
       const data = response.data as T[]
@@ -283,19 +345,23 @@ export class Client<A extends App<any>> {
       // Envelopes already carry identity and version, so an action that
       // declares `returns` needs no `type` or `keyOf` from the caller.
       const envelopes = response.resources ?? []
+      // Entities are canonical regardless — a stale membership does not make
+      // the records it named wrong — so they are normalized either way.
+      this.applyResources(envelopes)
+
+      if (this.cache.revisionOf(name) !== startedAt) return data
+
       if (envelopes.length > 0 && !source.type) {
         this.cache.writeCollectionRefs(
           name,
           envelopes.map((envelope) => ({ type: envelope.type, id: envelope.id })),
         )
-        this.applyResources(envelopes)
         return data
       }
 
       const keyOf =
         source.keyOf ?? ((entity: T) => String((entity as Record<string, unknown>)['id']))
       this.cache.writeCollection(name, source.type ?? '', data, (entity) => keyOf(entity as T))
-      this.applyResources(envelopes)
       return data
     }
 
@@ -414,7 +480,7 @@ export class Client<A extends App<any>> {
   private applyFrame(frame: ServerFrame): void {
     switch (frame.t) {
       case 'resource.updated':
-        this.cache.writeEntity(frame.resource, frame.data, frame.version)
+        this.project(frame.resource, frame.data, frame.version)
         break
       case 'resource.deleted':
         this.cache.deleteEntity(frame.resource, frame.version)

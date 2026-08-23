@@ -12,7 +12,7 @@ export type {
 } from './client'
 
 export { NormalizedCache, entityKey } from './cache'
-export type { CollectionState, EntityKey } from './cache'
+export type { CollectionState, EntityKey, EntityRecord, Projection } from './cache'
 
 export { ActionCallError, TopicManager, httpTransport, websocketTransport } from './transport'
 export type {
