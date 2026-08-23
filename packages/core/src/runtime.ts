@@ -1,5 +1,6 @@
 import type { ErrorCode, ServerFrame, ThreadEvent, Topic } from '@noda/protocol'
 import type { Action, ActionEffect } from './action'
+import type { Resource, ResourceListInput } from './resource'
 import type { Backplane, Subscription } from './backplane'
 import type { App, AnyPlugin } from './plugin'
 import type { PartRecord } from './part'
@@ -231,6 +232,80 @@ export class Runtime {
         { actionId: action.id },
       )
       return output
+    }
+  }
+
+  /**
+   * Search one resource type. The uniform half of discovery: every resource
+   * answers the same input shape, so a caller searching six types writes one
+   * mapping rather than six.
+   */
+  async list(
+    type: string,
+    input: ResourceListInput = {},
+    options: InvokeOptions = { principal: { orgId: 'default' } },
+  ): Promise<{ items: unknown[]; nextCursor?: string; resources: ResourceEnvelope[] }> {
+    const { resource, ctx } = await this.discoveryContext(type, options)
+
+    if (!resource.list) {
+      throw new RuntimeError('not_found', `Resource "${type}" is not searchable`)
+    }
+
+    const result = await resource.list(input, ctx)
+    return {
+      items: result.items,
+      ...(result.nextCursor !== undefined ? { nextCursor: result.nextCursor } : {}),
+      resources: this.envelopesOf(type, result.items),
+    }
+  }
+
+  /** Batch fetch by identity. Missing ids are omitted, never returned as null. */
+  async resolve(
+    type: string,
+    ids: string[],
+    options: InvokeOptions = { principal: { orgId: 'default' } },
+  ): Promise<{ items: unknown[]; resources: ResourceEnvelope[] }> {
+    const { resource, ctx } = await this.discoveryContext(type, options)
+
+    if (!resource.resolve) {
+      throw new RuntimeError('not_found', `Resource "${type}" cannot be resolved`)
+    }
+
+    const items = await resource.resolve(ids, ctx)
+    return { items, resources: this.envelopesOf(type, items) }
+  }
+
+  /**
+   * Discovery runs with the same facilities an action would get — the plugin's
+   * stores and the caller's principal — but records no changes, because it
+   * reads.
+   */
+  private async discoveryContext(
+    type: string,
+    options: InvokeOptions,
+  ): Promise<{ resource: Resource<any, any, any, any>; ctx: unknown }> {
+    const resource = this.app.resources[type]
+    const plugin = this.app.pluginOfResource[type]
+    if (!resource || !plugin) throw new RuntimeError('not_found', `Unknown resource: ${type}`)
+
+    const controller = new AbortController()
+    options.signal?.addEventListener('abort', () => controller.abort(options.signal?.reason))
+
+    const env = this.envFor(plugin, new ChangeSet(), {
+      principal: options.principal,
+      signal: controller.signal,
+      trace: { invocationId: this.newId('read') },
+    })
+
+    return {
+      resource,
+      ctx: {
+        principal: env.principal,
+        signal: env.signal,
+        trace: env.trace,
+        invoke: env.invoke,
+        ...(plugin.store ? { store: env.stores.forCurrentPlugin() } : {}),
+      },
     }
   }
 

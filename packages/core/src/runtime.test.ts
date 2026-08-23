@@ -64,7 +64,30 @@ function buildApp() {
   const plugin = definePlugin({
     id: 'notes',
     store: createNoteStore,
-    resources: { note: defineResource({ schema: NoteSchema, key: 'id' }) },
+    resources: (resource) => ({
+      note: resource({
+        schema: NoteSchema,
+        key: 'id',
+        list: async (input, ctx) => {
+          const all = await ctx.store.notes.list()
+          const query = input.query?.toLowerCase()
+          const matched = query
+            ? all.filter((note: Note) => note.title.toLowerCase().includes(query))
+            : all
+          const offset = input.cursor ? Number(input.cursor) : 0
+          const limit = input.limit ?? 20
+          const page = matched.slice(offset, offset + limit)
+          return {
+            items: page,
+            ...(offset + limit < matched.length ? { nextCursor: String(offset + limit) } : {}),
+          }
+        },
+        resolve: async (ids, ctx) => {
+          const found = await Promise.all(ids.map((id) => ctx.store.notes.get(id)))
+          return found.filter((note): note is Note => note !== null)
+        },
+      }),
+    }),
     parts,
     // `action` already knows this plugin's stores; `with` adds the rest.
     actions: (action) => ({
@@ -161,6 +184,59 @@ describe('actions', () => {
   })
 })
 
+describe('discovery', () => {
+  it('searches, pages, and returns envelopes', async () => {
+    const { runtime } = setup()
+    for (const title of ['alpha one', 'alpha two', 'beta']) {
+      await runtime.invoke('notes.create', { title }, { principal })
+    }
+
+    const all = await runtime.list('note', {}, { principal })
+    expect(all.items).toHaveLength(3)
+    expect(all.resources.map((envelope) => envelope.id)).toEqual(['note_1', 'note_2', 'note_3'])
+
+    const matching = await runtime.list('note', { query: 'alpha' }, { principal })
+    expect(matching.items).toHaveLength(2)
+
+    const firstPage = await runtime.list('note', { limit: 2 }, { principal })
+    expect(firstPage.items).toHaveLength(2)
+    expect(firstPage.nextCursor).toBe('2')
+
+    const secondPage = await runtime.list('note', { limit: 2, cursor: '2' }, { principal })
+    expect(secondPage.items).toHaveLength(1)
+    expect(secondPage.nextCursor).toBeUndefined()
+  })
+
+  it('resolves by identity and omits what it cannot find', async () => {
+    const { runtime } = setup()
+    await runtime.invoke('notes.create', { title: 'x' }, { principal })
+
+    const found = await runtime.resolve('note', ['note_1', 'note_missing'], { principal })
+    expect(found.items).toHaveLength(1)
+    expect(found.resources[0]?.id).toBe('note_1')
+  })
+
+  it('says a resource is not searchable rather than returning an empty page', async () => {
+    const app = defineApp({
+      plugins: [
+        definePlugin({
+          id: 'plain',
+          resources: { thing: defineResource({ schema: NoteSchema, key: 'id' }) },
+        }),
+      ],
+    })
+    const runtime = createRuntime({
+      app,
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+
+    await expect(runtime.list('thing', {}, { principal })).rejects.toThrow(/not searchable/)
+    await expect(runtime.list('nope', {}, { principal })).rejects.toThrow(/Unknown resource/)
+  })
+})
+
 describe('resource envelopes', () => {
   it('lifts a whole-output resource, with its version', async () => {
     const { runtime } = setup()
@@ -196,7 +272,30 @@ describe('resource envelopes', () => {
         plugins: [
           definePlugin({
             id: 'typo',
-            resources: { note: defineResource({ schema: NoteSchema, key: 'id' }) },
+            resources: (resource) => ({
+      note: resource({
+        schema: NoteSchema,
+        key: 'id',
+        list: async (input, ctx) => {
+          const all = await ctx.store.notes.list()
+          const query = input.query?.toLowerCase()
+          const matched = query
+            ? all.filter((note: Note) => note.title.toLowerCase().includes(query))
+            : all
+          const offset = input.cursor ? Number(input.cursor) : 0
+          const limit = input.limit ?? 20
+          const page = matched.slice(offset, offset + limit)
+          return {
+            items: page,
+            ...(offset + limit < matched.length ? { nextCursor: String(offset + limit) } : {}),
+          }
+        },
+        resolve: async (ids, ctx) => {
+          const found = await Promise.all(ids.map((id) => ctx.store.notes.get(id)))
+          return found.filter((note): note is Note => note !== null)
+        },
+      }),
+    }),
             actions: {
               read: defineAction({
                 effect: 'read',

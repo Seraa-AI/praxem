@@ -1,3 +1,4 @@
+import type { ActionContext } from './context'
 import type { InferOut, StandardSchemaV1 } from './schema'
 
 /** A stable pointer to one entity. The client caches by `${type}:${id}`. */
@@ -15,9 +16,31 @@ export interface ResourceRef<Type extends string = string> {
 export type VersionSource<Entity> =
   (keyof Entity & string) | ((entity: Entity) => string | number | undefined)
 
+/**
+ * The uniform shape every discoverable resource answers in. Uniform is the
+ * point: hand-rolled search per resource type is where paging conventions drift
+ * — one endpoint taking `perPage`, another `take`, a third nesting the cursor.
+ */
+export interface ResourceListInput {
+  /** Free text, for a mention popover or a search box. */
+  query?: string
+  limit?: number
+  /** Opaque to the caller; the resource decides what it encodes. */
+  cursor?: string
+  /** Resource-specific narrowing, validated by the resource itself. */
+  filter?: Record<string, unknown>
+}
+
+export interface ResourceListResult<Entity> {
+  items: Entity[]
+  /** Absent means there is no further page. */
+  nextCursor?: string
+}
+
 export interface ResourceDefinition<
   S extends StandardSchemaV1,
   K extends keyof InferOut<S> & string,
+  Facilities extends object = Record<never, never>,
 > {
   schema: S
   /** Property holding the stable identity. Defaults to `id`. */
@@ -30,12 +53,30 @@ export interface ResourceDefinition<
    * projections fall back to last-write-wins.
    */
   version?: VersionSource<InferOut<S>>
+  /**
+   * Makes this resource discoverable. Optional — a resource without `list` is
+   * simply not searchable, and asking for it is a `not_found` rather than an
+   * empty page, so a missing implementation cannot look like a missing record.
+   */
+  list?: (
+    input: ResourceListInput,
+    ctx: ActionContext<Facilities>,
+  ) => Promise<ResourceListResult<InferOut<S>>> | ResourceListResult<InferOut<S>>
+  /**
+   * Batch fetch by identity. A mention popover resolves what it already has ids
+   * for; anything that cannot be found is omitted rather than returned as null.
+   */
+  resolve?: (
+    ids: string[],
+    ctx: ActionContext<Facilities>,
+  ) => Promise<InferOut<S>[]> | InferOut<S>[]
 }
 
 export interface Resource<
   S extends StandardSchemaV1 = StandardSchemaV1,
   K extends string = string,
   Type extends string = string,
+  Facilities extends object = any,
 > {
   readonly kind: 'resource'
   /** Assigned by `definePlugin` from the key in the `resources` map. */
@@ -45,6 +86,15 @@ export interface Resource<
   readonly describe: string | undefined
   /** Reads this entity's version, or undefined when the resource has none. */
   readonly versionOf: (entity: InferOut<S>) => string | number | undefined
+  readonly list:
+    | ((
+        input: ResourceListInput,
+        ctx: ActionContext<Facilities>,
+      ) => Promise<ResourceListResult<InferOut<S>>> | ResourceListResult<InferOut<S>>)
+    | undefined
+  readonly resolve:
+    | ((ids: string[], ctx: ActionContext<Facilities>) => Promise<InferOut<S>[]> | InferOut<S>[])
+    | undefined
   /** Phantom carrier for the entity type; never populated. */
   readonly _entity: InferOut<S>
 }
@@ -52,7 +102,8 @@ export interface Resource<
 export function defineResource<
   S extends StandardSchemaV1,
   K extends keyof InferOut<S> & string = 'id' & keyof InferOut<S> & string,
->(definition: ResourceDefinition<S, K>): Resource<S, K, string> {
+  Facilities extends object = Record<never, never>,
+>(definition: ResourceDefinition<S, K, Facilities>): Resource<S, K, string, Facilities> {
   return {
     kind: 'resource',
     type: '',
@@ -60,7 +111,23 @@ export function defineResource<
     key: (definition.key ?? 'id') as K,
     describe: definition.describe,
     versionOf: versionReader(definition.version),
-  } as Resource<S, K, string>
+    list: definition.list,
+    resolve: definition.resolve,
+  } as Resource<S, K, string, Facilities>
+}
+
+/**
+ * Creates resources that already know their plugin's stores, mirroring the
+ * action factory. `resources: (resource) => ({ ... })`.
+ */
+export interface ResourceFactory<Facilities extends object> {
+  <S extends StandardSchemaV1, K extends keyof InferOut<S> & string = 'id' & keyof InferOut<S> & string>(
+    definition: ResourceDefinition<S, K, Facilities>,
+  ): Resource<S, K, string, Facilities>
+}
+
+export function createResourceFactory<Facilities extends object>(): ResourceFactory<Facilities> {
+  return (definition) => defineResource(definition)
 }
 
 /** Declared source, else a `version` field, else `updatedAt`, else no version. */
@@ -83,9 +150,9 @@ function versionReader<Entity>(
 }
 
 /** The entity type behind a resource definition. */
-export type ResourceEntity<R> = R extends Resource<infer S, any, any> ? InferOut<S> : never
+export type ResourceEntity<R> = R extends Resource<infer S, any, any, any> ? InferOut<S> : never
 
-export function refOf<R extends Resource<any, any, any>>(
+export function refOf<R extends Resource<any, any, any, any>>(
   resource: R,
   entity: ResourceEntity<R>,
 ): ResourceRef {

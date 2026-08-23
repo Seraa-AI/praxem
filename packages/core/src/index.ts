@@ -17,6 +17,9 @@ export type {
   Resource,
   ResourceDefinition,
   ResourceEntity,
+  ResourceFactory,
+  ResourceListInput,
+  ResourceListResult,
   ResourceRef,
   VersionSource,
 } from './resource'
@@ -54,6 +57,7 @@ export type {
   Plugin,
   PluginDefinition,
   PluginActions,
+  PluginResources,
   ResourceRecord,
   StoreFactory,
 } from './plugin'

@@ -1,6 +1,7 @@
 import { statusForCode } from '@noda/protocol'
 import type { Principal } from './context'
 import type { Runtime } from './runtime'
+import type { ResourceListInput } from './resource'
 import type { Change } from './store'
 import { RuntimeError } from './runtime'
 
@@ -56,6 +57,27 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
         // still updates its cache; `resources` does the same for reads, which
         // mutate nothing and therefore produce no ChangeSet.
         return json({ data: output, changes: wireChanges(changes), resources })
+      }
+
+      // POST /resources/:type/list — uniform search
+      if (request.method === 'POST' && path.startsWith('/resources/') && path.endsWith('/list')) {
+        const type = decodeURIComponent(path.slice('/resources/'.length, -'/list'.length))
+        const body = (await readJson(request)) as ResourceListInput | undefined
+        const principal = await resolvePrincipal(request)
+        const result = await runtime.list(type, body ?? {}, { principal, signal: request.signal })
+        return json(result)
+      }
+
+      // POST /resources/:type/resolve — batch by identity
+      if (request.method === 'POST' && path.startsWith('/resources/') && path.endsWith('/resolve')) {
+        const type = decodeURIComponent(path.slice('/resources/'.length, -'/resolve'.length))
+        const body = (await readJson(request)) as { ids?: string[] } | undefined
+        const principal = await resolvePrincipal(request)
+        const result = await runtime.resolve(type, body?.ids ?? [], {
+          principal,
+          signal: request.signal,
+        })
+        return json(result)
       }
 
       return json({ error: { code: 'not_found', message: `No route for ${path}` } }, 404)

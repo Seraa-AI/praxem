@@ -1,5 +1,6 @@
 import type {
   ResourceEnvelope,
+  ResourceListInput,
   WireChange,
   ActionInputOf,
   ActionOutputOf,
@@ -175,6 +176,39 @@ export class Client<A extends App<any>> {
       ? options.keyOf(entity)
       : String((entity as Record<string, unknown>)['id'])
     this.cache.writeEntity({ type, id }, entity)
+  }
+
+  /**
+   * Discovery. Results arrive as envelopes, so anything found is normalized by
+   * identity on the way in — a mention popover gets live entities rather than
+   * a detached copy it has to reconcile itself.
+   */
+  readonly resources = {
+    list: async <Type extends keyof ResourcesOf<A> & string>(
+      type: Type,
+      input: ResourceListInput = {},
+      options: { signal?: AbortSignal } = {},
+    ): Promise<{
+      items: ResourceEntity<ResourcesOf<A>[Type]>[]
+      nextCursor?: string
+    }> => {
+      const result = await this.options.http.discover(type, 'list', input, options)
+      this.applyResources(result.resources)
+      return {
+        items: result.items as ResourceEntity<ResourcesOf<A>[Type]>[],
+        ...(result.nextCursor !== undefined ? { nextCursor: result.nextCursor } : {}),
+      }
+    },
+
+    resolve: async <Type extends keyof ResourcesOf<A> & string>(
+      type: Type,
+      ids: string[],
+      options: { signal?: AbortSignal } = {},
+    ): Promise<ResourceEntity<ResourcesOf<A>[Type]>[]> => {
+      const result = await this.options.http.discover(type, 'resolve', { ids }, options)
+      this.applyResources(result.resources)
+      return result.items as ResourceEntity<ResourcesOf<A>[Type]>[]
+    },
   }
 
   /** One canonical entity, live while subscribed. */

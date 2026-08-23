@@ -18,5 +18,6 @@ Working architectural and product ideas. These are design inputs, not frozen spe
 - [Invocation lifecycle](./noda-invocation-lifecycle.md) — commit boundaries, projection durability, retries, concurrency, and client convergence.
 - [Runners and background execution](./noda-runners-and-background-execution.md) — hosted execution, fenced attempts, dispatch durability, and runner portability.
 - [Plugin registry and versioning](./noda-plugin-registry-and-versioning.md) — registry integrity, naming rules, a thread registry slot, and schema versioning for replayed logs.
+- [Streaming lessons](./noda-streaming-lessons.md) — what a production turn runtime and the AI SDK already know: the transport seam, chunk lifecycles, durable replay, and the failure modes that only appear in production.
 - [Client runtime](./noda-client-runtime.md) — scoped normalized state, race-free reconciliation, ordered threads, overlays, and recovery guarantees.
 - [Auth ideas](./auth-ideas.md) — auth as a plugin, portable session contract, host binding, and authorization across every access path.

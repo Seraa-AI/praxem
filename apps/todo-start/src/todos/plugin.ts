@@ -1,4 +1,4 @@
-import { definePlugin, defineResource, threadContext, type ContextProvider } from '@noda/core'
+import { definePlugin, threadContext, type ContextProvider } from '@noda/core'
 import { z } from 'zod'
 import { todoParts } from './parts'
 import { resourceRef, TodoSchema, TodoStatusSchema, type Todo } from './schema'
@@ -20,13 +20,44 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
 
     store: ({ principal }) => createTodoStore({ organizationId: principal.orgId }),
 
-    resources: {
-      todo: defineResource({
+    // `resource` knows this plugin's stores too, which is what lets a resource
+    // implement its own search without an action wrapping it.
+    resources: (resource) => ({
+      todo: resource({
         schema: TodoSchema,
         key: 'id',
         describe: 'A unit of work to be done.',
+
+        list: async (input, ctx) => {
+          const status = input.filter?.['status']
+          const all = await ctx.store.todos.list(
+            typeof status === 'string' ? { status: status as Todo['status'] } : undefined,
+          )
+
+          const query = input.query?.trim().toLowerCase()
+          const matched = query
+            ? all.filter((todo) => todo.title.toLowerCase().includes(query))
+            : all
+
+          // Cursor is opaque to the caller; here it is simply an offset.
+          const offset = input.cursor ? Number(input.cursor) : 0
+          const limit = input.limit ?? 20
+          const page = matched.slice(offset, offset + limit)
+
+          return {
+            items: page,
+            ...(offset + limit < matched.length ? { nextCursor: String(offset + limit) } : {}),
+          }
+        },
+
+        resolve: async (ids, ctx) => {
+          const found = await Promise.all(ids.map((id) => ctx.store.todos.get(id)))
+          // Missing ids are omitted rather than returned as null, so a caller
+          // never has to filter holes out of a batch.
+          return found.filter((todo): todo is Todo => todo !== null)
+        },
       }),
-    },
+    }),
 
     parts: todoParts,
 

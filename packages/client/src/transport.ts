@@ -9,6 +9,19 @@ export interface HttpTransport {
     input?: unknown,
     options?: { signal?: AbortSignal },
   ): Promise<ActionResponse>
+  /** Uniform discovery: `list` searches a type, `resolve` fetches by identity. */
+  discover(
+    type: string,
+    operation: 'list' | 'resolve',
+    body: unknown,
+    options?: { signal?: AbortSignal },
+  ): Promise<DiscoveryResponse>
+}
+
+export interface DiscoveryResponse {
+  items: unknown[]
+  nextCursor?: string
+  resources?: ResourceEnvelope[]
 }
 
 /** An action's result, the changes it produced, and the resources it returned. */
@@ -49,6 +62,23 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
         ...(body.changes ? { changes: body.changes } : {}),
         ...(body.resources ? { resources: body.resources } : {}),
       }
+    },
+
+    async discover(type, operation, body, callOptions = {}) {
+      const response = await doFetch(
+        `${baseUrl}/resources/${encodeURIComponent(type)}/${operation}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', ...headers() },
+          body: JSON.stringify(body ?? {}),
+          ...(callOptions.signal ? { signal: callOptions.signal } : {}),
+        },
+      )
+      const result = (await response.json()) as DiscoveryResponse & {
+        error?: { code: string; message: string }
+      }
+      if (result.error) throw new ActionCallError(result.error.code, result.error.message)
+      return result
     },
   }
 }

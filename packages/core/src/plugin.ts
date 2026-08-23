@@ -3,7 +3,8 @@ import { createActionFactory } from './action'
 import type { Part, PartRecord } from './part'
 import { setPartName } from './part'
 import type { Principal } from './context'
-import type { Resource } from './resource'
+import type { Resource, ResourceFactory } from './resource'
+import { createResourceFactory } from './resource'
 import type { StoreRecord } from './store'
 import type { TopicBuilder, TopicRecord } from './topics'
 
@@ -22,6 +23,9 @@ export type StoreFactory<Stores extends StoreRecord> = (env: { principal: Princi
  */
 export type PluginActions<Stores extends StoreRecord> = ActionFactory<{ store: Stores }>
 
+/** The factory a plugin's resources are defined through, store already bound. */
+export type PluginResources<Stores extends StoreRecord> = ResourceFactory<{ store: Stores }>
+
 export interface PluginDefinition<
   Id extends string,
   Stores extends StoreRecord,
@@ -32,7 +36,11 @@ export interface PluginDefinition<
 > {
   id: Id
   store?: StoreFactory<Stores>
-  resources?: Resources
+  /**
+   * Either a plain record, or a function given a factory that already knows
+   * this plugin's stores — needed when a resource implements `list`/`resolve`.
+   */
+  resources?: Resources | ((resource: PluginResources<Stores>) => Resources)
   parts?: Parts
   /** Custom projection scopes. Resource identity topics are automatic (§8). */
   topics?: Topics
@@ -81,7 +89,11 @@ export function definePlugin<
 >(
   definition: PluginDefinition<Id, Stores, Resources, Parts, Topics, Actions>,
 ): Plugin<Id, Stores, Resources, Parts, Topics, Actions> {
-  const resources = (definition.resources ?? {}) as Resources
+  const resources = (
+    typeof definition.resources === 'function'
+      ? definition.resources(createResourceFactory<{ store: Stores }>())
+      : (definition.resources ?? {})
+  ) as Resources
   const parts = (definition.parts ?? {}) as Parts
   const topics = (definition.topics ?? {}) as Topics
   // The factory injects nothing at runtime: `store` is placed on the context by
@@ -182,6 +194,8 @@ export interface App<Plugins extends readonly AnyPlugin[] = readonly AnyPlugin[]
   readonly parts: Record<string, Part<any, any>>
   readonly topics: Record<string, TopicBuilder<any, any>>
   readonly pluginOf: Record<string, AnyPlugin>
+  /** Which plugin declared each resource, so discovery can build its context. */
+  readonly pluginOfResource: Record<string, AnyPlugin>
   readonly _types: {
     actions: AppActions<Plugins>
     resources: AppResources<Plugins>
@@ -198,6 +212,7 @@ export function defineApp<const Plugins extends readonly AnyPlugin[]>(
   const parts: Record<string, Part<any, any>> = {}
   const topics: Record<string, TopicBuilder<any, any>> = {}
   const pluginOf: Record<string, AnyPlugin> = {}
+  const pluginOfResource: Record<string, AnyPlugin> = {}
 
   for (const plugin of definition.plugins) {
     for (const action of Object.values(plugin.actions) as Action<any, any, any, any>[]) {
@@ -208,6 +223,7 @@ export function defineApp<const Plugins extends readonly AnyPlugin[]>(
     for (const resource of Object.values(plugin.resources) as Resource<any, any, any>[]) {
       if (resources[resource.type]) throw new Error(`Duplicate resource type: ${resource.type}`)
       resources[resource.type] = resource
+      pluginOfResource[resource.type] = plugin
     }
     for (const part of Object.values(plugin.parts) as Part<any, any>[]) {
       if (parts[part.name]) throw new Error(`Duplicate part name: ${part.name}`)
@@ -240,5 +256,6 @@ export function defineApp<const Plugins extends readonly AnyPlugin[]>(
     parts,
     topics,
     pluginOf,
+    pluginOfResource,
   } as App<Plugins>
 }
