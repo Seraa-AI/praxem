@@ -1,39 +1,34 @@
 import type { ActionContext, ContextProvider } from './context'
 import type { InferIn, InferOut, StandardSchemaV1 } from './schema'
 
-/** The facilities a provider hands to an action; nothing extra when there is none. */
-export type FacilitiesOf<Ctx> =
-  Ctx extends ContextProvider<infer Facilities> ? Facilities : Record<never, never>
-
 /**
  * An action returns a result, never a continuation (brief §3). The same action
  * must stay usable from a thread, a direct server call, or a job — so it never
  * receives a socket, request object or transport writer.
  *
- * The definition is generic over the context PROVIDER rather than over the
- * facilities it produces: `execute` is context-sensitive, so TypeScript resolves
- * it in a second inference pass, and a payload type inferred through a nested
- * `composeActionContext(...)` call would already have fallen back to `{}` — the
- * compile-time guarantee this whole design rests on.
+ * `Facilities` is the context an action executes with, expressed directly
+ * rather than inferred from a sibling `context` property. `execute` is
+ * context-sensitive, so TypeScript fixes this parameter before it reads a
+ * neighbouring property — which silently produced `{}` and turned a
+ * compile-time guarantee into a runtime surprise. Facilities are bound by the
+ * factory that creates the action instead (`actionsWith`, or a plugin's
+ * `action` builder), where there is nothing to race with.
  */
 export interface ActionDefinition<
   In extends StandardSchemaV1 | undefined,
   Out extends StandardSchemaV1 | undefined,
-  Ctx extends ContextProvider<object> | undefined,
+  Facilities extends object,
   Result,
 > {
   /** Natural-language description handed to models. */
   describe?: string
   input?: In
   output?: Out
-  /** Composed facilities. Omit for base context only. */
-  context?: Ctx
+  /** Composed facilities. Prefer a factory over setting this inline. */
+  context?: ContextProvider<Facilities>
   /** A model may call this without human confirmation. */
   readonly?: boolean
-  execute: (
-    input: ActionInput<In>,
-    ctx: ActionContext<FacilitiesOf<Ctx>>,
-  ) => Result | Promise<Result>
+  execute: (input: ActionInput<In>, ctx: ActionContext<Facilities>) => Result | Promise<Result>
 }
 
 export type ActionInput<In> = In extends StandardSchemaV1 ? InferOut<In> : undefined
@@ -41,9 +36,9 @@ export type ActionInput<In> = In extends StandardSchemaV1 ? InferOut<In> : undef
 export interface Action<
   In extends StandardSchemaV1 | undefined = any,
   Out extends StandardSchemaV1 | undefined = any,
-  Ctx extends ContextProvider<object> | undefined = any,
+  Facilities extends object = any,
   Result = unknown,
-> extends ActionDefinition<In, Out, Ctx, Result> {
+> extends ActionDefinition<In, Out, Facilities, Result> {
   readonly kind: 'action'
   /** Assigned by `definePlugin`: `${pluginId}.${key}`. */
   readonly id: string
@@ -57,45 +52,79 @@ export interface Action<
 export function defineAction<
   In extends StandardSchemaV1 | undefined = undefined,
   Out extends StandardSchemaV1 | undefined = undefined,
-  Ctx extends ContextProvider<object> | undefined = undefined,
+  Facilities extends object = Record<never, never>,
   Result = unknown,
->(definition: ActionDefinition<In, Out, Ctx, Result>): Action<In, Out, Ctx, Result> {
+>(definition: ActionDefinition<In, Out, Facilities, Result>): Action<In, Out, Facilities, Result> {
   // `_types` is phantom: declared for inference, never populated at runtime.
-  const action: ActionDefinition<In, Out, Ctx, Result> & { kind: 'action'; id: string } = {
+  const action: ActionDefinition<In, Out, Facilities, Result> & { kind: 'action'; id: string } = {
     ...definition,
     kind: 'action',
     id: '',
   }
-  return action as Action<In, Out, Ctx, Result>
+  return action as Action<In, Out, Facilities, Result>
 }
 
+/** An action definition minus the facilities the factory already bound. */
+export type BoundActionDefinition<
+  In extends StandardSchemaV1 | undefined,
+  Out extends StandardSchemaV1 | undefined,
+  Facilities extends object,
+  Result,
+> = Omit<ActionDefinition<In, Out, Facilities, Result>, 'context'>
+
 /**
- * Bind composed facilities once, then define actions against them:
+ * Creates actions that already know what they execute with.
  *
  * ```ts
- * const action = actionsWith(composeActionContext(store, thread, inference))
- *
- * const executeTodo = action({
- *   input: ...,
- *   execute: (input, ctx) => ctx.inference.run(input),   // ctx fully typed
- * })
+ * const action = actionsWith(composeActionContext(thread, inference))
+ * const run = action({ input, execute: (input, ctx) => ctx.inference.run(input) })
  * ```
  *
- * Prefer this over passing `context` inline. `execute` is context-sensitive, so
- * TypeScript fixes the context type parameter before it ever looks at a sibling
- * `context:` property — currying resolves it in the outer call instead, where
- * there is nothing to race with.
+ * `with()` adds more facilities and returns a new factory, so extras compose
+ * without a `context` property ever appearing next to `execute`.
  */
-export function actionsWith<Ctx extends ContextProvider<object>>(context: Ctx) {
-  return function define<
+export interface ActionFactory<Facilities extends object> {
+  <
     In extends StandardSchemaV1 | undefined = undefined,
     Out extends StandardSchemaV1 | undefined = undefined,
     Result = unknown,
   >(
-    definition: Omit<ActionDefinition<In, Out, Ctx, Result>, 'context'>,
-  ): Action<In, Out, Ctx, Result> {
-    return defineAction<In, Out, Ctx, Result>({ ...definition, context })
-  }
+    definition: BoundActionDefinition<In, Out, Facilities, Result>,
+  ): Action<In, Out, Facilities, Result>
+
+  with<Extra extends object>(provider: ContextProvider<Extra>): ActionFactory<Facilities & Extra>
+}
+
+/** Builds a factory over an optional provider, merging extras as `with` is called. */
+export function createActionFactory<Facilities extends object>(
+  provider?: ContextProvider<Facilities>,
+): ActionFactory<Facilities> {
+  const factory = (<
+    In extends StandardSchemaV1 | undefined,
+    Out extends StandardSchemaV1 | undefined,
+    Result,
+  >(
+    definition: BoundActionDefinition<In, Out, Facilities, Result>,
+  ) =>
+    defineAction<In, Out, Facilities, Result>({
+      ...definition,
+      ...(provider ? { context: provider } : {}),
+    })) as ActionFactory<Facilities>
+
+  factory.with = <Extra extends object>(next: ContextProvider<Extra>) =>
+    createActionFactory<Facilities & Extra>(async (env) => {
+      const [base, extra] = await Promise.all([provider?.(env) ?? {}, next(env)])
+      return Object.assign({}, base, extra) as Facilities & Extra
+    })
+
+  return factory
+}
+
+/** Binds composed facilities once, then defines actions against them. */
+export function actionsWith<Facilities extends object>(
+  provider: ContextProvider<Facilities>,
+): ActionFactory<Facilities> {
+  return createActionFactory(provider)
 }
 
 export type ActionRecord = Record<string, Action<any, any, any, any>>

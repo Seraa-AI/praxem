@@ -133,11 +133,6 @@ export function createContextProvider<T extends object>(
   return factory
 }
 
-/** Gives the plugin its own stores, typed. */
-export function storeContext<Stores>(): ContextProvider<{ store: Stores }> {
-  return (env) => ({ store: env.stores.forCurrentPlugin() as Stores })
-}
-
 /**
  * Gives a typed writer for this plugin's parts. Outside a thread the writer is a
  * no-op sink, so the same action stays usable from a job or a direct call (brief §3).

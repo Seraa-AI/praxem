@@ -1,12 +1,13 @@
 // Type model (brief §2)
-export { actionsWith, defineAction } from './action'
+export { actionsWith, createActionFactory, defineAction } from './action'
 export type {
   Action,
   ActionDefinition,
+  ActionFactory,
   ActionInputOf,
   ActionOutputOf,
   ActionRecord,
-  FacilitiesOf,
+  BoundActionDefinition,
 } from './action'
 
 export { defineResource, refKey, refOf } from './resource'
@@ -44,19 +45,14 @@ export type {
   AppTopics,
   Plugin,
   PluginDefinition,
+  PluginActions,
   ResourceRecord,
   StoreFactory,
 } from './plugin'
 
 // Context composition (brief §4). Inference is NOT here — it is injected by the
 // app through `createContextProvider`, so core never depends on a model stack.
-export {
-  baseContext,
-  composeActionContext,
-  createContextProvider,
-  storeContext,
-  threadContext,
-} from './context'
+export { baseContext, composeActionContext, createContextProvider, threadContext } from './context'
 export type {
   ActionContext,
   BaseContext,

@@ -182,6 +182,11 @@ The complexity is not a problem if it is complexity the framework absorbs rather
 
 ### The beginner example does not compile today, and making it compile is the work
 
+**Landed 2026-08-23.** A plugin's stores are base context, and actions are
+defined through a factory that already knows them (`actions: (action) => ({...})`,
+with `action.with(provider)` for extras). The example below now compiles as
+written. What follows is the reasoning that produced it.
+
 The sample above calls `ctx.store.todos.create(input)` from an action that declares no context. Today that fails: `store` reaches an action only through `actionsWith(storeContext<TodoStore>())`, so the real Todo plugin opens with
 
 ```ts

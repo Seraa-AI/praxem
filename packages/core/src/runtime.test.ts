@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { ServerFrame } from '@noda/protocol'
 import { actionsWith, defineAction } from './action'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
-import { composeActionContext, createContextProvider, storeContext, threadContext } from './context'
+import { createContextProvider, threadContext } from './context'
 import { definePart } from './part'
 import { defineApp, definePlugin } from './plugin'
 import { defineResource } from './resource'
@@ -60,31 +60,27 @@ const inference = createContextProvider(() => ({
   },
 }))
 
-const store = storeContext<ReturnType<typeof createNoteStore>>()
-
 function buildApp() {
-  const write = actionsWith(store)
-  const run = actionsWith(composeActionContext(store, threadContext(parts), inference))
-
   const plugin = definePlugin({
     id: 'notes',
     store: createNoteStore,
     resources: { note: defineResource({ schema: NoteSchema, key: 'id' }) },
     parts,
-    actions: {
-      list: write({
+    // `action` already knows this plugin's stores; `with` adds the rest.
+    actions: (action) => ({
+      list: action({
         describe: 'Every note.',
         readonly: true,
         input: z.object({ status: z.string().optional() }).optional(),
         output: z.array(NoteSchema),
         execute: (_input, ctx) => ctx.store.notes.list(),
       }),
-      create: write({
+      create: action({
         input: z.object({ title: z.string().min(1) }),
         output: z.object({ note: NoteSchema }),
         execute: async (input, ctx) => ({ note: await ctx.store.notes.create(input) }),
       }),
-      run: run({
+      run: action.with(threadContext(parts)).with(inference)({
         describe: 'Work through a note, reporting progress.',
         input: z.object({ id: z.string() }),
         execute: async (input, ctx) => {
@@ -95,13 +91,13 @@ function buildApp() {
           return ctx.store.notes.update(input.id, { status: 'done' })
         },
       }),
-      boom: write({
+      boom: action({
         input: z.object({ id: z.string() }),
         execute: async () => {
           throw new Error('nope')
         },
       }),
-    },
+    }),
   })
 
   return defineApp({ plugins: [plugin] })

@@ -1,4 +1,5 @@
-import type { Action, ActionRecord } from './action'
+import type { Action, ActionFactory, ActionRecord } from './action'
+import { createActionFactory } from './action'
 import type { Part, PartRecord } from './part'
 import { setPartName } from './part'
 import type { Principal } from './context'
@@ -10,6 +11,16 @@ export type ResourceRecord = Record<string, Resource<any, any, any>>
 
 /** Built per request/invocation so stores can close over the principal. */
 export type StoreFactory<Stores extends StoreRecord> = (env: { principal: Principal }) => Stores
+
+/**
+ * The factory a plugin's actions are defined through. Its facilities start as
+ * the plugin's own stores — persistence ownership is plugin-scoped and does not
+ * vary per action, so it belongs in base context rather than being composed
+ * back in by every action that touches its own data.
+ *
+ * Anything that DOES vary per action is composed: `action.with(thread)`.
+ */
+export type PluginActions<Stores extends StoreRecord> = ActionFactory<{ store: Stores }>
 
 export interface PluginDefinition<
   Id extends string,
@@ -25,7 +36,17 @@ export interface PluginDefinition<
   parts?: Parts
   /** Custom projection scopes. Resource identity topics are automatic (§8). */
   topics?: Topics
-  actions?: Actions
+  /**
+   * Either a plain record, or a function given a factory that already knows
+   * this plugin's stores:
+   *
+   * ```ts
+   * actions: (action) => ({
+   *   create: action({ input, execute: (input, ctx) => ctx.store.todos.create(input) }),
+   * })
+   * ```
+   */
+  actions?: Actions | ((action: PluginActions<Stores>) => Actions)
 }
 
 export interface Plugin<
@@ -63,7 +84,13 @@ export function definePlugin<
   const resources = (definition.resources ?? {}) as Resources
   const parts = (definition.parts ?? {}) as Parts
   const topics = (definition.topics ?? {}) as Topics
-  const actions = (definition.actions ?? {}) as Actions
+  // The factory injects nothing at runtime: `store` is placed on the context by
+  // the runtime for any plugin that declared one. This only carries the type.
+  const actions = (
+    typeof definition.actions === 'function'
+      ? definition.actions(createActionFactory<{ store: Stores }>())
+      : (definition.actions ?? {})
+  ) as Actions
 
   for (const [type, resource] of Object.entries(resources)) {
     assign(resource, 'type', type)

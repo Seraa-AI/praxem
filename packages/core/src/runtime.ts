@@ -131,6 +131,9 @@ export class Runtime {
       signal: env.signal,
       trace: env.trace,
       invoke: env.invoke,
+      // A plugin's own stores are base context, not a composed facility: the
+      // plugin declared them once, and no action varies in whether it has them.
+      ...(plugin.store ? { store: env.stores.forCurrentPlugin() } : {}),
       ...facilities,
     }
 
