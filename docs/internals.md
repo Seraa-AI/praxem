@@ -1,0 +1,386 @@
+# Noda Internals
+
+How the code actually works today, as of 2026-08-23. Not aspirational — every claim points at a file and a line, and where the implementation falls short of the design notes, this says so.
+
+Read it top to bottom once; after that it works as a reference. Around 3,900 lines of source, so nothing here is more than a few screens away.
+
+---
+
+## 1. The shape of the repo
+
+```
+packages/protocol   wire frames, codec, error codes          no dependencies
+packages/core       plugins, actions, runtime, threads        depends on protocol
+packages/client     cache, transports, thread reducer         depends on core, protocol
+packages/react      hooks over the client                     depends on client, core
+packages/node-ws    /_ai upgrade, socket sessions             depends on core, protocol
+apps/todo-start     reference app on TanStack Start
+```
+
+Dependencies point one way only: protocol knows nothing, core knows protocol, everything else knows core. That is why `@noda/protocol` can define a topic as an opaque string — it has no idea what a resource is.
+
+Two rules explain most of the file layout:
+
+- **Nothing in `packages/` imports a host framework.** No TanStack, no Next, no Express. `node-ws` imports `node:http` types and `ws`; that is the deepest any package reaches.
+- **Nothing in `apps/todo-start/src/todos/` imports transport.** The plugin is the portability test. `grep -r "import" apps/todo-start/src/todos/` should only ever show `@noda/core`, `zod`, and sibling files.
+
+---
+
+## 2. The type spine
+
+This is the part that is hard to hold in your head, so it comes first. Everything else is ordinary runtime code.
+
+The goal: a developer writes a plugin, and the browser gets `client.actions['todos.create']({ title })` fully typed, with no codegen step. Here is the whole chain.
+
+### 2.1 An action carries phantom types
+
+`packages/core/src/action.ts:36`
+
+```ts
+export interface Action<In, Out, Facilities, Result> extends ActionDefinition<...> {
+  readonly kind: 'action'
+  readonly id: string
+  readonly _types: {
+    input: In extends StandardSchemaV1 ? InferIn<In> : void
+    output: Out extends StandardSchemaV1 ? InferOut<Out> : Awaited<Result>
+  }
+}
+```
+
+`_types` is **never populated at runtime** — `defineAction` (`action.ts:52`) returns an object with `kind` and `id` and casts. It exists purely so a consumer can write `A['_types']['input']` and get the schema's inferred type without re-deriving it.
+
+Note the output rule: if an `output` schema is declared, that wins; otherwise it falls back to `Awaited<Result>`, the inferred return type of `execute`. So an action without an output schema is still typed for the client — just not validated at runtime.
+
+> **Sharp edge.** `_types` is declared non-optional but never exists. Read `app._types.actions` at runtime and you get `undefined`. Recorded in `docs/ideas/noda-plugin-registry-and-versioning.md` §5.
+
+### 2.2 The plugin assigns names
+
+`packages/core/src/plugin.ts:74` — `definePlugin` is where every name in the system gets set:
+
+| Declaration           | Becomes          | Mechanism                                     |
+| --------------------- | ---------------- | --------------------------------------------- |
+| `actions: { create }` | `todos.create`   | `assign(action, 'id', ...)` (`plugin.ts:121`) |
+| `parts: { progress }` | `todos.progress` | `setPartName` (`part.ts:71`)                  |
+| `resources: { todo }` | `todo` (bare)    | `assign(resource, 'type', ...)`               |
+| `topics: { board }`   | `board` (bare)   | `assign(topic, 'name', ...)`                  |
+
+The author never types a namespaced string. Note the asymmetry — actions and parts are namespaced, resources and topics are not. That is deliberate (identity and routing names are global; behaviour names are scoped), and it is argued in the registry note.
+
+`assign` uses `Object.defineProperty` with `writable: false`. Parts are different: a part is a **callable**, and a function's `name` is special, so `definePart` keeps a mutable box in a module-level `WeakMap` and exposes `name` as a getter (`part.ts:50-73`).
+
+### 2.3 The app flattens plugins into one namespace
+
+`packages/core/src/plugin.ts:136`
+
+```ts
+export type AppActions<Plugins extends readonly AnyPlugin[]> = UnionToIntersection<
+  {
+    [I in keyof Plugins]: {
+      [
+        K in keyof Plugins[I]['actions'] & string as `${Plugins[I]['id']}.${K}`
+      ]: Plugins[I]['actions'][K]
+    }
+  }[number]
+>
+```
+
+Read it inside out: map over the plugin tuple, and for each plugin remap its action keys with a template literal prefix, then intersect all the resulting records into one. The runtime does the same thing imperatively in the loop at `plugin.ts:180`, which is also where duplicates throw.
+
+`AppParts` does the same with the namespaced part name. `AppResources` and `AppTopics` do it without a prefix.
+
+> **Sharp edge.** Duplicate resource types _intersect_ at the type level and only throw at boot. And plugin ids themselves are never checked for uniqueness.
+
+### 2.4 The client reads the app type
+
+`packages/client/src/client.ts:26`
+
+```ts
+export type ActionCallers<A> = {
+  [K in keyof ActionsOf<A>]: (
+    input: ActionInputOf<ActionsOf<A>[K]>,
+    options?: { signal?: AbortSignal },
+  ) => Promise<ActionOutputOf<ActionsOf<A>[K]>>
+}
+```
+
+`ActionsOf<A>` is `A['_types']['actions']` — the phantom field from 2.1, flattened by 2.3. The runtime value is a `Proxy` (`client.ts:97`) that turns any property access into an HTTP call, so no method is ever generated.
+
+The app imports its own type across the server/client boundary with `import type { TodoApp }`, which erases at build time. That is the whole "typed client without codegen" trick: **types travel through a type-only import; values travel through the wire protocol.**
+
+### 2.5 Why facilities are bound by a factory
+
+This is the bug that shaped the API, so it is worth understanding rather than memorising.
+
+`execute` is _context-sensitive_: its parameters have no annotations, so TypeScript can only check it after it knows the types they depend on. That forces a two-pass inference. In pass one, TypeScript fixes type parameters that appear in context-sensitive positions — **before** it has looked at a sibling `context:` property that would have told it what `Facilities` is. So `Facilities` fell back to its default, `{}`, and every `ctx.anything` became an error… or worse, `ctx` typed as `object` with no error at all at the definition site.
+
+The fix is to bind facilities _outside_ the call that contains `execute`:
+
+```ts
+actions: (action) => ({
+  create: action({ execute: (input, ctx) => ctx.store.todos.create(input) }),
+  run: action.with(threadContext(parts)).with(inference)({ execute: ... }),
+})
+```
+
+`action` is an `ActionFactory<{ store: Stores }>` (`action.ts:86`). `.with()` returns a _new_ factory whose `Facilities` is the intersection, and whose provider is a closure that awaits both and merges (`action.ts:114`). By the time `execute` is checked, `Facilities` is already concrete.
+
+`packages/core/src/context.test-d.ts` guards this end to end, and is mutation-checked: degrade the intersection to a union, or collapse the composed return to `ContextProvider<object>`, and the build goes red.
+
+One more trick, `context.ts:48`:
+
+```ts
+export interface ContextProvider<T extends object> {
+  (env: RuntimeEnv): T | Promise<T>
+  readonly facilities?: T // type-only anchor, never set
+}
+```
+
+Inferring `T` out of the return position `T | Promise<T>` is ambiguous for intersections. A plain property position is not. The anchor is never assigned at runtime.
+
+---
+
+## 3. Life of an action call over HTTP
+
+Trace of `client.actions['todos.create']({ title: 'x' })`, in order.
+
+**Browser**
+
+1. `client.ts:97` — the Proxy intercepts `'todos.create'`, returns a function.
+2. `transport.ts:25` — `httpTransport` POSTs to `/api/actions/todos.create` with the input as the body.
+
+**Host**
+
+3. `apps/todo-start/src/server/vite-plugin.ts` — Vite middleware on `/api` converts Node's `IncomingMessage` into a web `Request` and calls the handler. In production this is the only file that would change.
+4. `core/src/http.ts:27` — `createHttpHandler` strips the prefix, matches `POST /actions/:id`, resolves a `Principal`, and calls `runtime.invoke`.
+
+> `readJson` maps a JSON body of `null` to `undefined` (`http.ts`), because an optional input schema rejects `null` but accepts `undefined`. Without it every parameterless read 422s.
+
+**Runtime** — `core/src/runtime.ts:93`
+
+5. Look up `action` and `plugin` via `app.actions` / `app.pluginOf`. Unknown id → `RuntimeError('not_found')`.
+6. Validate input against the schema if declared (`validateOrThrow`).
+7. Create a `ChangeSet` and, when projection is `on-commit` (the default), subscribe to it so each committed mutation publishes immediately (`runtime.ts:105`).
+8. Build the `RuntimeEnv` (`runtime.ts:210`): principal, signal, trace, a store registry bound to this ChangeSet, a thread writer (real or no-op), and `invoke` for nested calls.
+9. Resolve facilities — `action.context?.(env)` — then assemble `ctx`:
+
+```ts
+const ctx = {
+  principal,
+  signal,
+  trace,
+  invoke,
+  ...(plugin.store ? { store: env.stores.forCurrentPlugin() } : {}),
+  ...facilities,
+}
+```
+
+`runtime.ts:136`. The plugin's own stores are base context; composed facilities layer on top.
+
+10. Run `execute`. A throw is wrapped by `asRuntimeError` (`runtime.ts:319`) and nothing is published — though see the caveat in §5.
+11. Validate output if a schema was declared (`runtime.ts:145`).
+12. Return `{ output, changes }`.
+
+**Back out**
+
+13. `http.ts:71` — `wireChanges` converts the ChangeSet into `WireChange[]` and the response is `{ data, changes }`.
+14. `client.ts:135` — `applyChanges` folds those into the cache: updated → `writeEntity`, deleted → `deleteEntity`, collection → `invalidateCollection`. This is what keeps an HTTP-only client correct with no socket at all.
+15. Cache listeners fire → `useSyncExternalStore` re-renders whatever was subscribed.
+
+---
+
+## 4. Life of a thread execution over WebSocket
+
+Trace of clicking Execute.
+
+**Browser**
+
+1. `client.ts:213` — `thread(id).send({ parts: [...] })` puts a `thread.send` frame on the socket. If the socket is not open the frame is queued and `connect()` is called (`transport.ts:125`).
+
+**Host**
+
+2. `node-ws/src/index.ts:32` — the upgrade handler accepted this socket earlier, resolved a principal once, and built a `Session`.
+3. `core/src/session.ts:24` — `handle()` switches on the frame type and calls `threads.send(...)`. Everything here is transport-free; `node-ws` only supplies a `send` function.
+
+**Thread runtime** — `core/src/thread-runtime.ts:16`
+
+4. Create the thread if missing.
+5. Write the **user message**: `message.started`, one `message.part` per outbound part (`resource`, `command`, `text`), `message.completed`. The request is now durable history, not a side channel.
+6. Open the **assistant message** with `message.started`.
+7. For each `command` part, `runCommand`: write an `action` part with `status: 'running'`, then `runtime.invoke(...)` with `thread: { threadId, messageId }`, then rewrite **the same part id** with `completed` or `failed`. Reusing the id is why the UI shows one row that transitions instead of three stacked rows.
+
+**Inside the action**
+
+8. Because the invocation carries a thread, `env.thread` is a real writer (`runtime.ts:247`) rather than `nullThreadWriter` (`thread.ts:66`). The action calls `ctx.thread.write(todoParts.progress({...}))`.
+9. The writer validates the payload against the part's registered schema **before** persisting (`runtime.ts:249`) — a bad payload never reaches a client.
+10. `emitThreadEvent` (`runtime.ts:196`) appends to the thread store, which returns a **cursor**, then publishes a `thread.event` frame to the thread topic.
+
+Text is special: `writer.text(delta)` accumulates server-side and emits the **full text so far** each time (`runtime.ts:262`). Every event is a complete snapshot of its part, which is what makes replay trivial.
+
+**Back out**
+
+11. The backplane fans the frame to every subscribed session; each session's `send` writes it to its socket.
+12. `client.ts:274` — `applyThreadFrame` validates the part against the app's part schemas (passed as `parts` to `createClient`), drops it if invalid, then runs the reducer.
+13. `thread-state.ts:32` — `applyThreadEvent` ignores any event at or before the current cursor, then upserts the part **by id**.
+14. Listeners fire; `useThread` re-renders.
+
+Meanwhile the same action's store writes are travelling the _other_ path from §3 — resource topics — which is why a second window watching the Todo updates without ever joining the thread.
+
+---
+
+## 5. Stores, the ChangeSet, and projection
+
+`core/src/store.ts`
+
+A plugin's store is wrapped, not trusted:
+
+```ts
+return { todos: resourceStore('todo', impl, { collection: 'todos.list' }) }
+```
+
+`resourceStore` (`store.ts:28`) returns an object that prototypally inherits from `impl` and carries a `BoundStore` under a symbol key (`store.ts:44`). At invocation time `trackStores` (`store.ts:114`) walks the record and replaces each bound store with a wrapper (`store.ts:129`) that calls through and records:
+
+| call          | records                                                             |
+| ------------- | ------------------------------------------------------------------- |
+| `create`      | `updated` for the new entity, plus `invalidated` for the collection |
+| `update`      | `updated` with the returned entity                                  |
+| `delete`      | `deleted` for the ref, plus `invalidated`                           |
+| `get`, `list` | nothing                                                             |
+
+That is the entire mechanism behind "no publish calls in domain code". It also defines the boundary precisely: **a write that does not go through a bound store is invisible to Noda.**
+
+`ChangeSet` (`store.ts:59`) dedupes by `type:id` and notifies `onCommit` listeners as each mutation lands. `Runtime.projectChange` (`runtime.ts:160`) maps a change to a topic through the `TopicScheme` and publishes.
+
+**Two projection modes** (`RuntimeOptions.projection`):
+
+- `on-commit` (default) — publish as each store call returns. A watcher sees `pending → running → completed` during a long action.
+- `on-success` — hold everything until the action returns. Correct for a transactional store where nothing is durable until commit.
+
+> **This is the biggest gap between code and design.** `runners.md` says explicitly not to project `status: running` from an uncommitted action, and `client-runtime.md` says the client must not invent it. `on-commit` does exactly that, and because each store call commits independently, a crash mid-action leaves `running` persisted with no invocation record to recover from. There is also no outbox: if `publish` fails after the store write succeeded, no client ever learns. The scoreboard in `noda-thesis.md` lists this as _"not done, and currently wrong."_
+
+---
+
+## 6. Topics, sessions, and replay
+
+**The app owns the vocabulary.** `@noda/protocol` defines `type Topic = string` and nothing else (`protocol/src/topics.ts`). Meaning lives in a `TopicScheme` (`core/src/topics.ts`):
+
+```ts
+thread(threadId)             → `thread/${threadId}`
+resource(type, id)           → `resource/${type}/${id}`
+collection(name, key?)       → `collection/${name}`
+threadIdOf(topic)            → inverse, so nothing else parses a topic string
+```
+
+`threadIdOf` exists so `Session.replay` can ask the scheme whether a topic is a thread rather than pattern-matching a string. Swap the scheme and every topic in the system changes shape without touching the protocol, the client, or plugin code.
+
+**Session join is replay-then-ack** (`session.ts:50`):
+
+1. Subscribe to the backplane for that topic.
+2. If it is a thread topic, read events after the client's cursor and send them.
+3. _Then_ send `topic.ready` with the last cursor.
+
+Ordering matters: acking first would leave a window where live events arrive before the replayed ones.
+
+**The client reference-counts** (`transport.ts:169`). Ten components watching `todo:123` produce one `topic.join`; the last unmount produces one `topic.leave`. `rememberCursor` tracks how far each topic has been consumed, and on reconnect `rejoinAll` (`transport.ts:195`) re-joins everything _from those cursors_ — which is the entire reconnect story from the client side.
+
+> **Sharp edge.** `topic.join` performs no authorization. Topic names are routing keys, not capabilities. Anyone with a socket can join `resource/todo/anything`.
+
+---
+
+## 7. The client cache
+
+`packages/client/src/cache.ts`
+
+Three maps:
+
+```ts
+entities    Map<`${type}:${id}`, unknown>       one canonical copy per identity
+collections Map<name, { refs, stale }>          membership as keys, never copies
+resolved    Map<name, unknown[]>                memoised dereference
+```
+
+`writeCollection` stores each entity canonically and keeps only keys in the collection. So updating one entity updates every list that references it, with no copying.
+
+`resolved` exists for one reason: **`useSyncExternalStore` compares snapshots by identity.** Returning a freshly mapped array on every read is an infinite render loop, which is exactly the "Maximum update depth exceeded" bug this hit. `dropResolved(key)` clears any resolved array containing a changed entity. `emptyThreadState()` returns a shared constant for the same reason (`thread-state.ts:27`).
+
+**Collections are deliberately dumb.** `invalidateCollection` marks stale; it never guesses membership. The client answers staleness with a canonical HTTP read. Noda does not know whether a changed Todo still belongs in "pending todos", and does not try.
+
+> **Sharp edge.** Entities carry no version. `applyChanges` (HTTP) and `applyFrame` (socket) both write, and a slow HTTP response can overwrite a newer socket update. The design notes call for monotonic versions with tombstones; not implemented.
+
+---
+
+## 8. React bindings
+
+`packages/react/src/hooks.ts` — thin selectors over the client, no state of their own beyond request bookkeeping.
+
+- `useResource({ type, id, load? })` — subscribes to the entity and joins its resource topic for the life of the subscription. `load` runs when the cache has no copy (opening a detail page directly), because a _read_ produces no ChangeSet and therefore normalizes nothing on its own. The guard at `hooks.ts:51` keys off the id, not the entity, so a load that fails to land cannot loop forever.
+- `useCollection(name, source)` — HTTP read on mount, refetch when the server says stale. Deliberately does **not** retry on error (`hooks.ts:124`), because a failed read leaves the collection stale and would re-trigger the effect that just failed.
+- `useAction(id)` — imperative call plus pending/error state.
+- `useThread({ id })` — id may be undefined (nothing joined, send/stop are no-ops), so a page can render before its resource loads.
+- `useConnection()` — the socket status, for showing people whether they are actually live.
+
+`PartRenderer` (`react/src/parts.tsx`) dispatches on `part.name` into a record typed by the app's parts. It is the one place a precise mapped type is read as a dynamic record; the payload was already validated by the client, so the props match.
+
+---
+
+## 9. Hosting
+
+Three portable seams, which is what makes the framework host-agnostic:
+
+- `createHttpHandler(runtime, { prefix })` — takes a web `Request`, returns a `Response`. Mounts anywhere: a Vite middleware, a Next route, a Nest controller, a Bun server.
+- `createNodeWebSocket({ runtime, threads })` — exposes both `attach(server)` and `handleUpgrade(req, socket, head)`, so it can either own a server or share one it does not control.
+- `Session` — all socket logic, no socket. The adapter supplies `send`.
+
+The reference app wires all three in one file, `apps/todo-start/src/server/vite-plugin.ts`, which is the only place in the app that touches Node HTTP.
+
+> **Trap, learned the hard way.** TanStack Start reserves `src/client.ts` and `src/server.ts` as its own entry points. A file at `src/client.ts` gets imported _instead of_ Start's hydration entry — every module loads, no error appears, and React never mounts. The Noda client lives at `src/noda/client.ts` for that reason.
+
+---
+
+## 10. Invariants, and where they are enforced
+
+| Invariant                                        | Enforced at                                                             |
+| ------------------------------------------------ | ----------------------------------------------------------------------- |
+| An action returns a result, never a continuation | the `Action` type has no continuation to return                         |
+| An action never sees transport                   | `RuntimeEnv` (`context.ts:31`) contains no socket, request, or response |
+| Using an uncomposed facility is a compile error  | `ActionFactory` binding + `context.test-d.ts`                           |
+| The same action works inside or outside a thread | `nullThreadWriter` (`thread.ts:66`)                                     |
+| Part payloads are valid on the wire              | server: `runtime.ts:249`; client: `client.ts:274`                       |
+| Input is valid before domain code runs           | `runtime.ts` step 6                                                     |
+| One canonical entity per identity                | `NormalizedCache.entities`                                              |
+| Replay cannot duplicate                          | cursor guard, `thread-state.ts:33`                                      |
+| Ten subscribers, one join                        | `TopicManager` refcount (`transport.ts:169`)                            |
+| The runtime never imports an inference stack     | `grep -r "openai\|anthropic\|ai-sdk" packages/` returns nothing         |
+
+---
+
+## 11. What is missing, in one place
+
+Not a wishlist — these are the specific things that make current behaviour wrong or unsafe, each already argued in `docs/ideas/`:
+
+1. **Commit-safe projection.** No outbox; `on-commit` publishes uncommitted-in-the-invocation-sense state. Blocks any background execution.
+2. **Resource versions.** Two writers, no ordering, last write wins.
+3. **Authorization.** `topic.join` checks nothing; `Principal` is a stub and nothing consults it.
+4. **Schema versioning.** A suspended thread plus a deploy makes a log that fails on replay.
+5. **Resource envelopes in action output.** Reads normalize nothing, which is why `useResource({ load })` exists.
+6. **Discovery.** `defineResource` is identity plus schema — no `list`, `search`, `resolve`, or cursor.
+7. **Plugin id uniqueness**, and reserved-name checks once the client becomes an SDK surface.
+8. **The AI-facing surface.** `readonly` exists and nothing enforces it; no tool manifest, no approval flow.
+
+---
+
+## 12. How to poke at it
+
+```bash
+pnpm build && pnpm typecheck && pnpm test    # 17 tasks, 22 unit tests
+pnpm --filter todo-start dev                 # http://localhost:3010
+```
+
+Two windows on the list page will show you §5 and §6 working. To see the type spine defend itself, break something on purpose:
+
+```bash
+# collapse the composed context and watch context.test-d.ts go red
+# packages/core/src/context.ts — change the return to ContextProvider<object>
+pnpm --filter @noda/core typecheck
+```
+
+The protocol-level flow — create, execute, disconnect mid-run, replay from cursor, second observer — is scripted end to end and is the fastest way to see every subsystem interact at once.
