@@ -197,6 +197,11 @@ which is pure ceremony — the plugin already declared its store in `definePlugi
 
 This also contradicts the level table: `context` sits at Level 3, but no Level 1 action can touch its own data without it.
 
+An unplanned benefit of the split, noticed once it was in use: `.with()` turns
+"what does this action need beyond the database?" into a question the author has
+to answer explicitly, at the point of definition. A single `ctx` grab-bag never
+asks it.
+
 The fix follows from the note's own logic. **A plugin's own stores belong in base context, typed from its store factory.** Composition then means what the level table says it means: extra facilities — a thread to narrate into, whatever inference the app injected, a session port — not the plugin's own data.
 
 This is the single largest lever on the concept count. It removes `storeContext`, `actionsWith`, and `composeActionContext` from every Level 1 plugin, and it makes the beginner example real rather than aspirational.

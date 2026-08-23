@@ -93,6 +93,13 @@ second plugin makes the pain concrete. That is one plugin away.
 
 ### 2. `composeActionContext` is five hand-written overloads
 
+**Landed 2026-08-23.** Variadic, with `context.test-d.ts` as the guard. One
+correction to the reasoning below: the overload ladder was not the bug. The bug
+was inferring facilities from a `context` property next to a context-sensitive
+`execute`; once M2 moved binding into a factory, the variadic form composes
+cleanly at any arity. Mutation-checked — degrading the intersection to a union,
+or collapsing the return to `ContextProvider<object>`, both fail the build.
+
 ```ts
 // context.ts:69
 // Overloads spell the intersection out per arity: inferring it generically from

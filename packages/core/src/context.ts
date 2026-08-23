@@ -57,58 +57,48 @@ export interface ContextProvider<T extends object> {
 
 export type ProvidedBy<P> = P extends ContextProvider<infer T> ? T : never
 
+type UnionToIntersection<U> = (U extends unknown ? (arg: U) => void : never) extends (
+  arg: infer I,
+) => void
+  ? I
+  : never
+
 /** The context an action receives: base facilities plus whatever it composed. */
 export type ActionContext<Facilities> = BaseContext & Facilities
+
+/** Everything the composed providers contribute, as one object type. */
+export type ComposedFacilities<Providers extends readonly ContextProvider<object>[]> =
+  UnionToIntersection<ProvidedBy<Providers[number]>> extends infer Composed
+    ? Composed extends object
+      ? Composed
+      : Record<never, never>
+    : never
 
 /**
  * Compose facilities into one provider (brief §4). There is no second dependency
  * language — the composed TYPE is the declaration, so using a facility the action
  * was not given is a compile error.
  *
- * Overloads spell the intersection out per arity: inferring it generically from
- * a variadic tuple resolves too lazily and silently collapses to `{}`, which
- * turns a compile-time guarantee into a runtime surprise.
+ * Inference runs over the whole tuple rather than through per-arity overloads,
+ * so there is no ceiling on how many providers compose.
+ *
+ * What makes this work where the earlier attempt did not is not the shape of
+ * this signature — it is that facilities are bound by a factory rather than
+ * inferred from a `context` property sitting next to a context-sensitive
+ * `execute`. That ordering, not the arity, was the original bug.
+ *
+ * `context.test-d.ts` is the guard, and it is mutation-checked: degrading the
+ * intersection to a union, or collapsing the return to `ContextProvider<object>`,
+ * both turn it red. (Dropping `const` currently does not — rest parameters
+ * already infer tuples here. It is kept for spread call sites.)
  */
-export function composeActionContext<A extends object>(a: ContextProvider<A>): ContextProvider<A>
-export function composeActionContext<A extends object, B extends object>(
-  a: ContextProvider<A>,
-  b: ContextProvider<B>,
-): ContextProvider<A & B>
-export function composeActionContext<A extends object, B extends object, C extends object>(
-  a: ContextProvider<A>,
-  b: ContextProvider<B>,
-  c: ContextProvider<C>,
-): ContextProvider<A & B & C>
-export function composeActionContext<
-  A extends object,
-  B extends object,
-  C extends object,
-  D extends object,
->(
-  a: ContextProvider<A>,
-  b: ContextProvider<B>,
-  c: ContextProvider<C>,
-  d: ContextProvider<D>,
-): ContextProvider<A & B & C & D>
-export function composeActionContext<
-  A extends object,
-  B extends object,
-  C extends object,
-  D extends object,
-  E extends object,
->(
-  a: ContextProvider<A>,
-  b: ContextProvider<B>,
-  c: ContextProvider<C>,
-  d: ContextProvider<D>,
-  e: ContextProvider<E>,
-): ContextProvider<A & B & C & D & E>
-export function composeActionContext(
-  ...providers: ContextProvider<object>[]
-): ContextProvider<object> {
+export function composeActionContext<const Providers extends readonly ContextProvider<object>[]>(
+  ...providers: Providers
+): ContextProvider<ComposedFacilities<Providers>> {
   return async (env) => {
     const parts = await Promise.all(providers.map((provider) => provider(env)))
-    return Object.assign({}, ...parts)
+    const facilities: object = Object.assign({}, ...parts)
+    return facilities as ComposedFacilities<Providers>
   }
 }
 

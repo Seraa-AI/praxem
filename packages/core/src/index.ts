@@ -55,6 +55,7 @@ export type {
 export { baseContext, composeActionContext, createContextProvider, threadContext } from './context'
 export type {
   ActionContext,
+  ComposedFacilities,
   BaseContext,
   ContextProvider,
   Invoke,
