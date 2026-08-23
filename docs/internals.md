@@ -103,7 +103,25 @@ export type ActionCallers<A> = {
 }
 ```
 
-`ActionsOf<A>` is `A['_types']['actions']` — the phantom field from 2.1, flattened by 2.3. The runtime value is a `Proxy` (`client.ts:97`) that turns any property access into an HTTP call, so no method is ever generated.
+`ActionsOf<A>` is `A['_types']['actions']` — the phantom field from 2.1, flattened by 2.3.
+
+The runtime value is a nested `Proxy`, so both shapes reach the same dispatcher with no generated methods:
+
+```ts
+client.actions.todos.create({ title }) // reading code
+client.actions['todos.create']({ title }) // when the id is a variable
+```
+
+Every action id is namespaced, so the proxy needs one rule: a property containing a dot is a full id, a property without one is a plugin and returns a sub-proxy.
+
+React binds the app type once rather than at every call site:
+
+```ts
+export const { useAction, useResource } = createNodaHooks<TodoApp>()
+const remove = useAction('todos.delete') // input and output inferred
+```
+
+A factory rather than module augmentation, because an app can hold two clients — two tenants, an admin surface, a test harness — and a global registration cannot.
 
 The app imports its own type across the server/client boundary with `import type { TodoApp }`, which erases at build time. That is the whole "typed client without codegen" trick: **types travel through a type-only import; values travel through the wire protocol.**
 

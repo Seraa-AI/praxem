@@ -24,13 +24,37 @@ type AppTypes<A> = A extends App<any> ? A['_types'] : never
 type ActionsOf<A> = AppTypes<A>['actions']
 type ResourcesOf<A> = AppTypes<A>['resources']
 
-/** `client.actions['todos.create']({ title })`, fully inferred from the app type. */
-export type ActionCallers<A> = {
-  [K in keyof ActionsOf<A>]: (
-    input: ActionInputOf<ActionsOf<A>[K]>,
-    options?: { signal?: AbortSignal },
-  ) => Promise<ActionOutputOf<ActionsOf<A>[K]>>
+/** One typed call, whichever way it was reached. */
+export type ActionCaller<Action> = (
+  input: ActionInputOf<Action>,
+  options?: { signal?: AbortSignal },
+) => Promise<ActionOutputOf<Action>>
+
+/** `client.actions['todos.create']({ title })` — useful when the id is a variable. */
+export type FlatActionCallers<A> = {
+  [K in keyof ActionsOf<A>]: ActionCaller<ActionsOf<A>[K]>
 }
+
+type PluginIdOf<K> = K extends `${infer Plugin}.${string}` ? Plugin : never
+type ActionKeyOf<K, Plugin extends string> = K extends `${Plugin}.${infer Key}` ? Key : never
+
+/**
+ * `client.actions.todos.create({ title })` — the same calls, grouped by plugin.
+ *
+ * The flat map is what the app type actually holds, since ids are namespaced
+ * strings; this splits them back apart on the way out so reading code says
+ * `todos.create` once instead of quoting it.
+ */
+export type NestedActionCallers<A> = {
+  [Plugin in PluginIdOf<keyof ActionsOf<A> & string>]: {
+    [Key in ActionKeyOf<keyof ActionsOf<A> & string, Plugin>]: ActionCaller<
+      ActionsOf<A>[`${Plugin}.${Key}` & keyof ActionsOf<A>]
+    >
+  }
+}
+
+/** Both views of the same actions: nested for reading, flat for dispatching. */
+export type ActionCallers<A> = FlatActionCallers<A> & NestedActionCallers<A>
 
 export interface ClientOptions {
   http: HttpTransport
@@ -97,18 +121,7 @@ export class Client<A extends App<any>> {
 
   constructor(private readonly options: ClientOptions) {
     this.topics = options.topics ?? defaultTopicScheme
-    // A Proxy is what makes `client.actions['todos.create'](...)` work without
-    // a generated method per action; the call signature comes from the app type.
-    this.actions = new Proxy({} as ActionCallers<A>, {
-      get:
-        (_target, actionId: string) =>
-        async (input: unknown, callOptions?: { signal?: AbortSignal }) => {
-          const response = await this.options.http.call(actionId, input, callOptions)
-          this.applyChanges(response.changes)
-          this.applyResources(response.resources)
-          return response.data
-        },
-    })
+    this.actions = this.actionProxy()
 
     if (options.realtime) {
       this.topicManager = new TopicManager(options.realtime)
@@ -118,6 +131,30 @@ export class Client<A extends App<any>> {
         if (status === 'open') this.topicManager?.rejoinAll()
       })
     }
+  }
+
+  /**
+   * Both access shapes over one dispatcher, with no generated methods.
+   *
+   * Every action id is namespaced, so a property containing a dot is a full id
+   * and a property without one is a plugin — which is all the runtime needs to
+   * know to serve `actions['todos.create']` and `actions.todos.create` from the
+   * same object.
+   */
+  private actionProxy(prefix = ''): ActionCallers<A> {
+    return new Proxy({} as ActionCallers<A>, {
+      get: (_target, property: string) => {
+        const id = prefix ? `${prefix}.${property}` : property
+        if (!id.includes('.')) return this.actionProxy(id)
+
+        return async (input: unknown, callOptions?: { signal?: AbortSignal }) => {
+          const response = await this.options.http.call(id, input, callOptions)
+          this.applyChanges(response.changes)
+          this.applyResources(response.resources)
+          return response.data
+        }
+      },
+    })
   }
 
   get status(): RealtimeStatus {

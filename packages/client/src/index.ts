@@ -1,6 +1,9 @@
 export { Client, createClient } from './client'
 export type {
+  ActionCaller,
   ActionCallers,
+  FlatActionCallers,
+  NestedActionCallers,
   ClientOptions,
   CollectionHandle,
   CollectionSource,

@@ -1,7 +1,6 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
-import { useAction, useCollection } from '@noda/react'
+import { useAction, useCollection } from '../noda/hooks'
 import { useState } from 'react'
-import type { TodoApp } from '../server/app'
 import type { Todo } from '../todos/schema'
 import { TodoStatusById } from '../components/TodoStatusBadge'
 import { ConnectionBadge } from '../components/ConnectionBadge'
@@ -16,7 +15,7 @@ function TodoListPage() {
   // No `type` needed: todos.list declares `returns: 'todo'`, so the response
   // carries identified envelopes and the cache normalizes them itself.
   const todos = useCollection<Todo>('todos.list', { action: 'todos.list' })
-  const createTodo = useAction<TodoApp, 'todos.create'>('todos.create')
+  const createTodo = useAction('todos.create')
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -69,8 +68,8 @@ function TodoRow({ todo }: { todo: Todo }) {
   // Runs the same action the thread runs, straight over HTTP. Outside a thread
   // the writer is a no-op sink, so the action doesn't care (brief §3) — the
   // resource still projects to every window watching it.
-  const run = useAction<TodoApp, 'todos.execute'>('todos.execute')
-  const remove = useAction<TodoApp, 'todos.delete'>('todos.delete')
+  const run = useAction('todos.execute')
+  const remove = useAction('todos.delete')
   const ref = { todo: { type: 'todo' as const, id: todo.id } }
 
   return (

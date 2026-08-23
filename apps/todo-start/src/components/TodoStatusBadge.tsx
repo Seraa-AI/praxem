@@ -1,5 +1,4 @@
-import { useResource } from '@noda/react'
-import type { TodoApp } from '../server/app'
+import { useResource } from '../noda/hooks'
 import type { TodoStatus } from '../todos/schema'
 
 export function TodoStatusBadge({ status }: { status: TodoStatus }) {
@@ -12,6 +11,6 @@ export function TodoStatusBadge({ status }: { status: TodoStatus }) {
  * while an execution streams in another tab.
  */
 export function TodoStatusById({ todoId }: { todoId: string }) {
-  const todo = useResource<TodoApp, 'todo'>({ type: 'todo', id: todoId })
+  const todo = useResource({ type: 'todo', id: todoId })
   return todo ? <TodoStatusBadge status={todo.status} /> : <span className="badge">unknown</span>
 }

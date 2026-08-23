@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
-import { PartRenderer, useAction, useResource, useThread } from '@noda/react'
+import { PartRenderer } from '@noda/react'
+import { useAction, useResource, useThread } from '../noda/hooks'
 import type { TodoApp } from '../server/app'
 import { TodoStatusBadge } from '../components/TodoStatusBadge'
 import { ConnectionBadge } from '../components/ConnectionBadge'
@@ -13,14 +14,14 @@ function TodoDetailPage() {
   // Two independent live views of the same work: the resource, and the thread.
   // Opening this page directly means the cache is empty, so the resource says
   // how to read itself over HTTP.
-  const todo = useResource<TodoApp, 'todo'>({
+  const todo = useResource({
     type: 'todo',
     id: todoId,
     // todos.get declares `returns: 'todo'`, so calling it is enough — the
     // entity lands in the cache on the way back.
-    load: (client) => client.actions['todos.get']({ todo: { type: 'todo', id: todoId } }),
+    load: (client) => client.actions.todos.get({ todo: { type: 'todo', id: todoId } }),
   })
-  const deleteTodo = useAction<TodoApp, 'todos.delete'>('todos.delete')
+  const deleteTodo = useAction('todos.delete')
   const thread = useThread({ id: todo?.threadId })
 
   if (!todo) {
