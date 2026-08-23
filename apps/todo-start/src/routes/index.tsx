@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { useAction, useCollection, useNodaClient, useResource } from '../noda/hooks'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { Todo } from '../todos/schema'
 import { TodoStatusById } from '../components/TodoStatusBadge'
 import { ConnectionBadge } from '../components/ConnectionBadge'
@@ -65,8 +65,12 @@ function TodoListPage() {
   )
 }
 
+/** Seconds a "Later" click puts between now and the run. */
+const LATER_SECONDS = 30
+
 function TodoRow({ todo: listed }: { todo: Todo }) {
   const client = useNodaClient()
+  const scheduleRun = useAction('todos.schedule')
   // The collection's copy can lag; the cache entry is the live one, and this row
   // is already subscribed to it through the badge below.
   const todo = useResource({ type: 'todo', id: listed.id }) ?? listed
@@ -100,6 +104,7 @@ function TodoRow({ todo: listed }: { todo: Todo }) {
   // Canonical status, not a local pending flag: a run started by another window
   // or by the agent is just as real as one started here.
   const running = todo.status === 'running'
+  const dueIn = useCountdown(todo.scheduledFor)
 
   return (
     <li>
@@ -114,6 +119,17 @@ function TodoRow({ todo: listed }: { todo: Todo }) {
       <button onClick={run} disabled={running}>
         {running ? 'Running…' : 'Run'}
       </button>
+
+      {/* The same action the agent calls, and the same one an operator would
+          hit from a script — scheduling is not a UI feature. */}
+      <button
+        onClick={() =>
+          void scheduleRun.run({ ...ref, delaySeconds: LATER_SECONDS }).catch(() => {})
+        }
+        disabled={running || scheduleRun.isPending || dueIn !== undefined}
+      >
+        {dueIn !== undefined ? `Runs in ${dueIn}s` : 'Later'}
+      </button>
       <button
         className="link-button"
         onClick={() => select({ id: todo.threadId, label: todo.title })}
@@ -125,4 +141,26 @@ function TodoRow({ todo: listed }: { todo: Todo }) {
       </button>
     </li>
   )
+}
+
+/**
+ * Seconds until a scheduled run, or undefined when none is due.
+ *
+ * The due time is on the resource and projects, so this only turns it into
+ * something that ticks. When the job fires, `todos.start` clears the field and
+ * the countdown disappears the same way it appeared — because the Todo changed,
+ * not because this component knew about a timer.
+ */
+function useCountdown(scheduledFor: string | undefined): number | undefined {
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    if (!scheduledFor) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [scheduledFor])
+
+  if (!scheduledFor) return undefined
+  const seconds = Math.ceil((new Date(scheduledFor).getTime() - now) / 1000)
+  return seconds > 0 ? seconds : 0
 }

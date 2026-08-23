@@ -122,7 +122,13 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
         output: z.object({ todo: TodoSchema }),
         returns: { todo: 'todo' },
         execute: async (input, ctx) => ({
-          todo: await ctx.store.todos.update(input.todo.id, { status: 'running' }),
+          // Clearing the due time here rather than in `execute` keeps it tied to
+          // the transition that actually starts the work — including a run
+          // started by hand while a scheduled one was still pending.
+          todo: await ctx.store.todos.update(input.todo.id, {
+            status: 'running',
+            scheduledFor: undefined,
+          }),
         }),
       }),
 
@@ -147,6 +153,8 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
           const todo = await ctx.store.todos.get(input.todo.id)
           if (!todo) throw errors.notFound(`No todo with id ${input.todo.id}`)
 
+          const runsAt = new Date(Date.now() + input.delaySeconds * 1000).toISOString()
+
           const jobId = await ctx.schedule(
             'todos.execute',
             { todo: input.todo },
@@ -158,10 +166,11 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
             },
           )
 
-          return {
-            runsAt: new Date(Date.now() + input.delaySeconds * 1000).toISOString(),
-            jobId,
-          }
+          // Recorded on the Todo so it projects. A pending run held only in the
+          // clicking browser is invisible everywhere else and gone on reload.
+          await ctx.store.todos.update(todo.id, { scheduledFor: runsAt })
+
+          return { runsAt, jobId }
         },
       }),
 

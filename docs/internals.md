@@ -627,6 +627,13 @@ priority belong to the driver, which already has opinions about all of them. The
 reference app's BullMQ driver is about forty lines, and `JOBS=memory` swaps in an
 in-process one that needs no infrastructure.
 
+A scheduled run is **recorded on the resource**, not held by the browser that
+asked for it. `todos.schedule` writes `scheduledFor`, so the countdown appears in
+every open window and survives a reload, and `todos.start` clears it — the
+countdown disappears because the Todo changed, not because a component knew
+about a timer. Anything a user can observe about a resource belongs to the
+resource.
+
 The worker contract is `runtime.runJob(job, { jobId })`. The reference app runs
 it inside the web process, which is what lets the in-memory backplane reach
 browsers watching a Todo — a scheduled run turns the row `running` in a window

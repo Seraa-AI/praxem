@@ -10,6 +10,14 @@ export const TodoSchema = z.object({
   /** Every Todo owns the thread its execution is narrated in (idea doc §1). */
   threadId: z.string(),
   summary: z.string().optional(),
+  /**
+   * When a scheduled run is due, if one is.
+   *
+   * On the resource rather than in the clicking client's state, so it projects:
+   * every open window sees the Todo is due, and reloading does not lose it.
+   * Anything a user can observe about a Todo belongs to the Todo.
+   */
+  scheduledFor: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 })
