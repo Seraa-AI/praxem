@@ -163,6 +163,79 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
         }),
       }),
 
+      complete: action({
+        describe: 'Mark a Todo done, without running it.',
+        input: z.object({ todo: resourceRef('todo') }),
+        output: z.object({ todo: TodoSchema }),
+        returns: { todo: 'todo' },
+        execute: async (input, ctx) => ({
+          todo: await ctx.store.todos.update(input.todo.id, {
+            status: 'completed',
+            // A run's summary describes work that happened. Ticking a box is
+            // not that, and leaving a stale summary would say otherwise.
+            summary: undefined,
+          }),
+        }),
+      }),
+
+      reopen: action({
+        describe: 'Move a Todo back to pending.',
+        input: z.object({ todo: resourceRef('todo') }),
+        output: z.object({ todo: TodoSchema }),
+        returns: { todo: 'todo' },
+        execute: async (input, ctx) => ({
+          todo: await ctx.store.todos.update(input.todo.id, {
+            status: 'pending',
+            summary: undefined,
+          }),
+        }),
+      }),
+
+      /**
+       * Make a Todo a step of another, or move it back to the top level.
+       *
+       * Reparenting is the case that proves collection membership is derived
+       * rather than fixed: the Todo leaves one list and joins another, and both
+       * have to be invalidated or it lingers where it no longer belongs.
+       */
+      move: action({
+        describe:
+          'Make a Todo a step of another Todo, or pass parentId "root" to move ' +
+          'it back to the top level.',
+        input: z.object({
+          todo: resourceRef('todo'),
+          parentId: z.union([z.string(), z.literal('root')]),
+        }),
+        output: z.object({ todo: TodoSchema }),
+        returns: { todo: 'todo' },
+        execute: async (input, ctx) => {
+          const todo = await ctx.store.todos.get(input.todo.id)
+          if (!todo) throw errors.notFound(`No todo with id ${input.todo.id}`)
+
+          if (input.parentId === 'root') {
+            return { todo: await ctx.store.todos.update(todo.id, { parentId: undefined }) }
+          }
+
+          if (input.parentId === todo.id) {
+            throw errors.badRequest('A Todo cannot be a step of itself.')
+          }
+
+          const parent = await ctx.store.todos.get(input.parentId)
+          if (!parent) throw errors.notFound(`No todo with id ${input.parentId}`)
+          if (parent.parentId) throw errors.badRequest('A step cannot have steps of its own.')
+
+          // One level, so a Todo with steps cannot become one. Checked here
+          // rather than left to a runner that would otherwise follow children
+          // in a circle.
+          const ownSteps = await ctx.store.todos.list({ parentId: todo.id })
+          if (ownSteps.length > 0) {
+            throw errors.badRequest('This Todo has steps of its own, so it cannot become one.')
+          }
+
+          return { todo: await ctx.store.todos.update(todo.id, { parentId: parent.id }) }
+        },
+      }),
+
       /**
        * Run this Todo later.
        *

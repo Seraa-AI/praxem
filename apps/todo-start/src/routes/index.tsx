@@ -61,7 +61,7 @@ function TodoListPage() {
 
       <ul className="todo-list">
         {(todos.data ?? []).map((todo) => (
-          <TodoRow key={todo.id} todo={todo} />
+          <TodoRow key={todo.id} todo={todo} roots={todos.data ?? []} />
         ))}
       </ul>
 
@@ -81,13 +81,14 @@ const LATER_SECONDS = 30
  * either refetches. Nothing here subscribes to "the todo tree"; there is no
  * such thing, only small lists that know when they changed.
  */
-function TodoRow({ todo: listed }: { todo: Todo }) {
+function TodoRow({ todo: listed, roots }: { todo: Todo; roots: readonly Todo[] }) {
   const client = useNodaClient()
   const scheduleRun = useAction('todos.schedule')
   // The collection's copy can lag; the cache entry is the live one, and this row
   // is already subscribed to it through the badge below.
   const todo = useResource({ type: 'todo', id: listed.id }) ?? listed
   const remove = useAction('todos.delete')
+  const move = useAction('todos.move')
   const { select } = useThreadSelection()
   const ref = { todo: { type: 'todo' as const, id: todo.id } }
 
@@ -130,6 +131,8 @@ function TodoRow({ todo: listed }: { todo: Todo }) {
   return (
     <li className="todo">
       <div className="todo-main">
+        <TodoCheckbox todo={todo} />
+
         {stepCount > 0 ? (
           <button
             className="todo-disclosure"
@@ -161,6 +164,11 @@ function TodoRow({ todo: listed }: { todo: Todo }) {
 
         <RowMenu
           disabled={{ run: running, later: running || dueIn !== undefined }}
+          // A Todo with steps of its own cannot become a step: one level, and
+          // saying so by omission beats a menu item that always errors.
+          destinations={stepCount > 0 ? [] : roots.filter((root) => root.id !== todo.id)}
+          currentParent={todo.parentId}
+          onMove={(parentId) => void move.run({ ...ref, parentId }).catch(() => {})}
           onRun={run}
           onLater={() =>
             void scheduleRun.run({ ...ref, delaySeconds: LATER_SECONDS }).catch(() => {})
@@ -182,6 +190,34 @@ function TodoRow({ todo: listed }: { todo: Todo }) {
 }
 
 /**
+ * Done, without running it.
+ *
+ * Two verbs rather than a toggle, because `complete` and `reopen` are what
+ * someone means — and what an agent asked to "tick off the first three" should
+ * be able to call without inferring the current state first.
+ */
+function TodoCheckbox({ todo }: { todo: Todo }) {
+  const complete = useAction('todos.complete')
+  const reopen = useAction('todos.reopen')
+  const done = todo.status === 'completed'
+  const busy = complete.isPending || reopen.isPending
+
+  return (
+    <input
+      type="checkbox"
+      className="todo-check"
+      checked={done}
+      disabled={busy || todo.status === 'running'}
+      aria-label={done ? `Reopen ${todo.title}` : `Complete ${todo.title}`}
+      onChange={() => {
+        const ref = { todo: { type: 'todo' as const, id: todo.id } }
+        void (done ? reopen.run(ref) : complete.run(ref)).catch(() => {})
+      }}
+    />
+  )
+}
+
+/**
  * Row actions, behind one control.
  *
  * A list is for reading: forty rows of four buttons each is a wall, and the
@@ -191,18 +227,26 @@ function TodoRow({ todo: listed }: { todo: Todo }) {
  */
 function RowMenu({
   disabled,
+  destinations,
+  currentParent,
+  onMove,
   onRun,
   onLater,
   onThread,
   onDelete,
 }: {
   disabled: { run: boolean; later: boolean }
+  /** Todos this one could become a step of. */
+  destinations: readonly Todo[]
+  currentParent: string | undefined
+  onMove: (parentId: string) => void
   onRun: () => void
   onLater: () => void
   onThread: () => void
   onDelete: () => void
 }) {
   const [open, setOpen] = useState(false)
+  const [view, setView] = useState<'actions' | 'move'>('actions')
   const container = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -225,7 +269,15 @@ function RowMenu({
 
   const choose = (action: () => void) => () => {
     setOpen(false)
+    setView('actions')
     action()
+  }
+
+  // Reopening always lands on the actions, never mid-way through a move nobody
+  // remembers starting.
+  const toggle = () => {
+    setView('actions')
+    setOpen((current) => !current)
   }
 
   return (
@@ -235,12 +287,12 @@ function RowMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Actions"
-        onClick={() => setOpen((current) => !current)}
+        onClick={toggle}
       >
         ⋯
       </button>
 
-      {open ? (
+      {open && view === 'actions' ? (
         <div className="row-menu-popover" role="menu">
           <button role="menuitem" onClick={choose(onRun)} disabled={disabled.run}>
             Run now
@@ -252,9 +304,43 @@ function RowMenu({
             View thread
           </button>
           <div className="row-menu-divider" />
+          <button
+            role="menuitem"
+            onClick={() => setView('move')}
+            disabled={destinations.length === 0 && !currentParent}
+          >
+            Move to…
+          </button>
           <button role="menuitem" className="danger" onClick={choose(onDelete)}>
             Delete
           </button>
+        </div>
+      ) : null}
+
+      {open && view === 'move' ? (
+        <div className="row-menu-popover" role="menu">
+          <button role="menuitem" className="row-menu-back" onClick={() => setView('actions')}>
+            ← Move to…
+          </button>
+          <div className="row-menu-divider" />
+          {currentParent ? (
+            <button role="menuitem" onClick={choose(() => onMove('root'))}>
+              Top level
+            </button>
+          ) : null}
+          {destinations.map((destination) => (
+            <button
+              key={destination.id}
+              role="menuitem"
+              disabled={destination.id === currentParent}
+              onClick={choose(() => onMove(destination.id))}
+            >
+              {destination.title}
+            </button>
+          ))}
+          {destinations.length === 0 && !currentParent ? (
+            <p className="row-menu-empty">Nothing to group under yet.</p>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -267,6 +353,7 @@ function TodoStep({ step, index }: { step: Todo; index: number }) {
 
   return (
     <li className="todo-step">
+      <TodoCheckbox todo={live} />
       <span className="step-index">{index}</span>
       <Link to="/todos/$todoId" params={{ todoId: live.id }} className="todo-title">
         {live.title}

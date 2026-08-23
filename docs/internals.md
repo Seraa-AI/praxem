@@ -670,7 +670,10 @@ collections: (todo) => [
 
 `update` now reads the before-state so a move between groups invalidates the list
 it left as well as the one it joined; without that a reparented record lingers in
-its old parent until something unrelated refetches.
+its old parent until something unrelated refetches. `todos.move` is the action
+that exercises it, and it is visible: moving a step out takes the parent from
+`0/2 steps` to `0/1` and puts the Todo back at the root, in a window nobody
+touched.
 
 **There is no "todo tree" subscription.** The UI is a root collection plus one
 children collection per expanded parent, each invalidated precisely. Nothing
