@@ -7,58 +7,32 @@ import { TodoStatusBadge } from './TodoStatusBadge'
  * Typed renderers, keyed by part name. A typo in `todos.progress` is a compile
  * error, and each renderer's props are inferred from the part's schema.
  */
+/**
+ * What this app renders differently from the framework defaults.
+ *
+ * The defaults already read as a conversation — prose first, activity as a
+ * quiet line — so an app only overrides where it knows something the framework
+ * cannot: that a progress message is a live status line, and that a `resource`
+ * mention should be the Todo's title rather than its id.
+ */
 export const todoRenderers = definePartRenderers<TodoApp>({
+  // A live status line, the way an assistant says what it is doing right now.
+  // It is transient, so it exists while the work runs and is absent from the
+  // transcript afterwards — leaving the outcome, not the play-by-play.
   'todos.progress': ({ progress, message }) => (
-    <div className="part part-progress">
-      <div className="progress-track">
-        <div className="progress-fill" style={{ width: `${Math.round(progress * 100)}%` }} />
-      </div>
-      <span className="part-label">{message}</span>
-      <span className="part-value">{Math.round(progress * 100)}%</span>
-    </div>
+    <p className="noda-status">
+      <span className="noda-status-spinner" aria-hidden="true" />
+      {message}
+      <span className="noda-status-pct">{Math.round(progress * 100)}%</span>
+    </p>
   ),
 
-  'todos.result': ({ summary }) => (
-    <div className="part part-result">
-      <span className="part-label">Result</span>
-      <p>{summary}</p>
-    </div>
-  ),
+  'todos.failure': ({ message }) => <p className="noda-error">{message}</p>,
 
-  'todos.failure': ({ message }) => (
-    <div className="part part-failure">
-      <span className="part-label">Failed</span>
-      <p>{message}</p>
-    </div>
-  ),
-
-  text: ({ text }) => <p className="part part-text">{text}</p>,
-
-  action: ({ actionId, status }) => (
-    <div className="part part-action">
-      <span className="part-label">Action</span>
-      <code>{actionId}</code>
-      <span className={`badge badge-${status}`}>{status}</span>
-    </div>
-  ),
-
-  // A resource part is a ResourceRef, which is also a cache key and a topic —
-  // so it can render as a live card rather than a dead mention. The thread stays
-  // a log of what was said; the artifacts it names stay current.
+  // A mention resolves through the cache and stays current — see LiveResource.
   resource: ({ type, id }) => <LiveResource type={type} id={id} />,
 
-  command: ({ action }) => (
-    <div className="part part-command">
-      <span className="part-label">Command</span>
-      <code>{action}</code>
-    </div>
-  ),
-
-  fallback: ({ part }) => (
-    <div className="part">
-      <span className="part-label">{part.name}</span>
-    </div>
-  ),
+  fallback: ({ part }) => <p className="noda-activity">{part.name}</p>,
 })
 
 /**
@@ -74,20 +48,16 @@ function LiveResource({ type, id }: { type: string; id: string }) {
 
   if (type !== 'todo') {
     return (
-      <div className="part part-resource">
-        <span className="part-label">Resource</span>
-        <code>
-          {type}/{id}
-        </code>
-      </div>
+      <span className="noda-ref">
+        {type}/{id}
+      </span>
     )
   }
 
   return (
-    <div className="part part-resource">
-      <span className="part-label">Resource</span>
-      <span className="todo-title">{todo?.title ?? id}</span>
+    <span className="noda-ref">
+      {todo?.title ?? id}
       {todo ? <TodoStatusBadge status={todo.status} /> : null}
-    </div>
+    </span>
   )
 }

@@ -71,15 +71,42 @@ export interface ThreadWriter<Parts extends PartRecord> {
 }
 
 /** Used when an action runs outside a thread — from a job, a test, or a direct call. */
-export function nullThreadWriter(): ThreadWriter<PartRecord> {
+/**
+ * The writer an action gets when it runs outside a thread — from a job, a cron,
+ * or a direct call. Writes go nowhere, which is what keeps the same action
+ * usable in all of those places (brief §3).
+ *
+ * It reports the first discarded write, because silence here is a trap: the
+ * action succeeds, the resource projects, and the narration vanishes. The
+ * reference app shipped exactly that bug — a list button called the action
+ * directly, so runs completed and left no thread to read afterwards.
+ *
+ * Once per writer, not per write: a progress loop would otherwise produce a
+ * hundred identical lines and teach the developer to ignore them.
+ */
+export function nullThreadWriter(onDiscard?: (message: string) => void): ThreadWriter<PartRecord> {
   let counter = 0
+  let reported = false
   const nextId = () => `null_${++counter}`
+
+  const discarded = (what: string) => {
+    if (reported || !onDiscard) return
+    reported = true
+    onDiscard(
+      `Discarded a ${what} written outside a thread. The action ran and its resource changes ` +
+        `projected, but nothing was recorded for anyone to read back. Invoke it through a thread ` +
+        `if the narration matters.`,
+    )
+  }
+
   return {
     active: false,
     async write(part) {
+      discarded(`"${part.type}" part`)
       return part.id ?? nextId()
     },
     async text(_delta, options) {
+      discarded('text delta')
       return options?.id ?? nextId()
     },
     async pipe(source) {

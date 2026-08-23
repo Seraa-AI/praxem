@@ -18,6 +18,15 @@ export interface ThreadMessageState {
   pending?: true
   /** Its parts are this client's guess, waiting for the server's first one. */
   localParts?: true
+  /**
+   * Parts that were streamed but never logged.
+   *
+   * Held so they can be retired when the message completes: a transient part is
+   * live-only by definition, and a completed message *is* the transcript. Left
+   * on screen, a status line outlives the work it described — "Done 100%"
+   * sitting under a finished answer forever.
+   */
+  transientParts?: readonly string[]
 }
 
 export interface ThreadState {
@@ -107,6 +116,9 @@ export function applyThreadEvent(
     }
     case 'message.part': {
       const index = indexOf(event.messageId)
+      // No cursor means the event holds no position in the log — which is
+      // exactly what makes it transient. The same signal, read twice.
+      const transient = cursor === undefined
       // A message that replaced a local one still holds the parts this client
       // guessed at. The server's are canonical, so the first durable part
       // clears them rather than landing beside them.
@@ -128,6 +140,9 @@ export function applyThreadEvent(
       messages[index === -1 ? messages.length : index] = {
         ...message,
         parts: upsertPart(message.parts, event.part),
+        ...(transient
+          ? { transientParts: [...new Set([...(message.transientParts ?? []), event.part.id])] }
+          : {}),
       }
       break
     }
@@ -160,7 +175,18 @@ export function applyThreadEvent(
     }
     case 'message.completed': {
       const index = indexOf(event.messageId)
-      if (index !== -1) messages[index] = { ...messages[index]!, status: 'completed' }
+      if (index === -1) break
+
+      // Retire the live-only parts: what remains is what a reader coming back
+      // tomorrow would see, which is what they should see now.
+      const { transientParts, ...message } = messages[index]!
+      messages[index] = {
+        ...message,
+        status: 'completed',
+        parts: transientParts?.length
+          ? message.parts.filter((part) => !transientParts.includes(part.id))
+          : message.parts,
+      }
       break
     }
     case 'message.failed': {

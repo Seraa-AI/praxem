@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { PartRenderer } from '@noda/react'
+import { ThreadView } from '@noda/react'
 import { useThread } from '../noda/hooks'
+import { useThreadSelection, WORKSPACE_THREAD } from './ThreadSelection'
 import { todoRenderers } from './renderers'
 
 /**
@@ -15,10 +16,15 @@ import { todoRenderers } from './renderers'
  * creates a todo, the list updates because the invocation projected a resource
  * change, exactly as it would for a button.
  */
-export function ChatPanel({ threadId }: { threadId: string }) {
+export function ChatPanel() {
   const [draft, setDraft] = useState('')
-  const thread = useThread({ id: threadId })
+  const { selected, clear } = useThreadSelection()
+  const thread = useThread({ id: selected.id })
   const endRef = useRef<HTMLDivElement>(null)
+
+  // A run thread is a record of work, not a conversation: there is no handler
+  // waiting on the other end, so offering a composer would be a lie.
+  const isAssistant = selected.id === WORKSPACE_THREAD
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
@@ -29,58 +35,65 @@ export function ChatPanel({ threadId }: { threadId: string }) {
   return (
     <aside className="chat-panel">
       <header className="chat-header">
-        <span className="chat-title">Assistant</span>
+        <span className="chat-title">{selected.label}</span>
         {busy ? <span className="badge badge-running">working</span> : null}
+        <span className="spacer" />
+        {isAssistant ? null : (
+          <button className="link-button" onClick={clear}>
+            ← Assistant
+          </button>
+        )}
       </header>
 
       <div className="chat-log">
-        {thread.messages.length === 0 ? (
-          <p className="chat-empty">
-            Ask for something — “add a todo to renew the lease”, “what’s on the list?”, “run the
-            first one”. It calls the same actions the buttons do.
-          </p>
-        ) : (
-          thread.messages.map((message) => (
-            <article key={message.id} className={`message message-${message.role}`}>
-              <span className="message-role">{message.role}</span>
-              {message.parts.map((part) => (
-                <PartRenderer key={part.id} part={part} renderers={todoRenderers} />
-              ))}
-              {message.error ? <p className="chat-error">{message.error.message}</p> : null}
-            </article>
-          ))
-        )}
+        <ThreadView
+          messages={thread.messages}
+          renderers={todoRenderers}
+          empty={
+            <p className="chat-empty">
+              {isAssistant
+                ? 'Ask for something — “add a todo to renew the lease”, “what’s on the list?”, “run the first one”. It calls the same actions the buttons do.'
+                : 'No runs yet. Execute the Todo to start one.'}
+            </p>
+          }
+        />
         {thread.error ? <p className="chat-error">{thread.error.message}</p> : null}
         <div ref={endRef} />
       </div>
 
-      <form
-        className="chat-composer"
-        onSubmit={(event) => {
-          event.preventDefault()
-          const text = draft.trim()
-          if (!text) return
-          // Sending is optimistic — the message appears before the round trip.
-          thread.send({ parts: [{ type: 'text', text }] })
-          setDraft('')
-        }}
-      >
-        <input
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          placeholder="Ask the assistant…"
-          aria-label="Message the assistant"
-        />
-        {busy ? (
-          <button type="button" onClick={() => thread.stop()}>
-            Stop
-          </button>
-        ) : (
-          <button type="submit" disabled={!draft.trim()}>
-            Send
-          </button>
-        )}
-      </form>
+      {isAssistant ? (
+        <form
+          className="chat-composer"
+          onSubmit={(event) => {
+            event.preventDefault()
+            const text = draft.trim()
+            if (!text) return
+            // Sending is optimistic — the message appears before the round trip.
+            thread.send({ parts: [{ type: 'text', text }] })
+            setDraft('')
+          }}
+        >
+          <input
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            placeholder="Ask the assistant…"
+            aria-label="Message the assistant"
+          />
+          {busy ? (
+            <button type="button" onClick={() => thread.stop()}>
+              Stop
+            </button>
+          ) : (
+            <button type="submit" disabled={!draft.trim()}>
+              Send
+            </button>
+          )}
+        </form>
+      ) : busy ? (
+        <div className="chat-composer">
+          <button onClick={() => thread.stop()}>Stop this run</button>
+        </div>
+      ) : null}
     </aside>
   )
 }

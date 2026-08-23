@@ -366,6 +366,41 @@ describe('thread reducer', () => {
     expect(state.messages[0]?.pending).toBe(true)
   })
 
+  it('retires transient parts when the message completes', () => {
+    let state = emptyThreadState()
+    state = applyThreadEvent(
+      state,
+      { type: 'message.started', messageId: 'm1', role: 'assistant' },
+      '1',
+    )
+
+    // Durable: the account of what happened.
+    state = applyThreadEvent(
+      state,
+      {
+        type: 'message.part',
+        messageId: 'm1',
+        part: { id: 'answer', name: 'text', data: { text: 'Done in 4 steps.' } },
+      },
+      '2',
+    )
+
+    // Transient: a status line, streamed with no cursor.
+    state = applyThreadEvent(state, {
+      type: 'message.part',
+      messageId: 'm1',
+      part: { id: 'status', name: 'progress', data: { message: 'Working…' } },
+    })
+
+    expect(state.messages[0]?.parts).toHaveLength(2)
+
+    state = applyThreadEvent(state, { type: 'message.completed', messageId: 'm1' }, '3')
+
+    // A completed message is the transcript, and a status line was never part
+    // of it — leaving it would show a spinner under a finished answer.
+    expect(state.messages[0]?.parts.map((part) => part.id)).toEqual(['answer'])
+  })
+
   it('records failure on the message it belongs to', () => {
     let state = emptyThreadState()
     state = applyThreadEvent(

@@ -476,6 +476,45 @@ Without the echo the client has two bad options — wait for the round trip, or
 show a copy it can never match, and render the message twice. (It did exactly
 that until the echo was wired up.)
 
+## 8c-3. A thread is a conversation
+
+The runtime's activity **is** the transcript. Whether work was started by a
+click, a cron, or a model calling a tool, what lands in a thread is the same
+thing: a request, and an account of what happened. So it renders the way a chat
+reads — prose first, machinery quiet underneath — rather than as a stack of
+cards ordered by time.
+
+That is a rendering decision with teeth. A card-per-part view answers "what
+events occurred". A conversation answers "what happened, and why" — which is the
+question anyone reading a thread back actually has, and the only one that
+survives being read months later as evidence.
+
+`ThreadView` in `@noda/react` ships conversational defaults for the builtin
+parts, so an app gets a readable thread without writing one:
+
+| part       | renders as                                           |
+| ---------- | ---------------------------------------------------- |
+| `text`     | prose — the content                                  |
+| `action`   | one quiet activity line, not a card                  |
+| `command`  | nothing — its readable half is the accompanying text |
+| `resource` | an inline mention                                    |
+
+Three consequences worth stating:
+
+**A click is phrased as a request.** The Todo app sends `Run “Draft the memo”`
+alongside the command part, because a transcript that opens with a command card
+records something nobody would have said.
+
+**An action speaks its outcome.** `ctx.thread.text(...)` rather than a result
+part, so the answer is the assistant's line rather than a card the reader has to
+interpret.
+
+**Transient parts are retired when a message completes.** A status line is
+live-only by definition, and a completed message _is_ the transcript — so
+`applyThreadEvent` drops them on `message.completed`. Without that, "Done 100%"
+sits under a finished answer forever. The client already knows which parts they
+are: a transient event carries no cursor, which is the same signal read twice.
+
 ## 8d. Live resource parts
 
 A `resource` part is `{ type, id }` — which is also a cache key and a topic. So a

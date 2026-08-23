@@ -1,20 +1,10 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
-import { useAction, useCollection } from '../noda/hooks'
+import { useAction, useCollection, useNodaClient, useResource } from '../noda/hooks'
 import { useState } from 'react'
 import type { Todo } from '../todos/schema'
 import { TodoStatusById } from '../components/TodoStatusBadge'
 import { ConnectionBadge } from '../components/ConnectionBadge'
-import { ChatPanel } from '../components/ChatPanel'
-
-/**
- * One shared thread for the workspace, rather than one per user or per visit.
- *
- * A fixed id means two windows are watching the same conversation — the same
- * property the todo list already has, applied to the assistant. Watching your
- * own question answer itself in the other tab is the clearest demonstration
- * that threads are projected, not local state.
- */
-const WORKSPACE_THREAD = 'thread_workspace'
+import { useThreadSelection } from '../components/ThreadSelection'
 
 export const Route = createFileRoute('/')({ component: TodoListPage })
 
@@ -39,53 +29,77 @@ function TodoListPage() {
   }
 
   return (
-    <div className="workspace">
-      <main>
-        <header className="page-header">
-          <h1>TodoStack</h1>
-          <ConnectionBadge />
-        </header>
-        <p className="sub">
-          Open this page in two windows. Anything you do in one shows up in the other — adds,
-          deletes, and status changes all arrive over the same socket.
-        </p>
+    <main>
+      <header className="page-header">
+        <h1>TodoStack</h1>
+        <ConnectionBadge />
+      </header>
+      <p className="sub">
+        Open this page in two windows. Anything you do in one shows up in the other — adds, deletes,
+        and status changes all arrive over the same socket.
+      </p>
 
-        <form onSubmit={submit}>
-          <input
-            type="text"
-            value={title}
-            placeholder="What needs doing?"
-            onChange={(event) => setTitle(event.target.value)}
-          />
-          <button type="submit" disabled={createTodo.isPending}>
-            {createTodo.isPending ? 'Adding…' : 'Add Todo'}
-          </button>
-        </form>
+      <form onSubmit={submit}>
+        <input
+          type="text"
+          value={title}
+          placeholder="What needs doing?"
+          onChange={(event) => setTitle(event.target.value)}
+        />
+        <button type="submit" disabled={createTodo.isPending}>
+          {createTodo.isPending ? 'Adding…' : 'Add Todo'}
+        </button>
+      </form>
 
-        {createTodo.error ? <p className="error">{createTodo.error.message}</p> : null}
-        {todos.isLoading && !todos.data ? <p className="sub">Loading…</p> : null}
+      {createTodo.error ? <p className="error">{createTodo.error.message}</p> : null}
+      {todos.isLoading && !todos.data ? <p className="sub">Loading…</p> : null}
 
-        <ul className="todo-list">
-          {(todos.data ?? []).map((todo) => (
-            <TodoRow key={todo.id} todo={todo} />
-          ))}
-        </ul>
+      <ul className="todo-list">
+        {(todos.data ?? []).map((todo) => (
+          <TodoRow key={todo.id} todo={todo} />
+        ))}
+      </ul>
 
-        {todos.data?.length === 0 ? <p className="sub">Nothing yet. Add the first one.</p> : null}
-      </main>
-
-      <ChatPanel threadId={WORKSPACE_THREAD} />
-    </div>
+      {todos.data?.length === 0 ? <p className="sub">Nothing yet. Add the first one.</p> : null}
+    </main>
   )
 }
 
-function TodoRow({ todo }: { todo: Todo }) {
-  // Runs the same action the thread runs, straight over HTTP. Outside a thread
-  // the writer is a no-op sink, so the action doesn't care (brief §3) — the
-  // resource still projects to every window watching it.
-  const run = useAction('todos.execute')
+function TodoRow({ todo: listed }: { todo: Todo }) {
+  const client = useNodaClient()
+  // The collection's copy can lag; the cache entry is the live one, and this row
+  // is already subscribed to it through the badge below.
+  const todo = useResource({ type: 'todo', id: listed.id }) ?? listed
   const remove = useAction('todos.delete')
+  const { select } = useThreadSelection()
   const ref = { todo: { type: 'todo' as const, id: todo.id } }
+
+  /**
+   * Run it *through its thread*, which is the same path the detail page and the
+   * agent use.
+   *
+   * Calling `todos.execute` straight over HTTP also works — the resource still
+   * projects, so the badge still goes running -> completed — but outside a
+   * thread `ctx.thread` is a no-op sink, so every progress part the action
+   * writes is silently discarded. The work happened and left no record, which
+   * is not a trade worth making for one fewer frame.
+   */
+  const run = () => {
+    select({ id: todo.threadId, label: todo.title })
+    client.thread(todo.threadId).send({
+      parts: [
+        // The readable half of the request. A thread is a conversation, so a
+        // click should say what it asked for — otherwise the transcript opens
+        // with a command card nobody would have spoken.
+        { type: 'text', text: `Run “${todo.title}”` },
+        { type: 'command', action: 'todos.execute', input: ref },
+      ],
+    })
+  }
+
+  // Canonical status, not a local pending flag: a run started by another window
+  // or by the agent is just as real as one started here.
+  const running = todo.status === 'running'
 
   return (
     <li>
@@ -97,8 +111,14 @@ function TodoRow({ todo }: { todo: Todo }) {
           another window runs it (idea doc §32). */}
       <TodoStatusById todoId={todo.id} />
 
-      <button onClick={() => void run.run(ref).catch(() => {})} disabled={run.isPending}>
-        {run.isPending ? 'Running…' : 'Run'}
+      <button onClick={run} disabled={running}>
+        {running ? 'Running…' : 'Run'}
+      </button>
+      <button
+        className="link-button"
+        onClick={() => select({ id: todo.threadId, label: todo.title })}
+      >
+        Thread
       </button>
       <button className="danger" onClick={() => void remove.run(ref).catch(() => {})}>
         Delete

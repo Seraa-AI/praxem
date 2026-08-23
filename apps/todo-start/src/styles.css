@@ -294,8 +294,13 @@ ul.todo-list button {
   grid-template-columns: minmax(0, 1fr) 22rem;
   gap: 1.5rem;
   align-items: start;
-  max-width: 68rem;
+  max-width: 72rem;
   margin: 0 auto;
+  padding: 0 1rem;
+}
+
+.workspace-main {
+  min-width: 0;
 }
 
 @media (max-width: 60rem) {
@@ -362,4 +367,152 @@ ul.todo-list button {
 .chat-composer input {
   flex: 1;
   min-width: 0;
+}
+
+.link-button {
+  background: none;
+  border: none;
+  padding: 0 0.25rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.link-button:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.chat-header .spacer {
+  flex: 1;
+}
+
+/* --- Thread as conversation ------------------------------------------- */
+
+.noda-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.noda-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+/* A user turn is a request: short, right-leaning, visually distinct from the
+   account of what happened. */
+.noda-turn-user .noda-turn-body {
+  align-self: flex-end;
+  max-width: 85%;
+  padding: 0.45rem 0.7rem;
+  border-radius: 12px 12px 2px 12px;
+  background: var(--accent-soft, rgba(120, 140, 255, 0.14));
+}
+
+.noda-turn-assistant .noda-turn-body {
+  max-width: 100%;
+}
+
+.noda-turn-body > * {
+  margin: 0;
+}
+
+.noda-turn-body > * + * {
+  margin-top: 0.4rem;
+}
+
+.noda-text {
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+/* Tool use is a footnote to the prose, not a card competing with it. */
+.noda-activity {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.noda-activity-dot {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+
+.noda-activity-running .noda-activity-dot {
+  background: var(--warning, #d19a2f);
+  animation: noda-pulse 1.2s ease-in-out infinite;
+}
+
+.noda-activity-completed .noda-activity-dot {
+  background: var(--success, #3f9a5a);
+}
+
+.noda-activity-failed .noda-activity-dot {
+  background: var(--danger);
+}
+
+.noda-activity-note {
+  color: var(--danger);
+}
+
+/* The live status line — present while working, gone from the transcript. */
+.noda-status {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.noda-status-spinner {
+  width: 0.7rem;
+  height: 0.7rem;
+  border: 2px solid var(--line);
+  border-top-color: var(--muted);
+  border-radius: 50%;
+  flex: none;
+  animation: noda-spin 0.8s linear infinite;
+}
+
+.noda-status-pct {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.75rem;
+}
+
+.noda-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-weight: 500;
+}
+
+.noda-thinking {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.noda-error {
+  color: var(--danger);
+  font-size: 0.85rem;
+}
+
+@keyframes noda-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes noda-pulse {
+  50% {
+    opacity: 0.35;
+  }
 }

@@ -715,6 +715,26 @@ describe('middleware', () => {
   })
 })
 
+describe('threads', () => {
+  it('reports the first write discarded outside a thread', async () => {
+    const warnings: string[] = []
+    const { runtime } = setup({ onWarning: (message) => warnings.push(message) })
+
+    const created = await runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { title: 'x' },
+      { principal },
+    )
+
+    // Same action, no thread binding — a cron, a job, or a button that called
+    // the action directly instead of sending it through a thread.
+    await runtime.invoke('notes.run', { id: created.output.note.id }, { principal })
+
+    expect(warnings.filter((warning) => warning.includes('outside a thread'))).toHaveLength(1)
+    expect(warnings.find((warning) => warning.includes('outside a thread'))).toContain('notes.run')
+  })
+})
+
 describe('resume', () => {
   it('decides what a client gets, and says which it is', () => {
     // First join: nothing to resume from.

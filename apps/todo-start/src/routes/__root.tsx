@@ -2,6 +2,8 @@ import { HeadContent, Scripts, createRootRoute } from '@tanstack/react-router'
 import { NodaProvider } from '@noda/react'
 import { useState, type ReactNode } from 'react'
 import { createTodoClient } from '../noda/client'
+import { ChatPanel } from '../components/ChatPanel'
+import { ThreadSelectionProvider } from '../components/ThreadSelection'
 import appCss from '../styles.css?url'
 
 export const Route = createRootRoute({
@@ -26,7 +28,16 @@ function RootDocument({ children }: { children: ReactNode }) {
         <HeadContent />
       </head>
       <body>
-        <NodaProvider client={client}>{children}</NodaProvider>
+        <NodaProvider client={client}>
+          {/* The panel is app furniture, not page content: a run started on the
+              list is still worth watching after navigating to its detail. */}
+          <ThreadSelectionProvider>
+            <div className="workspace">
+              <div className="workspace-main">{children}</div>
+              <ChatPanel />
+            </div>
+          </ThreadSelectionProvider>
+        </NodaProvider>
         <Scripts />
       </body>
     </html>

@@ -2,7 +2,7 @@ import { defineApp, scope, type Middleware } from '@noda/core'
 import { RuntimeError } from '@noda/core'
 import { sessionPlugin } from '../session/plugin'
 import { createTodosPlugin } from '../todos/plugin'
-import { fakeInference } from './inference'
+import { inference } from './inference'
 
 /**
  * Every mutation, in order, with what it cost. Illustrative but not throwaway:
@@ -49,7 +49,7 @@ const requireSession: Middleware = async (ctx, next) => {
 }
 
 export const app = defineApp({
-  plugins: [sessionPlugin, createTodosPlugin({ inference: fakeInference })],
+  plugins: [sessionPlugin, createTodosPlugin({ inference })],
 
   middleware: [
     auditMutations,

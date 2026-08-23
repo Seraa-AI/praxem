@@ -143,6 +143,8 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
           let todo: Todo = started.todo
 
           const progressId = ctx.thread.partId()
+          const answerId = ctx.thread.partId()
+          let answered = false
           await ctx.thread.write(
             todoParts.progress(
               { todoId: todo.id, progress: 0.05, message: 'Starting task' },
@@ -157,18 +159,27 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
             for await (const chunk of validatedChunks(source)) {
               ctx.signal.throwIfAborted()
 
-              if (chunk.type === 'progress') {
-                // One part updated in place, so the thread shows a moving bar
-                // rather than a wall of progress rows.
-                await ctx.thread.write(
-                  todoParts.progress(
-                    { todoId: todo.id, progress: chunk.progress, message: chunk.message },
-                    { id: progressId },
-                  ),
-                )
+              if (chunk.type === 'text') {
+                // The model's own words, appended as they arrive. This is the
+                // run: what the thread is *for*, and the thing a card would
+                // have flattened into a status line.
+                await ctx.thread.text(chunk.delta, { id: answerId })
+                answered = true
+              } else if (chunk.type === 'progress') {
+                // Only meaningful before the first word arrives. One part
+                // updated in place, and transient, so it leaves no trace.
+                if (!answered) {
+                  await ctx.thread.write(
+                    todoParts.progress(
+                      { todoId: todo.id, progress: chunk.progress, message: chunk.message },
+                      { id: progressId },
+                    ),
+                  )
+                }
               } else {
+                // For the Todo record, not the thread — the thread already has
+                // the full answer above.
                 summary = chunk.summary
-                await ctx.thread.write(todoParts.result({ todoId: todo.id, summary }))
               }
             }
           } catch (error) {

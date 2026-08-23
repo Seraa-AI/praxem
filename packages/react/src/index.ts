@@ -8,4 +8,6 @@ export { useAction, useCollection, useConnection, useResource, useThread } from 
 export type { ThreadStatus, UseActionResult, UseCollectionResult, UseThreadResult } from './hooks'
 
 export { PartRenderer, definePartRenderers } from './parts'
+export { ThreadView } from './thread-view'
+export type { ThreadMessageLike, ThreadViewProps } from './thread-view'
 export type { PartRendererProps, PartRenderers } from './parts'

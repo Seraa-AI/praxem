@@ -297,6 +297,7 @@ export class Runtime {
       signal: controller.signal,
       trace,
       thread: options.thread,
+      actionId,
     })
 
     const facilities = action.context ? await action.context(env) : {}
@@ -651,6 +652,8 @@ export class Runtime {
       signal: AbortSignal
       trace: TraceMeta
       thread?: { threadId: string; messageId: string } | undefined
+      /** Names the invocation in warnings — e.g. a write discarded outside a thread. */
+      actionId?: string
     },
   ): RuntimeEnv {
     const stores = () =>
@@ -667,7 +670,12 @@ export class Runtime {
       stores: { forCurrentPlugin: stores },
       thread: call.thread
         ? this.threadWriter(call.thread.threadId, call.thread.messageId)
-        : nullThreadWriter(),
+        : nullThreadWriter((message) =>
+            (this.options.onWarning ?? defaultWarning)(
+              call.actionId ? `${call.actionId}: ${message}` : message,
+              call.actionId ? { actionId: call.actionId } : {},
+            ),
+          ),
       invoke: async (actionId, input) => {
         const result = await this.invoke(actionId, input, {
           principal: call.principal,
