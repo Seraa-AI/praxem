@@ -1,6 +1,8 @@
 import {
   createHttpHandler,
   createMemoryBackplane,
+  createMemoryIdempotencyStore,
+  createMemoryOutbox,
   createMemoryThreadStore,
   createRuntime,
   createThreadRuntime,
@@ -29,10 +31,14 @@ export function getNoda(): RuntimeBundle {
 
   const runtime = createRuntime({
     app,
-    // Swap both for Redis-backed implementations to go multi-process: the
-    // thread store becomes a Redis Stream, the backplane a Redis subscriber.
+    // Swap these for Redis-backed implementations to go multi-process: the
+    // thread store becomes a Redis Stream, the backplane a Redis subscriber,
+    // and the outbox is written in the same transaction as the mutation.
     backplane: createMemoryBackplane(),
     threads: createMemoryThreadStore(),
+    outbox: createMemoryOutbox(),
+    // Repeated request keys execute once. In memory here; Redis SET NX later.
+    idempotency: createMemoryIdempotencyStore(),
   })
 
   const bundle: RuntimeBundle = {

@@ -108,12 +108,20 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
     drain,
     start(intervalMs = 1000) {
       timer ??= setInterval(() => void drain(), intervalMs)
-      // Never hold the process open for a poll loop.
-      timer.unref?.()
+      // Never hold the process open for a poll loop. `setInterval` returns a
+      // number under DOM typings and a Timeout under Node, so this is a
+      // capability check rather than a platform assumption.
+      unrefIfPossible(timer)
     },
     stop() {
       if (timer) clearInterval(timer)
       timer = undefined
     },
   }
+}
+
+function unrefIfPossible(timer: unknown): void {
+  if (typeof timer !== 'object' || timer === null || !('unref' in timer)) return
+  const unref = timer.unref
+  if (typeof unref === 'function') unref.call(timer)
 }

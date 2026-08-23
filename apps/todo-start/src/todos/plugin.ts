@@ -106,6 +106,25 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
         },
       }),
 
+      /**
+       * Marking a Todo as started is its own committed transition, not a
+       * side-effect of the run. Under the default projection an invocation's
+       * changes are held until it succeeds, so a `status: 'running'` written
+       * inside `execute` would never reach another client — it belongs to an
+       * invocation that has not finished. Committing it separately is what the
+       * runners note prescribes: canonical `running` is a transition with its
+       * own recovery semantics, not a progress event in disguise.
+       */
+      start: action({
+        describe: 'Mark a Todo as started.',
+        input: z.object({ todo: resourceRef('todo') }),
+        output: z.object({ todo: TodoSchema }),
+        returns: { todo: 'todo' },
+        execute: async (input, ctx) => ({
+          todo: await ctx.store.todos.update(input.todo.id, { status: 'running' }),
+        }),
+      }),
+
       execute: action.with(threadContext(todoParts)).with(inference)({
         describe: 'Execute a Todo and narrate the work as it happens.',
         input: z.object({ todo: resourceRef('todo') }),
@@ -115,9 +134,12 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
           const existing = await ctx.store.todos.get(input.todo.id)
           if (!existing) throw new Error(`No todo with id ${input.todo.id}`)
 
-          // Ordinary domain code. The status change reaches every subscribed
-          // client without this action publishing anything (brief §9).
-          let todo: Todo = await ctx.store.todos.update(existing.id, { status: 'running' })
+          // A nested invocation is a separate commit boundary, so this reaches
+          // subscribers now rather than when the whole run finishes.
+          const started = (await ctx.invoke('todos.start', { todo: input.todo })) as {
+            todo: Todo
+          }
+          let todo: Todo = started.todo
 
           const progressId = ctx.thread.partId()
           await ctx.thread.write(

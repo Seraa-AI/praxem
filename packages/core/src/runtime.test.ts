@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import type { ServerFrame } from '@noda/protocol'
 import { defineAction } from './action'
-import type { ServerFrame } from '@noda/protocol'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import { createMemoryIdempotencyStore } from './idempotency'
 import { createContextProvider, threadContext } from './context'
@@ -509,7 +508,11 @@ describe('commit-safe delivery', () => {
     })
 
     // The write commits and the caller succeeds, even though nobody can be told.
-    const created = await runtime.invoke<{ note: Note }>('notes.create', { title: 'x' }, { principal })
+    const created = await runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { title: 'x' },
+      { principal },
+    )
     expect(created.output.note.id).toBe('note_1')
     await runtime.drainProjections()
     expect(delivered).toHaveLength(0)
@@ -556,7 +559,11 @@ describe('idempotency', () => {
     const key = 'create:same-name'
 
     await runtime.invoke('notes.create', { title: 'x' }, { principal, requestKey: key })
-    await runtime.invoke('notes.create', { title: 'y' }, { principal: { orgId: 'other' }, requestKey: key })
+    await runtime.invoke(
+      'notes.create',
+      { title: 'y' },
+      { principal: { orgId: 'other' }, requestKey: key },
+    )
 
     const all = await runtime.list('note', {}, { principal })
     expect(all.items).toHaveLength(2)
@@ -566,7 +573,9 @@ describe('idempotency', () => {
     const runtime = withKeys()
     const options = { principal, requestKey: 'slow' }
 
-    const inFlight = runtime.invoke('notes.run', { id: 'note_missing' }, options).catch(() => 'failed')
+    const inFlight = runtime
+      .invoke('notes.run', { id: 'note_missing' }, options)
+      .catch(() => 'failed')
     await expect(runtime.invoke('notes.run', { id: 'note_missing' }, options)).rejects.toThrow(
       /already in flight/,
     )

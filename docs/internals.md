@@ -388,7 +388,7 @@ The reference app wires all three in one file, `apps/todo-start/src/server/vite-
 
 Not a wishlist — these are the specific things that make current behaviour wrong or unsafe, each already argued in `docs/ideas/`:
 
-1. **Commit-safe projection.** No outbox; `on-commit` publishes uncommitted-in-the-invocation-sense state. Blocks any background execution.
+1. **Durability is in-memory.** The outbox and idempotency store are interfaces with memory implementations: delivery is retryable within a process, not across a restart. Redis makes them real, and the interfaces exist so that changes no caller.
 2. **Versions are per-entity only.** There is no snapshot cursor, so the HTTP-read-then-join handoff still has a gap where a mutation between the read and the join is missed.
 3. **Authorization.** `topic.join` checks nothing; `Principal` is a stub and nothing consults it.
 4. **Schema versioning.** A suspended thread plus a deploy makes a log that fails on replay.
