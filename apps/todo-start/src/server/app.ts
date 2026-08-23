@@ -1,4 +1,4 @@
-import { defineApp, unless, type Middleware } from '@noda/core'
+import { defineApp, scope, type Middleware } from '@noda/core'
 import { RuntimeError } from '@noda/core'
 import { sessionPlugin } from '../session/plugin'
 import { createTodosPlugin } from '../todos/plugin'
@@ -53,10 +53,11 @@ export const app = defineApp({
 
   middleware: [
     auditMutations,
-    // Default-protect with a named exemption, rather than opting each plugin in
-    // — a new plugin arrives protected, and this list answers "what is
-    // reachable without a session?" in one place.
-    unless(({ pluginId }) => pluginId === 'session', requireSession),
+    // Everything needs a session except the plugin you would need one to reach.
+    // Written as an exemption rather than an opt-in, so a plugin added next
+    // month arrives protected and this line stays the answer to "what is
+    // reachable without a session?"
+    scope(requireSession, { except: [sessionPlugin] }),
   ],
 })
 

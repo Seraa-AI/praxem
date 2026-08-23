@@ -4,7 +4,7 @@ import type { ServerFrame } from '@noda/protocol'
 import { defineAction } from './action'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import { createMemoryIdempotencyStore } from './idempotency'
-import { unless, type Middleware } from './middleware'
+import { scope, type Middleware } from './middleware'
 import { createContextProvider, threadContext } from './context'
 import { definePart } from './part'
 import { defineApp, definePlugin } from './plugin'
@@ -633,7 +633,7 @@ describe('middleware', () => {
         ],
         // The rule every plugin is behind, except the one that would have to be
         // reachable in order to sign in.
-        middleware: [unless(({ pluginId }) => pluginId === 'session', requireSession)],
+        middleware: [scope(requireSession, { except: [sessions] })],
       }),
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
@@ -655,6 +655,20 @@ describe('middleware', () => {
     await expect(
       runtime.invoke('session.whoami', undefined, { principal: { orgId: 'test', userId: 'u1' } }),
     ).resolves.toBeDefined()
+  })
+
+  it('refuses at boot when a scope names a plugin that is not installed', () => {
+    const orphan = definePlugin({ id: 'removed-last-week' })
+    const passthrough: Middleware<any> = (_ctx, next) => next()
+
+    expect(() =>
+      defineApp({
+        plugins: [definePlugin({ id: 'kept' })],
+        // A rename or a removal leaves an exemption that silently covers
+        // nothing, which is worse than an error nobody can miss.
+        middleware: [scope(passthrough, { except: [orphan] })],
+      }),
+    ).toThrow(/scoped to plugin "removed-last-week", which is not in this app/)
   })
 
   it('sees the plugin store, so an ownership check can load what it guards', async () => {

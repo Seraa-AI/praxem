@@ -68,7 +68,8 @@ and streamed. `ctx.inference` is whatever the **application** injected — the r
 has no idea what it is.
 
 For how it works inside, read [docs/internals.md](./docs/internals.md). For why it
-is shaped this way, read [docs/ideas](./docs/ideas/README.md).
+is shaped this way, read [docs/ideas](./docs/ideas/README.md). For what is not
+done yet, read [TODO.md](./TODO.md).
 
 ## Invariants worth keeping
 

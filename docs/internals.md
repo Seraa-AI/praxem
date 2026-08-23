@@ -423,18 +423,24 @@ cannot cover the plugin that creates sessions, and a health check has to answer
 before anyone has one:
 
 ```ts
-middleware: [audit, unless(({ pluginId }) => pluginId === 'session', requireSession)]
+middleware: [audit, scope(requireSession, { except: [sessionPlugin] })]
 ```
 
-`when` and `unless` take a predicate over the invocation, so a rule can key off
-plugin, action id, effect, or whether it is an action or a discovery read.
+Plugins are named **by reference**, not by id string, which buys three things a
+predicate does not: renaming the plugin's id follows automatically, deleting the
+plugin stops it compiling, and `defineApp` rejects a scope naming a plugin that
+is not installed — so an exemption left behind after a removal is a startup error
+rather than a rule that silently covers nothing.
 
-Scoping this way rather than registering the rule on each protected plugin
-inverts the default in the right direction: a plugin added next month arrives
-**protected**, and the exemption list answers "what is reachable without a
-session?" in one place. Exemptions live where the app is assembled for the same
-reason — a plugin that could declare itself exempt would be a plugin granting
-itself permission.
+Writing it as an exemption rather than an opt-in keeps the default safe: a plugin
+added next month arrives **protected**, and this line stays the answer to "what is
+reachable without a session?"
+
+Exemptions live where the app is assembled for the same reason — a plugin that
+could declare itself exempt would be a plugin granting itself permission.
+
+`when` and `unless` remain as the escape hatch, for rules that key off an effect,
+a discovery read, or an action id pattern rather than a plugin.
 
 Two more properties worth knowing:
 

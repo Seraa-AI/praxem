@@ -7,6 +7,7 @@ import type { Resource, ResourceFactory } from './resource'
 import { createResourceFactory } from './resource'
 import type { StoreRecord } from './store'
 import type { Middleware } from './middleware'
+import { scopedPlugins } from './middleware'
 import type { TopicBuilder, TopicRecord } from './topics'
 
 export type ResourceRecord = Record<string, Resource<any, any, any>>
@@ -252,6 +253,17 @@ export function defineApp<const Plugins extends readonly AnyPlugin[]>(
     for (const topic of Object.values(plugin.topics) as TopicBuilder<any, any>[]) {
       if (topics[topic.name]) throw new Error(`Duplicate topic name: ${topic.name}`)
       topics[topic.name] = topic
+    }
+  }
+
+  // A scope naming a plugin that is not installed covers nothing, silently.
+  // Far more likely to be a rename or a removal than an intention.
+  const installed = new Set(definition.plugins.map((plugin) => plugin.id))
+  for (const layer of definition.middleware ?? []) {
+    for (const id of scopedPlugins(layer)) {
+      if (!installed.has(id)) {
+        throw new Error(`Middleware is scoped to plugin "${id}", which is not in this app`)
+      }
     }
   }
 

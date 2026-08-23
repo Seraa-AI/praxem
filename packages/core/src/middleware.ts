@@ -68,29 +68,12 @@ export function chainMiddleware<Facilities extends object>(
 }
 
 /**
- * Apply middleware only to invocations that match.
+ * Apply middleware only to invocations matching a predicate.
  *
- * The case that forces this is authentication: a rule like "every call needs a
- * session" belongs to the whole app, but the plugin that *creates* sessions
- * cannot be behind it, and neither can a health check. Registering the rule
- * per plugin instead would invert the default — every new plugin would arrive
- * unprotected until someone remembered it — which is the wrong way round for a
- * security rule.
- *
- * ```ts
- * defineApp({
- *   plugins: [sessionPlugin, todosPlugin, billingPlugin],
- *   middleware: [
- *     audit,
- *     unless(({ pluginId }) => pluginId === 'session', requireSession),
- *   ],
- * })
- * ```
- *
- * Exemptions live where the app is assembled, deliberately. A plugin that could
- * declare itself exempt would be a plugin granting itself permission, and the
- * list would no longer answer "what is reachable without a session?" — which is
- * a question somebody eventually has to answer precisely.
+ * The escape hatch, for rules that key off something other than which plugin is
+ * being called — an effect, a discovery read, an action id pattern. For the
+ * common case of "everywhere except these plugins", use `scope`, which names
+ * plugins by reference rather than by string.
  */
 export function when<Facilities extends object>(
   matches: (invocation: InvocationMeta) => boolean,
@@ -106,4 +89,72 @@ export function unless<Facilities extends object>(
   ...middleware: readonly Middleware<Facilities>[]
 ): Middleware<Facilities> {
   return when((invocation) => !matches(invocation), ...middleware)
+}
+
+/** Attached to a scoped middleware so `defineApp` can check the names resolve. */
+export const SCOPED_PLUGINS = Symbol.for('noda.scopedPlugins')
+
+export interface ScopeOptions {
+  /** Only these plugins. */
+  only?: readonly { id: string }[]
+  /** Everything except these. */
+  except?: readonly { id: string }[]
+}
+
+export interface ScopedMiddleware<Facilities extends object> extends Middleware<Facilities> {
+  readonly [SCOPED_PLUGINS]: readonly string[]
+}
+
+/**
+ * Apply middleware to some plugins, naming them by reference.
+ *
+ * ```ts
+ * defineApp({
+ *   plugins: [sessionPlugin, todosPlugin, billingPlugin],
+ *   middleware: [audit, scope(requireSession, { except: [sessionPlugin] })],
+ * })
+ * ```
+ *
+ * Three properties, each of which a predicate on a plugin id string gives up:
+ *
+ *  - **Refactor-safe.** The plugin is a value. Rename its id and this follows;
+ *    delete the plugin and this stops compiling.
+ *  - **Checked at boot.** `defineApp` rejects a scope naming a plugin that is
+ *    not installed, so an exemption left behind after a plugin was removed is a
+ *    startup error rather than a rule that silently covers nothing.
+ *  - **Reads in one direction.** "requireSession, except sessionPlugin" —
+ *    rather than a predicate the reader has to invert in their head.
+ *
+ * The default stays the safe one either way: with `except`, a plugin added next
+ * month arrives covered, and the exemption list is the answer to "what is
+ * reachable without a session?"
+ *
+ * Exemptions belong here, where the app is assembled, rather than on the plugin.
+ * A plugin that could declare itself exempt would be a plugin granting itself
+ * permission.
+ */
+export function scope<Facilities extends object>(
+  middleware: Middleware<Facilities>,
+  options: ScopeOptions,
+): ScopedMiddleware<Facilities> {
+  const only = options.only?.map((plugin) => plugin.id)
+  const except = options.except?.map((plugin) => plugin.id) ?? []
+
+  const scoped: Middleware<Facilities> = (ctx, next) => {
+    const { pluginId } = ctx.invocation
+    if (except.includes(pluginId)) return next()
+    if (only && !only.includes(pluginId)) return next()
+    return middleware(ctx, next)
+  }
+
+  return Object.defineProperty(scoped, SCOPED_PLUGINS, {
+    value: [...(only ?? []), ...except],
+    enumerable: false,
+  }) as ScopedMiddleware<Facilities>
+}
+
+/** The plugin ids a middleware was scoped to, if any. Used by `defineApp`. */
+export function scopedPlugins(middleware: Middleware<any>): readonly string[] {
+  const scoped = middleware as Partial<ScopedMiddleware<any>>
+  return scoped[SCOPED_PLUGINS] ?? []
 }
