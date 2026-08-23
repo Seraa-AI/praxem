@@ -63,7 +63,7 @@ export type {
 } from './plugin'
 
 // Middleware (auth and every other check that wraps an invocation)
-export { chainMiddleware } from './middleware'
+export { chainMiddleware, unless, when } from './middleware'
 export type { InvocationMeta, Middleware, MiddlewareContext } from './middleware'
 
 // Context composition (brief §4). Inference is NOT here — it is injected by the

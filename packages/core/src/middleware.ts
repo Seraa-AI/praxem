@@ -66,3 +66,44 @@ export function chainMiddleware<Facilities extends object>(
     run,
   )
 }
+
+/**
+ * Apply middleware only to invocations that match.
+ *
+ * The case that forces this is authentication: a rule like "every call needs a
+ * session" belongs to the whole app, but the plugin that *creates* sessions
+ * cannot be behind it, and neither can a health check. Registering the rule
+ * per plugin instead would invert the default — every new plugin would arrive
+ * unprotected until someone remembered it — which is the wrong way round for a
+ * security rule.
+ *
+ * ```ts
+ * defineApp({
+ *   plugins: [sessionPlugin, todosPlugin, billingPlugin],
+ *   middleware: [
+ *     audit,
+ *     unless(({ pluginId }) => pluginId === 'session', requireSession),
+ *   ],
+ * })
+ * ```
+ *
+ * Exemptions live where the app is assembled, deliberately. A plugin that could
+ * declare itself exempt would be a plugin granting itself permission, and the
+ * list would no longer answer "what is reachable without a session?" — which is
+ * a question somebody eventually has to answer precisely.
+ */
+export function when<Facilities extends object>(
+  matches: (invocation: InvocationMeta) => boolean,
+  ...middleware: readonly Middleware<Facilities>[]
+): Middleware<Facilities> {
+  return (ctx, next) =>
+    matches(ctx.invocation) ? chainMiddleware(middleware, ctx, next)() : next()
+}
+
+/** `when`, inverted: run everywhere except where this matches. */
+export function unless<Facilities extends object>(
+  matches: (invocation: InvocationMeta) => boolean,
+  ...middleware: readonly Middleware<Facilities>[]
+): Middleware<Facilities> {
+  return when((invocation) => !matches(invocation), ...middleware)
+}

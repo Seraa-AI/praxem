@@ -4,7 +4,7 @@ import type { ServerFrame } from '@noda/protocol'
 import { defineAction } from './action'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import { createMemoryIdempotencyStore } from './idempotency'
-import type { Middleware } from './middleware'
+import { unless, type Middleware } from './middleware'
 import { createContextProvider, threadContext } from './context'
 import { definePart } from './part'
 import { defineApp, definePlugin } from './plugin'
@@ -596,6 +596,65 @@ describe('middleware', () => {
     expect(result.output.note.id).toBe('from-cache')
     // Short-circuited, so nothing was stored.
     expect((await runtime.list('note', {}, { principal })).items).toEqual([])
+  })
+
+  it('scopes a rule to some plugins without opting each one in', async () => {
+    const requireSession: Middleware<any> = async (ctx, next) => {
+      if (!ctx.principal.userId) throw new RuntimeError('unauthorized', 'needs a session')
+      return next()
+    }
+
+    const sessions = definePlugin({
+      id: 'session',
+      actions: {
+        whoami: defineAction({
+          effect: 'read',
+          output: z.object({ orgId: z.string() }),
+          execute: (_input, ctx) => ({ orgId: ctx.principal.orgId }),
+        }),
+      },
+    })
+
+    const runtime = createRuntime({
+      app: defineApp({
+        plugins: [
+          sessions,
+          definePlugin({
+            id: 'notes',
+            store: createNoteStore,
+            resources: (resource) => ({
+              note: resource({
+                schema: NoteSchema,
+                key: 'id',
+                list: async (_input, ctx) => ({ items: await ctx.store.notes.list() }),
+              }),
+            }),
+          }),
+        ],
+        // The rule every plugin is behind, except the one that would have to be
+        // reachable in order to sign in.
+        middleware: [unless(({ pluginId }) => pluginId === 'session', requireSession)],
+      }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+
+    const anonymous = { orgId: 'test' }
+
+    // Exempt: reachable with no session.
+    await expect(
+      runtime.invoke('session.whoami', undefined, { principal: anonymous }),
+    ).resolves.toBeDefined()
+
+    // Everything else is protected without being opted in, which is what keeps
+    // a plugin added next month from arriving unguarded.
+    await expect(runtime.list('note', {}, { principal: anonymous })).rejects.toThrow(
+      /needs a session/,
+    )
+    await expect(
+      runtime.invoke('session.whoami', undefined, { principal: { orgId: 'test', userId: 'u1' } }),
+    ).resolves.toBeDefined()
   })
 
   it('sees the plugin store, so an ownership check can load what it guards', async () => {

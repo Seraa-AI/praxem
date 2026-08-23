@@ -1,4 +1,6 @@
-import { defineApp, type Middleware } from '@noda/core'
+import { defineApp, unless, type Middleware } from '@noda/core'
+import { RuntimeError } from '@noda/core'
+import { sessionPlugin } from '../session/plugin'
 import { createTodosPlugin } from '../todos/plugin'
 import { fakeInference } from './inference'
 
@@ -35,9 +37,27 @@ const auditMutations: Middleware = async (ctx, next) => {
  * The app graph. `typeof app` is the single source the client infers actions,
  * resources and parts from — no parallel client declaration (idea doc §5).
  */
+/**
+ * The rule every plugin should be behind — except the one that would have to be
+ * reachable in order to sign in.
+ */
+const requireSession: Middleware = async (ctx, next) => {
+  if (!ctx.principal.userId) {
+    throw new RuntimeError('unauthorized', `${ctx.invocation.id} requires a session`)
+  }
+  return next()
+}
+
 export const app = defineApp({
-  plugins: [createTodosPlugin({ inference: fakeInference })],
-  middleware: [auditMutations],
+  plugins: [sessionPlugin, createTodosPlugin({ inference: fakeInference })],
+
+  middleware: [
+    auditMutations,
+    // Default-protect with a named exemption, rather than opting each plugin in
+    // — a new plugin arrives protected, and this list answers "what is
+    // reachable without a session?" in one place.
+    unless(({ pluginId }) => pluginId === 'session', requireSession),
+  ],
 })
 
 export type TodoApp = typeof app

@@ -416,7 +416,27 @@ cannot time a call, attach a trace, log what an action decided, release a lock i
 a `finally`, or return a cached result — and each of those arrives shortly after
 authorization does.
 
-Two properties worth knowing:
+### Scoping a rule
+
+An app-wide rule usually has principled exceptions — "every call needs a session"
+cannot cover the plugin that creates sessions, and a health check has to answer
+before anyone has one:
+
+```ts
+middleware: [audit, unless(({ pluginId }) => pluginId === 'session', requireSession)]
+```
+
+`when` and `unless` take a predicate over the invocation, so a rule can key off
+plugin, action id, effect, or whether it is an action or a discovery read.
+
+Scoping this way rather than registering the rule on each protected plugin
+inverts the default in the right direction: a plugin added next month arrives
+**protected**, and the exemption list answers "what is reachable without a
+session?" in one place. Exemptions live where the app is assembled for the same
+reason — a plugin that could declare itself exempt would be a plugin granting
+itself permission.
+
+Two more properties worth knowing:
 
 - **Denial is a throw.** An action that must not run must not be able to continue
   by accident, and a thrown `RuntimeError` already carries a code the transports
