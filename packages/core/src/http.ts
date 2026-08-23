@@ -6,8 +6,13 @@ import { RuntimeError } from './runtime'
 
 /** What an action call reports back about the resources it touched. */
 export type WireChange =
-  | { kind: 'updated'; resource: { type: string; id: string }; data: unknown }
-  | { kind: 'deleted'; resource: { type: string; id: string } }
+  | {
+      kind: 'updated'
+      resource: { type: string; id: string }
+      data: unknown
+      version?: string | number
+    }
+  | { kind: 'deleted'; resource: { type: string; id: string }; version?: string | number }
   | { kind: 'collection'; collection: string }
 
 /**
@@ -73,8 +78,17 @@ function wireChanges(changes: Change[]): WireChange[] {
     change.kind === 'collection'
       ? { kind: 'collection', collection: change.collection }
       : change.kind === 'deleted'
-        ? { kind: 'deleted', resource: change.ref }
-        : { kind: 'updated', resource: change.ref, data: change.data },
+        ? {
+            kind: 'deleted',
+            resource: change.ref,
+            ...(change.version !== undefined ? { version: change.version } : {}),
+          }
+        : {
+            kind: 'updated',
+            resource: change.ref,
+            data: change.data,
+            ...(change.version !== undefined ? { version: change.version } : {}),
+          },
   )
 }
 

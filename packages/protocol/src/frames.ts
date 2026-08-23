@@ -11,6 +11,12 @@ export interface ResourceRefWire {
 /** Ordered position in a thread's event log — a Redis Stream id in the Redis backplane. */
 export type Cursor = string
 
+/**
+ * Monotonic per resource identity. Not comparable across resources, and not
+ * necessarily a number — an `updatedAt` timestamp orders correctly as a string.
+ */
+export type ResourceVersion = string | number
+
 // ---------------------------------------------------------------------------
 // Thread events (carried inside thread.event frames)
 // ---------------------------------------------------------------------------
@@ -62,8 +68,8 @@ export type OutboundPart =
 export type ServerFrame =
   | { t: 'topic.ready'; topic: Topic; cursor?: Cursor }
   | { t: 'thread.event'; threadId: string; cursor: Cursor; event: ThreadEvent }
-  | { t: 'resource.updated'; resource: ResourceRefWire; data: unknown }
-  | { t: 'resource.deleted'; resource: ResourceRefWire }
+  | { t: 'resource.updated'; resource: ResourceRefWire; data: unknown; version?: ResourceVersion }
+  | { t: 'resource.deleted'; resource: ResourceRefWire; version?: ResourceVersion }
   | { t: 'collection.invalidated'; collection: string; key?: string }
   | { t: 'error'; code: ErrorCode; message: string; topic?: Topic }
 

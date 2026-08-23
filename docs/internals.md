@@ -304,7 +304,9 @@ resolved    Map<name, unknown[]>                memoised dereference
 
 **Collections are deliberately dumb.** `invalidateCollection` marks stale; it never guesses membership. The client answers staleness with a canonical HTTP read. Noda does not know whether a changed Todo still belongs in "pending todos", and does not try.
 
-> **Sharp edge.** Entities carry no version. `applyChanges` (HTTP) and `applyFrame` (socket) both write, and a slow HTTP response can overwrite a newer socket update. The design notes call for monotonic versions with tombstones; not implemented.
+**Versions.** A resource declares where its version lives (`defineResource({ version })`), defaulting to a `version` field then `updatedAt`. The runtime reads it when a store mutation is recorded, and it rides on both transports — the socket frame and the action response. `writeEntity` then applies a strict monotonic rule: older or equal is ignored, so a slow HTTP response can no longer overwrite a newer live update. Deletes leave a tombstone carrying the version they died at, so a stale update cannot resurrect an entity while a genuinely newer one still can.
+
+A resource that declares no version and has no `updatedAt` keeps last-write-wins. That is a deliberate fallback rather than an oversight: versioning something with no monotonic field would mean inventing one.
 
 ---
 
@@ -358,7 +360,7 @@ The reference app wires all three in one file, `apps/todo-start/src/server/vite-
 Not a wishlist — these are the specific things that make current behaviour wrong or unsafe, each already argued in `docs/ideas/`:
 
 1. **Commit-safe projection.** No outbox; `on-commit` publishes uncommitted-in-the-invocation-sense state. Blocks any background execution.
-2. **Resource versions.** Two writers, no ordering, last write wins.
+2. **Versions are per-entity only.** There is no snapshot cursor, so the HTTP-read-then-join handoff still has a gap where a mutation between the read and the join is missed.
 3. **Authorization.** `topic.join` checks nothing; `Principal` is a stub and nothing consults it.
 4. **Schema versioning.** A suspended thread plus a deploy makes a log that fails on replay.
 5. **Resource envelopes in action output.** Reads normalize nothing, which is why `useResource({ load })` exists.

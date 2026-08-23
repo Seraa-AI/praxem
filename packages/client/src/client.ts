@@ -134,8 +134,9 @@ export class Client<A extends App<any>> {
    */
   private applyChanges(changes: WireChange[] | undefined): void {
     for (const change of changes ?? []) {
-      if (change.kind === 'updated') this.cache.writeEntity(change.resource, change.data)
-      else if (change.kind === 'deleted') this.cache.deleteEntity(change.resource)
+      if (change.kind === 'updated')
+        this.cache.writeEntity(change.resource, change.data, change.version)
+      else if (change.kind === 'deleted') this.cache.deleteEntity(change.resource, change.version)
       else this.cache.invalidateCollection(change.collection)
     }
   }
@@ -307,10 +308,10 @@ export class Client<A extends App<any>> {
   private applyFrame(frame: ServerFrame): void {
     switch (frame.t) {
       case 'resource.updated':
-        this.cache.writeEntity(frame.resource, frame.data)
+        this.cache.writeEntity(frame.resource, frame.data, frame.version)
         break
       case 'resource.deleted':
-        this.cache.deleteEntity(frame.resource)
+        this.cache.deleteEntity(frame.resource, frame.version)
         break
       case 'collection.invalidated':
         this.cache.invalidateCollection(frame.collection)

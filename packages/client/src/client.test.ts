@@ -59,6 +59,69 @@ describe('normalized cache', () => {
   })
 })
 
+describe('monotonic reconciliation', () => {
+  it('ignores a write that is older than what is held', () => {
+    const cache = new NormalizedCache()
+    cache.writeEntity(ref, todo('running'), 5)
+
+    // The race this exists for: a slow HTTP response carrying v4 arriving
+    // after the socket already delivered v5.
+    cache.writeEntity(ref, todo('pending'), 4)
+
+    expect(cache.getEntity<{ status: string }>(ref)?.status).toBe('running')
+    expect(cache.versionOf(ref)).toBe(5)
+  })
+
+  it('ignores a duplicate of the version already held', () => {
+    const cache = new NormalizedCache()
+    const seen: unknown[] = []
+    cache.writeEntity(ref, todo('running'), 5)
+    cache.onEntity(ref, () => seen.push(cache.getEntity(ref)))
+
+    // Both transports carry the same committed version; whichever is second
+    // must not re-render every subscriber.
+    cache.writeEntity(ref, todo('running'), 5)
+    expect(seen).toHaveLength(0)
+  })
+
+  it('applies a newer write', () => {
+    const cache = new NormalizedCache()
+    cache.writeEntity(ref, todo('pending'), 4)
+    cache.writeEntity(ref, todo('completed'), 5)
+
+    expect(cache.getEntity<{ status: string }>(ref)?.status).toBe('completed')
+  })
+
+  it('orders string versions, so updatedAt works without a counter', () => {
+    const cache = new NormalizedCache()
+    cache.writeEntity(ref, todo('running'), '2026-08-23T10:00:01.000Z')
+    cache.writeEntity(ref, todo('pending'), '2026-08-23T10:00:00.000Z')
+
+    expect(cache.getEntity<{ status: string }>(ref)?.status).toBe('running')
+  })
+
+  it('keeps last-write-wins for a resource with no version', () => {
+    const cache = new NormalizedCache()
+    cache.writeEntity(ref, todo('running'))
+    cache.writeEntity(ref, todo('pending'))
+
+    expect(cache.getEntity<{ status: string }>(ref)?.status).toBe('pending')
+  })
+
+  it('will not let a stale update resurrect a deleted entity', () => {
+    const cache = new NormalizedCache()
+    cache.writeEntity(ref, todo('running'), 5)
+    cache.deleteEntity(ref, 6)
+
+    cache.writeEntity(ref, todo('running'), 5)
+    expect(cache.getEntity(ref)).toBeUndefined()
+
+    // A genuinely newer version is a recreation, and does come back.
+    cache.writeEntity(ref, todo('pending'), 7)
+    expect(cache.getEntity<{ status: string }>(ref)?.status).toBe('pending')
+  })
+})
+
 describe('thread reducer', () => {
   it('replaces a part written under the same id', () => {
     let state = emptyThreadState()

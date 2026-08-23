@@ -51,9 +51,11 @@ export function boundStoreOf(value: unknown): BoundStore | undefined {
 // ChangeSet — what one invocation touched
 // ---------------------------------------------------------------------------
 
+export type ResourceVersion = string | number
+
 export type Change =
-  | { kind: 'updated'; ref: ResourceRef; data: unknown }
-  | { kind: 'deleted'; ref: ResourceRef }
+  | { kind: 'updated'; ref: ResourceRef; data: unknown; version?: ResourceVersion }
+  | { kind: 'deleted'; ref: ResourceRef; version?: ResourceVersion }
   | { kind: 'collection'; collection: string; key?: string }
 
 export class ChangeSet {
@@ -70,8 +72,13 @@ export class ChangeSet {
     for (const listener of this.listeners) listener(change)
   }
 
-  updated(ref: ResourceRef, data: unknown): void {
-    const change: Change = { kind: 'updated', ref, data }
+  updated(ref: ResourceRef, data: unknown, version?: ResourceVersion): void {
+    const change: Change = {
+      kind: 'updated',
+      ref,
+      data,
+      ...(version !== undefined ? { version } : {}),
+    }
     this.resources.set(`${ref.type}:${ref.id}`, change)
     this.announce(change)
   }
@@ -110,8 +117,15 @@ export interface StoreRegistry {
   forCurrentPlugin(): StoreRecord
 }
 
+/** Reads an entity's version, given its resource type. Supplied by the runtime. */
+export type VersionLookup = (resourceType: string, entity: unknown) => ResourceVersion | undefined
+
 /** Wraps one plugin store record so every mutation records into `changeSet`. */
-export function trackStores(stores: StoreRecord, changeSet: ChangeSet): StoreRecord {
+export function trackStores(
+  stores: StoreRecord,
+  changeSet: ChangeSet,
+  versionOf: VersionLookup = () => undefined,
+): StoreRecord {
   const tracked: StoreRecord = {}
 
   for (const [name, store] of Object.entries(stores)) {
@@ -120,13 +134,17 @@ export function trackStores(stores: StoreRecord, changeSet: ChangeSet): StoreRec
       tracked[name] = store
       continue
     }
-    tracked[name] = wrap(bound, changeSet)
+    tracked[name] = wrap(bound, changeSet, versionOf)
   }
 
   return tracked
 }
 
-function wrap(bound: BoundStore, changeSet: ChangeSet): ResourceStore<any, any, any, any> {
+function wrap(
+  bound: BoundStore,
+  changeSet: ChangeSet,
+  versionOf: VersionLookup,
+): ResourceStore<any, any, any, any> {
   const { impl, resourceType, collection, key } = bound
   const keyOf = (entity: unknown): string => String((entity as Record<string, unknown>)[key])
 
@@ -135,13 +153,21 @@ function wrap(bound: BoundStore, changeSet: ChangeSet): ResourceStore<any, any, 
     list: (query) => impl.list(query),
     async create(data) {
       const entity = await impl.create(data)
-      changeSet.updated({ type: resourceType, id: keyOf(entity) }, entity)
+      changeSet.updated(
+        { type: resourceType, id: keyOf(entity) },
+        entity,
+        versionOf(resourceType, entity),
+      )
       changeSet.invalidated(collection)
       return entity
     },
     async update(id, patch) {
       const entity = await impl.update(id, patch)
-      changeSet.updated({ type: resourceType, id: keyOf(entity) }, entity)
+      changeSet.updated(
+        { type: resourceType, id: keyOf(entity) },
+        entity,
+        versionOf(resourceType, entity),
+      )
       return entity
     },
     async delete(id) {

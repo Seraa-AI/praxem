@@ -226,6 +226,7 @@ export class Runtime {
         t: 'resource.updated',
         resource: change.ref,
         data: change.data,
+        ...(change.version !== undefined ? { version: change.version } : {}),
       })
       return
     }
@@ -233,6 +234,7 @@ export class Runtime {
       await this.publish(this.topics.resource(change.ref.type, change.ref.id), {
         t: 'resource.deleted',
         resource: change.ref,
+        ...(change.version !== undefined ? { version: change.version } : {}),
       })
       return
     }
@@ -276,7 +278,11 @@ export class Runtime {
     },
   ): RuntimeEnv {
     const stores = () =>
-      trackStores((plugin.store?.({ principal: call.principal }) ?? {}) as StoreRecord, changeSet)
+      trackStores(
+        (plugin.store?.({ principal: call.principal }) ?? {}) as StoreRecord,
+        changeSet,
+        (type, entity) => this.app.resources[type]?.versionOf(entity),
+      )
 
     return {
       principal: call.principal,

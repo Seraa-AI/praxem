@@ -1,4 +1,4 @@
-import type { ResourceRefWire } from '@noda/protocol'
+import type { ResourceRefWire, ResourceVersion } from '@noda/protocol'
 
 /**
  * Apollo-style normalized entity cache (brief §10). Resources have stable
@@ -20,8 +20,19 @@ export interface CollectionState {
 
 type Listener = () => void
 
+interface EntityEntry {
+  value: unknown
+  version: ResourceVersion | undefined
+}
+
 export class NormalizedCache {
-  private readonly entities = new Map<EntityKey, unknown>()
+  private readonly entities = new Map<EntityKey, EntityEntry>()
+  /**
+   * Deleted identities, with the version at which they died. Kept so a slow
+   * update that predates the delete cannot resurrect an entity; a genuinely
+   * newer version still can.
+   */
+  private readonly tombstones = new Map<EntityKey, ResourceVersion | undefined>()
   /**
    * Resolved collections, cached by name. `useSyncExternalStore` compares
    * snapshots by identity, so returning a freshly mapped array on every read
@@ -34,20 +45,52 @@ export class NormalizedCache {
   private readonly collectionListeners = new Map<string, Set<Listener>>()
 
   getEntity<T>(ref: ResourceRefWire): T | undefined {
-    return this.entities.get(entityKey(ref)) as T | undefined
+    return this.entities.get(entityKey(ref))?.value as T | undefined
   }
 
-  /** Replace one canonical entity; every component reading it re-renders. */
-  writeEntity(ref: ResourceRefWire, data: unknown): void {
+  /** The version currently held, if the resource carries one. */
+  versionOf(ref: ResourceRefWire): ResourceVersion | undefined {
+    return this.entities.get(entityKey(ref))?.version
+  }
+
+  /**
+   * Replace one canonical entity, if the incoming write is newer.
+   *
+   * Both transports write here — an action response and a socket projection —
+   * and they race. Without versions the loser is whichever arrives last, which
+   * is how a slow HTTP response overwrites a newer live update. With versions
+   * the rule is simply monotonic: older or equal is ignored.
+   *
+   * A resource that declares no version has no such protection and keeps
+   * last-write-wins.
+   */
+  writeEntity(ref: ResourceRefWire, data: unknown, version?: ResourceVersion): void {
     const key = entityKey(ref)
-    if (Object.is(this.entities.get(key), data)) return
-    this.entities.set(key, data)
+
+    if (this.tombstones.has(key)) {
+      const diedAt = this.tombstones.get(key)
+      // Unknown death version means we cannot prove this write is newer.
+      if (!isNewer(version, diedAt)) return
+      this.tombstones.delete(key)
+    }
+
+    const current = this.entities.get(key)
+    if (current) {
+      if (!isNewer(version, current.version)) {
+        // Identical payloads are common and harmless; a stale one is dropped.
+        if (version !== undefined && current.version !== undefined) return
+        if (Object.is(current.value, data)) return
+      }
+    }
+
+    this.entities.set(key, { value: data, version })
     this.dropResolved(key)
     this.notify(this.entityListeners.get(key))
   }
 
-  deleteEntity(ref: ResourceRefWire): void {
+  deleteEntity(ref: ResourceRefWire, version?: ResourceVersion): void {
     const key = entityKey(ref)
+    this.tombstones.set(key, version ?? this.entities.get(key)?.version)
     if (!this.entities.delete(key)) return
     this.dropResolved(key)
     this.notify(this.entityListeners.get(key))
@@ -74,13 +117,16 @@ export class NormalizedCache {
     const refs: EntityKey[] = []
     for (const entity of entities) {
       const ref = { type, id: keyOf(entity) }
-      this.entities.set(entityKey(ref), entity)
+      // Through writeEntity, so a snapshot cannot undo a newer live update.
+      this.writeEntity(ref, entity)
       refs.push(entityKey(ref))
     }
     this.collections.set(name, { refs, stale: false })
     this.resolved.delete(name)
     this.notify(this.collectionListeners.get(name))
-    for (const key of refs) this.notify(this.entityListeners.get(key))
+    // Entity listeners were already notified by writeEntity, and only for the
+    // entities that actually changed. Notifying again here would re-render
+    // every row of a list on every refetch.
   }
 
   /**
@@ -107,8 +153,8 @@ export class NormalizedCache {
 
     const entities: unknown[] = []
     for (const key of state.refs) {
-      const entity = this.entities.get(key)
-      if (entity !== undefined) entities.push(entity)
+      const entry = this.entities.get(key)
+      if (entry !== undefined) entities.push(entry.value)
     }
     this.resolved.set(name, entities)
     return entities as T[]
@@ -143,4 +189,19 @@ export class NormalizedCache {
     if (!listeners) return
     for (const listener of [...listeners]) listener()
   }
+}
+
+/**
+ * Strictly newer, and only when both sides are comparable. An unversioned write
+ * against a versioned entry cannot be ordered, so it is treated as not newer
+ * and falls through to the identity check.
+ */
+function isNewer(
+  incoming: ResourceVersion | undefined,
+  current: ResourceVersion | undefined,
+): boolean {
+  if (incoming === undefined) return current === undefined
+  if (current === undefined) return true
+  if (typeof incoming === typeof current) return incoming > current
+  return Number(incoming) > Number(current)
 }

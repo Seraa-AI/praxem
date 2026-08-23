@@ -7,6 +7,7 @@ export type {
   OutboundMessage,
   OutboundPart,
   ResourceRefWire,
+  ResourceVersion,
   ServerFrame,
   ThreadEvent,
   ThreadRole,

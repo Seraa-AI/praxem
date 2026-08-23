@@ -12,7 +12,13 @@ export type {
 } from './action'
 
 export { defineResource, refKey, refOf } from './resource'
-export type { Resource, ResourceDefinition, ResourceEntity, ResourceRef } from './resource'
+export type {
+  Resource,
+  ResourceDefinition,
+  ResourceEntity,
+  ResourceRef,
+  VersionSource,
+} from './resource'
 
 export { definePart } from './part'
 export type {

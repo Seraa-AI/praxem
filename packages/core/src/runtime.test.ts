@@ -262,6 +262,16 @@ describe('http handler', () => {
 })
 
 describe('projection', () => {
+  it('carries the resource version, read from where the resource declares it', async () => {
+    const { runtime, frames } = setup()
+    await runtime.invoke('notes.create', { title: 'first' }, { principal })
+
+    const updated = frames.find(([, frame]) => frame.t === 'resource.updated')?.[1]
+    // NoteSchema has no version or updatedAt field, so there is nothing to read.
+    expect(updated).toMatchObject({ t: 'resource.updated' })
+    expect(updated && 'version' in updated ? updated.version : undefined).toBeUndefined()
+  })
+
   it('publishes a resource snapshot and invalidates its collection on create', async () => {
     const { runtime, frames } = setup()
     await runtime.invoke('notes.create', { title: 'first' }, { principal })
