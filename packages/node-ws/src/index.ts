@@ -1,3 +1,6 @@
+export { createNodeMiddleware, sendWebResponse, toWebRequest } from './http'
+export type { NodeRequestOptions } from './http'
+
 import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
 import type { Principal, Runtime, ThreadRuntime } from '@noda/core'

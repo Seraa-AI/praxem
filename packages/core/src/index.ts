@@ -116,8 +116,8 @@ export type {
   RuntimeOptions,
 } from './runtime'
 
-export { createHttpHandler } from './http'
-export type { HttpHandlerOptions, WireChange } from './http'
+export { createHttpHandler, createRouteHandlers } from './http'
+export type { HttpHandlerOptions, RouteHandlers, RouteInput, WireChange } from './http'
 
 export { Session, createSession } from './session'
 export type { SessionOptions } from './session'

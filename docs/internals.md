@@ -459,11 +459,32 @@ a middleware returns instead of calling `next()` becomes the result.
 
 Three portable seams, which is what makes the framework host-agnostic:
 
-- `createHttpHandler(runtime, { prefix })` — takes a web `Request`, returns a `Response`. Mounts anywhere: a Vite middleware, a Next route, a Nest controller, a Bun server.
+- `createRouteHandlers(runtime, { prefix })` — `{ GET, POST, handler }`, each taking a web `Request` and returning a `Response`. Mounted by the host, in the host's own way:
+
+```ts
+// TanStack Start — src/routes/api.$.tsx
+export const Route = createFileRoute('/api/$')({
+  server: { handlers: { GET: ({ request }) => noda.GET(request), POST: ... } },
+})
+
+// Next — app/api/[...noda]/route.ts
+export const { GET, POST } = noda
+
+// Hono
+app.all('/api/*', (c) => noda.handler(c.req.raw))
+
+// Express or Nest
+app.use('/api', createNodeMiddleware(noda.handler, { prefix: '/api' }))
+```
+
+`GET`/`POST` accept either a `Request` or `{ request }`, because hosts disagree about which they hand a route and a wrapper for that is noise. `createHttpHandler` is still there underneath for hosts that route by pattern rather than method.
+
 - `createNodeWebSocket({ runtime, threads })` — exposes both `attach(server)` and `handleUpgrade(req, socket, head)`, so it can either own a server or share one it does not control.
 - `Session` — all socket logic, no socket. The adapter supplies `send`.
 
-The reference app wires all three in one file, `apps/todo-start/src/server/vite-plugin.ts`, which is the only place in the app that touches Node HTTP.
+The reference app mounts HTTP as an ordinary server route (`src/routes/api.$.tsx`). Its Vite plugin now does one thing only — the WebSocket upgrade — because that is the one part a route file cannot do: an upgrade is negotiated on the server object before any router sees the request.
+
+`@noda/node-ws` also exports `toWebRequest`, `sendWebResponse` and `createNodeMiddleware`, so a host built on Express, Connect, Nest or Fastify converts at the edge instead of hand-rolling the same three details — a stripped mount path, array headers, and a body that has to be consumed before the request is built.
 
 > **Trap, learned the hard way.** TanStack Start reserves `src/client.ts` and `src/server.ts` as its own entry points. A file at `src/client.ts` gets imported _instead of_ Start's hydration entry — every module loads, no error appears, and React never mounts. The Noda client lives at `src/noda/client.ts` for that reason.
 

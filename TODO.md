@@ -64,11 +64,6 @@ undocumented and unguarded. Needs stating, plus reserved prefixes.
 
 ## Asked for, not yet built
 
-**Route handlers instead of a Vite plugin.** Functions a host mounts in its own
-route file — GET and POST taking a `Request` — so Noda works in a TanStack Start
-server route, a Next route handler, a Hono route or a Nest controller with no
-bundler plugin. The Vite plugin becomes one example rather than the way in.
-
 **Streaming and thread management.** Text deltas rather than accumulated
 snapshots where it matters, thread lifecycle (list, archive, resume), a thread
 handler slot so a message without a command has somewhere to go, and backpressure

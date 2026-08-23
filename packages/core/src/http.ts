@@ -138,3 +138,45 @@ function json(body: unknown, status = 200): Response {
     headers: { 'content-type': 'application/json' },
   })
 }
+
+/**
+ * Handlers a host mounts in its own route file.
+ *
+ * Hosts disagree about what they hand a route: TanStack Start passes
+ * `{ request }`, Next and Hono pass the `Request` itself. Accepting either means
+ * the same export drops into any of them without a wrapper:
+ *
+ * ```ts
+ * // TanStack Start — src/routes/api.$.ts
+ * export const Route = createFileRoute('/api/$')({
+ *   server: { handlers: noda },
+ * })
+ *
+ * // Next — app/api/[...noda]/route.ts
+ * export const { GET, POST } = noda
+ *
+ * // Hono
+ * app.all('/api/*', (c) => noda.handler(c.req.raw))
+ * ```
+ *
+ * A bundler plugin is not required for any of this — Noda is a function that
+ * takes a `Request` and returns a `Response`, and mounting it is the host's job.
+ */
+export interface RouteHandlers {
+  GET: (input: RouteInput) => Promise<Response>
+  POST: (input: RouteInput) => Promise<Response>
+  /** The same dispatcher, for hosts that route by pattern rather than method. */
+  handler: (request: Request) => Promise<Response>
+}
+
+export type RouteInput = Request | { request: Request }
+
+export function createRouteHandlers(
+  runtime: Runtime,
+  options: HttpHandlerOptions = {},
+): RouteHandlers {
+  const handler = createHttpHandler(runtime, options)
+  const dispatch = (input: RouteInput) => handler(input instanceof Request ? input : input.request)
+
+  return { GET: dispatch, POST: dispatch, handler }
+}

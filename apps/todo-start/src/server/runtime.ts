@@ -1,5 +1,6 @@
 import {
   createHttpHandler,
+  createRouteHandlers,
   createMemoryBackplane,
   createMemoryIdempotencyStore,
   createMemoryOutbox,
@@ -17,7 +18,8 @@ import { app } from './app'
 interface RuntimeBundle {
   runtime: ReturnType<typeof createRuntime>
   threads: ReturnType<typeof createThreadRuntime>
-  http: ReturnType<typeof createHttpHandler>
+  /** Mountable by any host — see `routes/api.$.tsx`. */
+  routes: ReturnType<typeof createRouteHandlers>
 }
 
 declare global {
@@ -44,7 +46,7 @@ export function getNoda(): RuntimeBundle {
   const bundle: RuntimeBundle = {
     runtime,
     threads: createThreadRuntime(runtime),
-    http: createHttpHandler(runtime, {
+    routes: createRouteHandlers(runtime, {
       prefix: '/api',
       principal: (request) => principalFor(request),
       onError: (error) => console.error('[noda:http]', error),
