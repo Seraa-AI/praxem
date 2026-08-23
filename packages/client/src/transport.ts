@@ -1,4 +1,4 @@
-import type { WireChange } from '@noda/core'
+import type { ResourceEnvelope, WireChange } from '@noda/core'
 import type { ClientFrame, ServerFrame, Topic } from '@noda/protocol'
 import { decodeServerFrame, encodeFrame } from '@noda/protocol'
 
@@ -11,10 +11,11 @@ export interface HttpTransport {
   ): Promise<ActionResponse>
 }
 
-/** An action's result plus the resource changes it produced. */
+/** An action's result, the changes it produced, and the resources it returned. */
 export interface ActionResponse {
   data: unknown
   changes?: WireChange[]
+  resources?: ResourceEnvelope[]
 }
 
 export interface HttpTransportOptions {
@@ -38,11 +39,16 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
       const body = (await response.json()) as {
         data?: unknown
         changes?: WireChange[]
+        resources?: ResourceEnvelope[]
         error?: { code: string; message: string }
       }
       if (body.error) throw new ActionCallError(body.error.code, body.error.message)
       if (!response.ok) throw new ActionCallError('internal', `Request failed (${response.status})`)
-      return { data: body.data, ...(body.changes ? { changes: body.changes } : {}) }
+      return {
+        data: body.data,
+        ...(body.changes ? { changes: body.changes } : {}),
+        ...(body.resources ? { resources: body.resources } : {}),
+      }
     },
   }
 }

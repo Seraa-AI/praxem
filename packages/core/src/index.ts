@@ -4,6 +4,7 @@ export type {
   Action,
   ActionDefinition,
   ActionEffect,
+  ReturnsDeclaration,
   ActionFactory,
   ActionInputOf,
   ActionOutputOf,
@@ -87,7 +88,13 @@ export type { Backplane, Subscription } from './backplane'
 
 // Runtime and hosts (brief §11, §12, §15)
 export { Runtime, RuntimeError, createRuntime } from './runtime'
-export type { ActionManifestEntry, InvokeOptions, InvokeResult, RuntimeOptions } from './runtime'
+export type {
+  ActionManifestEntry,
+  InvokeOptions,
+  InvokeResult,
+  ResourceEnvelope,
+  RuntimeOptions,
+} from './runtime'
 
 export { createHttpHandler } from './http'
 export type { HttpHandlerOptions, WireChange } from './http'

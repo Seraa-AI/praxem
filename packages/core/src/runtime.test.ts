@@ -73,11 +73,13 @@ function buildApp() {
         effect: 'read',
         input: z.object({ status: z.string().optional() }).optional(),
         output: z.array(NoteSchema),
+        returns: 'note',
         execute: (_input, ctx) => ctx.store.notes.list(),
       }),
       create: action({
         input: z.object({ title: z.string().min(1) }),
         output: z.object({ note: NoteSchema }),
+        returns: { note: 'note' },
         execute: async (input, ctx) => ({ note: await ctx.store.notes.create(input) }),
       }),
       run: action.with(threadContext(parts)).with(inference)({
@@ -156,6 +158,57 @@ describe('actions', () => {
   it('rejects unknown actions', async () => {
     const { runtime } = setup()
     await expect(runtime.invoke('notes.nope', {}, { principal })).rejects.toThrow(/Unknown action/)
+  })
+})
+
+describe('resource envelopes', () => {
+  it('lifts a whole-output resource, with its version', async () => {
+    const { runtime } = setup()
+    await runtime.invoke('notes.create', { title: 'first' }, { principal })
+
+    const result = await runtime.invoke('notes.list', undefined, { principal })
+    expect(result.resources).toEqual([{ type: 'note', id: 'note_1', data: expect.any(Object) }])
+  })
+
+  it('lifts named output properties', async () => {
+    const { runtime } = setup()
+    const result = await runtime.invoke('notes.create', { title: 'x' }, { principal })
+
+    expect(result.resources).toEqual([
+      { type: 'note', id: 'note_1', data: { id: 'note_1', title: 'x', status: 'pending' } },
+    ])
+  })
+
+  it('extracts nothing when an action declares no returns', async () => {
+    const { runtime } = setup()
+    await runtime.invoke('notes.create', { title: 'x' }, { principal })
+    const result = await runtime.invoke('notes.run', { id: 'note_1' }, { principal })
+
+    // notes.run mutates and reports through the ChangeSet, but declares no
+    // returns, so nothing is lifted out of its output.
+    expect(result.resources).toEqual([])
+    expect(result.changes.length).toBeGreaterThan(0)
+  })
+
+  it('refuses at boot when returns names a resource that does not exist', () => {
+    expect(() =>
+      defineApp({
+        plugins: [
+          definePlugin({
+            id: 'typo',
+            resources: { note: defineResource({ schema: NoteSchema, key: 'id' }) },
+            actions: {
+              read: defineAction({
+                effect: 'read',
+                output: NoteSchema,
+                returns: 'notes',
+                execute: () => ({ id: '1', title: 't', status: 'p' }),
+              }),
+            },
+          }),
+        ],
+      }),
+    ).toThrow(/declares returns: "notes", which is not a resource/)
   })
 })
 

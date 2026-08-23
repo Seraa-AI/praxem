@@ -39,6 +39,7 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
         effect: 'read',
         input: z.object({ status: TodoStatusSchema.optional() }).optional(),
         output: z.array(TodoSchema),
+        returns: 'todo',
         execute: (input, ctx) => ctx.store.todos.list(input),
       }),
 
@@ -47,6 +48,7 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
         effect: 'read',
         input: z.object({ todo: resourceRef('todo') }),
         output: TodoSchema,
+        returns: 'todo',
         execute: async (input, ctx) => {
           const todo = await ctx.store.todos.get(input.todo.id)
           if (!todo) throw new Error(`No todo with id ${input.todo.id}`)
@@ -61,6 +63,7 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
           description: z.string().max(2000).optional(),
         }),
         output: z.object({ todo: TodoSchema }),
+        returns: { todo: 'todo' },
         execute: async (input, ctx) => {
           // Each Todo gets the thread its execution will be narrated in.
           const todo = await ctx.store.todos.create({
@@ -76,6 +79,7 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
         describe: 'Execute a Todo and narrate the work as it happens.',
         input: z.object({ todo: resourceRef('todo') }),
         output: z.object({ todo: TodoSchema, summary: z.string() }),
+        returns: { todo: 'todo' },
         execute: async (input, ctx) => {
           const existing = await ctx.store.todos.get(input.todo.id)
           if (!existing) throw new Error(`No todo with id ${input.todo.id}`)

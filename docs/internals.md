@@ -182,8 +182,8 @@ const ctx = {
 
 **Back out**
 
-13. `http.ts:71` — `wireChanges` converts the ChangeSet into `WireChange[]` and the response is `{ data, changes }`.
-14. `client.ts:135` — `applyChanges` folds those into the cache: updated → `writeEntity`, deleted → `deleteEntity`, collection → `invalidateCollection`. This is what keeps an HTTP-only client correct with no socket at all.
+13. `http.ts` — `wireChanges` converts the ChangeSet into `WireChange[]`, and `envelopesFrom` lifts out whatever the action declared with `returns`. The response is `{ data, changes, resources }`.
+14. `client.ts` — `applyChanges` folds the ChangeSet into the cache (updated → `writeEntity`, deleted → `deleteEntity`, collection → `invalidateCollection`), and `applyResources` normalizes the envelopes. Between them, an HTTP-only client stays correct with no socket at all — and a **read** stays live, which a ChangeSet alone cannot do because a read mutates nothing.
 15. Cache listeners fire → `useSyncExternalStore` re-renders whatever was subscribed.
 
 ---
@@ -363,10 +363,9 @@ Not a wishlist — these are the specific things that make current behaviour wro
 2. **Versions are per-entity only.** There is no snapshot cursor, so the HTTP-read-then-join handoff still has a gap where a mutation between the read and the join is missed.
 3. **Authorization.** `topic.join` checks nothing; `Principal` is a stub and nothing consults it.
 4. **Schema versioning.** A suspended thread plus a deploy makes a log that fails on replay.
-5. **Resource envelopes in action output.** Reads normalize nothing, which is why `useResource({ load })` exists.
-6. **Discovery.** `defineResource` is identity plus schema — no `list`, `search`, `resolve`, or cursor.
-7. **Plugin id uniqueness**, and reserved-name checks once the client becomes an SDK surface.
-8. **The AI-facing surface.** No tool exposure, no approval flow. Deliberately unbuilt: the tool shape must not be invented before a real agent is on the other end, since Vercel AI SDK and Mastra both take schema objects rather than JSON Schema, and guessing a format would put a vendor's shape inside a framework that does not own inference.
+5. **Discovery.** `defineResource` is identity plus schema — no `list`, `search`, `resolve`, or cursor.
+6. **Plugin id uniqueness**, and reserved-name checks once the client becomes an SDK surface.
+7. **The AI-facing surface.** No tool exposure, no approval flow. Deliberately unbuilt: the tool shape must not be invented before a real agent is on the other end, since Vercel AI SDK and Mastra both take schema objects rather than JSON Schema, and guessing a format would put a vendor's shape inside a framework that does not own inference.
 
 ---
 

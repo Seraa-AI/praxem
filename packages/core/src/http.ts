@@ -48,13 +48,14 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
         const actionId = decodeURIComponent(path.slice('/actions/'.length))
         const body = await readJson(request)
         const principal = await resolvePrincipal(request)
-        const { output, changes } = await runtime.invoke(actionId, body, {
+        const { output, changes, resources } = await runtime.invoke(actionId, body, {
           principal,
           signal: request.signal,
         })
-        // The ChangeSet travels with the response: a client with no socket
-        // (or one that has not joined the topic yet) still updates its cache.
-        return json({ data: output, changes: wireChanges(changes) })
+        // The ChangeSet travels with the response, so a client with no socket
+        // still updates its cache; `resources` does the same for reads, which
+        // mutate nothing and therefore produce no ChangeSet.
+        return json({ data: output, changes: wireChanges(changes), resources })
       }
 
       return json({ error: { code: 'not_found', message: `No route for ${path}` } }, 404)

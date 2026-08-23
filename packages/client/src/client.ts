@@ -1,4 +1,5 @@
 import type {
+  ResourceEnvelope,
   WireChange,
   ActionInputOf,
   ActionOutputOf,
@@ -70,8 +71,11 @@ export interface ThreadHandle {
 }
 
 export interface CollectionSource<T> {
-  /** Resource type whose entities the collection holds. */
-  type: string
+  /**
+   * Resource type whose entities the collection holds. Unnecessary when the
+   * action declares `returns` — the envelopes say what came back.
+   */
+  type?: string | undefined
   /** Action that returns the canonical list. */
   action: string
   input?: unknown | undefined
@@ -100,6 +104,7 @@ export class Client<A extends App<any>> {
         async (input: unknown, callOptions?: { signal?: AbortSignal }) => {
           const response = await this.options.http.call(actionId, input, callOptions)
           this.applyChanges(response.changes)
+          this.applyResources(response.resources)
           return response.data
         },
     })
@@ -142,8 +147,24 @@ export class Client<A extends App<any>> {
   }
 
   /**
-   * Store an entity a read returned. Reads produce no ChangeSet — nothing was
-   * mutated — so the caller names the resource type its payload belongs to.
+   * Normalize the resources an action declared it returns. This is what makes a
+   * read live: the entities land in the cache under their identities, so the
+   * next `useResource` finds them and every later projection updates them.
+   */
+  private applyResources(resources: ResourceEnvelope[] | undefined): void {
+    for (const envelope of resources ?? []) {
+      this.cache.writeEntity(
+        { type: envelope.type, id: envelope.id },
+        envelope.data,
+        envelope.version,
+      )
+    }
+  }
+
+  /**
+   * Store an entity a read returned, for an action that declares no `returns`.
+   * Prefer `returns` — this is the escape hatch, and the caller has to know the
+   * resource type itself.
    */
   normalize<Type extends keyof ResourcesOf<A> & string>(
     type: Type,
@@ -187,9 +208,23 @@ export class Client<A extends App<any>> {
       const response = await this.options.http.call(source.action, source.input)
       this.applyChanges(response.changes)
       const data = response.data as T[]
+
+      // Envelopes already carry identity and version, so an action that
+      // declares `returns` needs no `type` or `keyOf` from the caller.
+      const envelopes = response.resources ?? []
+      if (envelopes.length > 0 && !source.type) {
+        this.cache.writeCollectionRefs(
+          name,
+          envelopes.map((envelope) => ({ type: envelope.type, id: envelope.id })),
+        )
+        this.applyResources(envelopes)
+        return data
+      }
+
       const keyOf =
         source.keyOf ?? ((entity: T) => String((entity as Record<string, unknown>)['id']))
-      this.cache.writeCollection(name, source.type, data, (entity) => keyOf(entity as T))
+      this.cache.writeCollection(name, source.type ?? '', data, (entity) => keyOf(entity as T))
+      this.applyResources(envelopes)
       return data
     }
 

@@ -13,7 +13,9 @@ function TodoListPage() {
 
   // Canonical read over HTTP; entities land in the normalized cache and the
   // collection keeps only their keys.
-  const todos = useCollection<Todo>('todos.list', { type: 'todo', action: 'todos.list' })
+  // No `type` needed: todos.list declares `returns: 'todo'`, so the response
+  // carries identified envelopes and the cache normalizes them itself.
+  const todos = useCollection<Todo>('todos.list', { action: 'todos.list' })
   const createTodo = useAction<TodoApp, 'todos.create'>('todos.create')
 
   const submit = async (event: React.FormEvent) => {

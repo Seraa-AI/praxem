@@ -36,10 +36,35 @@ export interface ActionDefinition<
    * key off — properties of the work, not hints for a model.
    */
   effect?: ActionEffect
+  /**
+   * Which parts of this action's output are resources, so the client can
+   * normalize them by identity instead of treating the result as an opaque blob.
+   *
+   * ```ts
+   * returns: 'todo'                                    // the output is a Todo, or Todos
+   * returns: { todo: 'todo' }                          // output.todo is a Todo
+   * returns: { document: 'document', notes: 'note' }   // one read, several types
+   * ```
+   *
+   * A mutation reports its writes through the ChangeSet already; this is what
+   * gives a READ the same treatment, since a read changes nothing and therefore
+   * produces no ChangeSet to piggyback on.
+   *
+   * Deliberately explicit: the runtime never scans a payload looking for things
+   * that resemble resources, because guessing wrong means writing a stranger's
+   * object into the cache under a real identity.
+   */
+  returns?: ReturnsDeclaration
   execute: (input: ActionInput<In>, ctx: ActionContext<Facilities>) => Result | Promise<Result>
 }
 
 export type ActionEffect = 'read' | 'mutate'
+
+/**
+ * Either the whole output is one resource type, or named output properties map
+ * to resource types. Arrays are handled in both forms.
+ */
+export type ReturnsDeclaration = string | Record<string, string>
 
 export type ActionInput<In> = In extends StandardSchemaV1 ? InferOut<In> : undefined
 

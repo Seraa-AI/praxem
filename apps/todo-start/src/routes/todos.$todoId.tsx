@@ -16,6 +16,8 @@ function TodoDetailPage() {
   const todo = useResource<TodoApp, 'todo'>({
     type: 'todo',
     id: todoId,
+    // todos.get declares `returns: 'todo'`, so calling it is enough — the
+    // entity lands in the cache on the way back.
     load: (client) => client.actions['todos.get']({ todo: { type: 'todo', id: todoId } }),
   })
   const deleteTodo = useAction<TodoApp, 'todos.delete'>('todos.delete')

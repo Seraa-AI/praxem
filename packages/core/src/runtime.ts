@@ -6,7 +6,13 @@ import type { PartRecord } from './part'
 import type { Principal, RuntimeEnv, TraceMeta } from './context'
 import type { ThreadStore, ThreadWrite, ThreadWriter } from './thread'
 import type { TopicScheme } from './topics'
-import { ChangeSet, trackStores, type Change, type StoreRecord } from './store'
+import {
+  ChangeSet,
+  trackStores,
+  type Change,
+  type ResourceVersion,
+  type StoreRecord,
+} from './store'
 import { defaultTopicScheme } from './topics'
 import { nullThreadWriter } from './thread'
 import { validate, ValidationError } from './schema'
@@ -62,6 +68,16 @@ export interface InvokeResult<T = unknown> {
   output: T
   /** What the invocation touched — already projected by the time this returns. */
   changes: ReturnType<ChangeSet['changes']>
+  /** Resources found in the output, for a client to normalize by identity. */
+  resources: ResourceEnvelope[]
+}
+
+/** One resource lifted out of an action's output, with its identity attached. */
+export interface ResourceEnvelope {
+  type: string
+  id: string
+  version?: ResourceVersion
+  data: unknown
 }
 
 /** One action, described for a caller (brief §5, §18). */
@@ -178,7 +194,11 @@ export class Runtime {
     }
 
     if (projection === 'on-success') await this.project(changeSet)
-    return { output: output as T, changes: changeSet.changes() }
+    return {
+      output: output as T,
+      changes: changeSet.changes(),
+      resources: this.envelopesFrom(action, output),
+    }
   }
 
   /**
@@ -212,6 +232,54 @@ export class Runtime {
       )
       return output
     }
+  }
+
+  /**
+   * Lift the resources an action declared out of its output.
+   *
+   * Only what `returns` names is extracted. Nothing is inferred from the shape
+   * of the payload — a heuristic that writes anything resource-shaped into the
+   * cache is a heuristic that eventually writes the wrong object under a real
+   * identity.
+   */
+  private envelopesFrom(action: Action<any, any, any, any>, output: unknown): ResourceEnvelope[] {
+    const declaration = action.returns
+    if (!declaration || output === undefined || output === null) return []
+
+    if (typeof declaration === 'string') return this.envelopesOf(declaration, output)
+
+    if (typeof output !== 'object') return []
+    const record = output as Record<string, unknown>
+
+    return Object.entries(declaration).flatMap(([property, type]) =>
+      this.envelopesOf(type, record[property]),
+    )
+  }
+
+  /** One value or an array of them, each resolved against its resource. */
+  private envelopesOf(type: string, value: unknown): ResourceEnvelope[] {
+    if (value === undefined || value === null) return []
+
+    const resource = this.app.resources[type]
+    if (!resource) return []
+
+    const entities = Array.isArray(value) ? value : [value]
+
+    return entities.flatMap((entity): ResourceEnvelope[] => {
+      if (!entity || typeof entity !== 'object') return []
+      const id = (entity as Record<string, unknown>)[resource.key]
+      if (typeof id !== 'string' && typeof id !== 'number') return []
+
+      const version = resource.versionOf(entity)
+      return [
+        {
+          type,
+          id: String(id),
+          ...(version !== undefined ? { version } : {}),
+          data: entity,
+        },
+      ]
+    })
   }
 
   /** Publish everything the invocation touched (brief §9). */

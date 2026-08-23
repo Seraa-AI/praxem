@@ -118,6 +118,11 @@ export function definePlugin<
   }
 }
 
+function returnedTypes(declaration: Action<any, any, any, any>['returns']): string[] {
+  if (!declaration) return []
+  return typeof declaration === 'string' ? [declaration] : Object.values(declaration)
+}
+
 function assign(target: object, field: string, value: string): void {
   Object.defineProperty(target, field, { value, enumerable: true, writable: false })
 }
@@ -211,6 +216,19 @@ export function defineApp<const Plugins extends readonly AnyPlugin[]>(
     for (const topic of Object.values(plugin.topics) as TopicBuilder<any, any>[]) {
       if (topics[topic.name]) throw new Error(`Duplicate topic name: ${topic.name}`)
       topics[topic.name] = topic
+    }
+  }
+
+  // Resources are collected above, so this runs once everything is registered:
+  // a `returns` naming a resource that does not exist is a typo, and the boot
+  // is the last honest moment to say so.
+  for (const action of Object.values(actions)) {
+    for (const type of returnedTypes(action.returns)) {
+      if (!resources[type]) {
+        throw new Error(
+          `Action "${action.id}" declares returns: "${type}", which is not a resource in this app`,
+        )
+      }
     }
   }
 

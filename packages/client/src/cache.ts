@@ -139,6 +139,13 @@ export class NormalizedCache {
     this.notify(this.collectionListeners.get(name))
   }
 
+  /** Set membership from refs the server already identified. */
+  writeCollectionRefs(name: string, refs: ResourceRefWire[]): void {
+    this.collections.set(name, { refs: refs.map(entityKey), stale: false })
+    this.resolved.delete(name)
+    this.notify(this.collectionListeners.get(name))
+  }
+
   /**
    * Resolve a collection's references into entities. The same array instance is
    * returned until something it references changes, so React can compare it by
