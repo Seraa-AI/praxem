@@ -121,7 +121,10 @@ export function defineResource<
  * action factory. `resources: (resource) => ({ ... })`.
  */
 export interface ResourceFactory<Facilities extends object> {
-  <S extends StandardSchemaV1, K extends keyof InferOut<S> & string = 'id' & keyof InferOut<S> & string>(
+  <
+    S extends StandardSchemaV1,
+    K extends keyof InferOut<S> & string = 'id' & keyof InferOut<S> & string,
+  >(
     definition: ResourceDefinition<S, K, Facilities>,
   ): Resource<S, K, string, Facilities>
 }

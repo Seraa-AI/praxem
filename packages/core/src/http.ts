@@ -69,7 +69,11 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
       }
 
       // POST /resources/:type/resolve — batch by identity
-      if (request.method === 'POST' && path.startsWith('/resources/') && path.endsWith('/resolve')) {
+      if (
+        request.method === 'POST' &&
+        path.startsWith('/resources/') &&
+        path.endsWith('/resolve')
+      ) {
         const type = decodeURIComponent(path.slice('/resources/'.length, -'/resolve'.length))
         const body = (await readJson(request)) as { ids?: string[] } | undefined
         const principal = await resolvePrincipal(request)

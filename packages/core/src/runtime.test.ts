@@ -273,29 +273,31 @@ describe('resource envelopes', () => {
           definePlugin({
             id: 'typo',
             resources: (resource) => ({
-      note: resource({
-        schema: NoteSchema,
-        key: 'id',
-        list: async (input, ctx) => {
-          const all = await ctx.store.notes.list()
-          const query = input.query?.toLowerCase()
-          const matched = query
-            ? all.filter((note: Note) => note.title.toLowerCase().includes(query))
-            : all
-          const offset = input.cursor ? Number(input.cursor) : 0
-          const limit = input.limit ?? 20
-          const page = matched.slice(offset, offset + limit)
-          return {
-            items: page,
-            ...(offset + limit < matched.length ? { nextCursor: String(offset + limit) } : {}),
-          }
-        },
-        resolve: async (ids, ctx) => {
-          const found = await Promise.all(ids.map((id) => ctx.store.notes.get(id)))
-          return found.filter((note): note is Note => note !== null)
-        },
-      }),
-    }),
+              note: resource({
+                schema: NoteSchema,
+                key: 'id',
+                list: async (input, ctx) => {
+                  const all = await ctx.store.notes.list()
+                  const query = input.query?.toLowerCase()
+                  const matched = query
+                    ? all.filter((note: Note) => note.title.toLowerCase().includes(query))
+                    : all
+                  const offset = input.cursor ? Number(input.cursor) : 0
+                  const limit = input.limit ?? 20
+                  const page = matched.slice(offset, offset + limit)
+                  return {
+                    items: page,
+                    ...(offset + limit < matched.length
+                      ? { nextCursor: String(offset + limit) }
+                      : {}),
+                  }
+                },
+                resolve: async (ids, ctx) => {
+                  const found = await Promise.all(ids.map((id) => ctx.store.notes.get(id)))
+                  return found.filter((note): note is Note => note !== null)
+                },
+              }),
+            }),
             actions: {
               read: defineAction({
                 effect: 'read',

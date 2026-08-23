@@ -324,6 +324,35 @@ A resource that declares no version and has no `updatedAt` keeps last-write-wins
 
 ---
 
+## 8b. Discovery
+
+A resource may implement two optional methods, declared through the same kind of
+factory the actions use (`resources: (resource) => ({ ... })`, so `ctx.store` is
+typed):
+
+```ts
+list(input: ResourceListInput, ctx)      // { query?, limit?, cursor?, filter? }
+resolve(ids: string[], ctx)              // batch by identity
+```
+
+Reached as `runtime.list(type, input)` / `runtime.resolve(type, ids)`, over HTTP
+at `POST /resources/:type/{list,resolve}`, and from the client as
+`client.resources.list('todo', { query })`.
+
+Three deliberate choices:
+
+- **Uniform input across every resource.** The pain being fixed is not the
+  absence of search — it is six hand-rolled searches disagreeing about whether
+  the page size is `perPage` or `take` and whether the cursor is nested.
+- **Results come back as envelopes**, so anything discovered is normalized by
+  identity on arrival. A mention popover gets live entities, not detached copies.
+- **The cursor is opaque to the caller.** The resource decides what it encodes —
+  an offset in the Todo app, a keyset elsewhere — and callers may only pass it
+  back.
+
+A resource with no `list` raises `not_found` rather than returning an empty page,
+so a missing implementation can never be mistaken for a missing record.
+
 ## 9. Hosting
 
 Three portable seams, which is what makes the framework host-agnostic:
