@@ -67,6 +67,9 @@ recorded and projected to every subscriber; the thread write is validated, persi
 and streamed. `ctx.inference` is whatever the **application** injected — the runtime
 has no idea what it is.
 
+For how it works inside, read [docs/internals.md](./docs/internals.md). For why it
+is shaped this way, read [docs/ideas](./docs/ideas/README.md).
+
 ## Invariants worth keeping
 
 1. **Actions return results, never continuations.** The same action works from a
