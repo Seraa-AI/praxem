@@ -49,7 +49,7 @@ export interface Action<In, Out, Facilities, Result> extends ActionDefinition<..
 
 `_types` is **never populated at runtime** — `defineAction` (`action.ts:52`) returns an object with `kind` and `id` and casts. It exists purely so a consumer can write `A['_types']['input']` and get the schema's inferred type without re-deriving it.
 
-Note the output rule: if an `output` schema is declared, that wins; otherwise it falls back to `Awaited<Result>`, the inferred return type of `execute`. So an action without an output schema is still typed for the client — just not validated at runtime.
+Note the output rule: if an `output` schema is declared, that wins; otherwise it falls back to `Awaited<Result>`, the inferred return type of `execute`. So an action without an output schema is still typed for the client — just not validated at runtime, which is why the runtime warns once at construction listing every action in that state.
 
 > **Sharp edge.** `_types` is declared non-optional but never exists. Read `app._types.actions` at runtime and you get `undefined`. Recorded in `docs/ideas/noda-plugin-registry-and-versioning.md` §5.
 
@@ -177,7 +177,7 @@ const ctx = {
 `runtime.ts:136`. The plugin's own stores are base context; composed facilities layer on top.
 
 10. Run `execute`. A throw is wrapped by `asRuntimeError` (`runtime.ts:319`) and nothing is published — though see the caveat in §5.
-11. Validate output if a schema was declared (`runtime.ts:145`).
+11. Validate output if a schema was declared. A read that fails its own schema throws; a mutation that fails after committing is reported through `onWarning` and still returns, because discarding a successful write to punish a schema mismatch loses more than it protects.
 12. Return `{ output, changes }`.
 
 **Back out**
@@ -364,7 +364,7 @@ Not a wishlist — these are the specific things that make current behaviour wro
 5. **Resource envelopes in action output.** Reads normalize nothing, which is why `useResource({ load })` exists.
 6. **Discovery.** `defineResource` is identity plus schema — no `list`, `search`, `resolve`, or cursor.
 7. **Plugin id uniqueness**, and reserved-name checks once the client becomes an SDK surface.
-8. **The AI-facing surface.** `readonly` exists and nothing enforces it; no tool manifest, no approval flow.
+8. **The AI-facing surface.** No tool exposure, no approval flow. Deliberately unbuilt: the tool shape must not be invented before a real agent is on the other end, since Vercel AI SDK and Mastra both take schema objects rather than JSON Schema, and guessing a format would put a vendor's shape inside a framework that does not own inference.
 
 ---
 

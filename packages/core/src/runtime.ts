@@ -1,5 +1,5 @@
 import type { ErrorCode, ServerFrame, ThreadEvent, Topic } from '@noda/protocol'
-import type { Action } from './action'
+import type { Action, ActionEffect } from './action'
 import type { Backplane, Subscription } from './backplane'
 import type { App, AnyPlugin } from './plugin'
 import type { PartRecord } from './part'
@@ -31,6 +31,12 @@ export interface RuntimeOptions {
   /** Ids for invocations, messages and parts. Injected so tests stay deterministic. */
   newId?: (prefix: string) => string
   /**
+   * Reports conditions that are wrong but not fatal — an unvalidated output, a
+   * schema mismatch after a commit. Defaults to `console.warn`; pass a function
+   * to route them somewhere, or a no-op to silence them.
+   */
+  onWarning?: (message: string, context: { actionId?: string }) => void
+  /**
    * When resource changes reach subscribers.
    *
    * `on-commit` (default) publishes each mutation as it commits, so a client
@@ -58,11 +64,11 @@ export interface InvokeResult<T = unknown> {
   changes: ReturnType<ChangeSet['changes']>
 }
 
-/** One action, described for a model (brief §5, §18). */
+/** One action, described for a caller (brief §5, §18). */
 export interface ActionManifestEntry {
   id: string
   describe: string | undefined
-  readonly: boolean
+  effect: ActionEffect
 }
 
 export class Runtime {
@@ -76,13 +82,35 @@ export class Runtime {
     this.app = options.app
     this.topics = options.topics ?? defaultTopicScheme
     this.newId = options.newId ?? defaultNewId
+    this.warnAboutUncheckedOutput()
+  }
+
+  /**
+   * An action with no output schema returns unchecked data to a typed client,
+   * which is exactly the gap the input schema exists to close. Warned once at
+   * construction rather than per call, so it is noise a developer can act on
+   * instead of noise they learn to scroll past.
+   */
+  private warnAboutUncheckedOutput(): void {
+    const unchecked = Object.values(this.app.actions)
+      .filter((action) => !action.output)
+      .map((action) => action.id)
+
+    if (unchecked.length === 0) return
+
+    const warn = this.options.onWarning ?? defaultWarning
+    warn(
+      `No output schema on ${unchecked.length} action(s): ${unchecked.join(', ')}. ` +
+        'Their results cross the wire unvalidated.',
+      {},
+    )
   }
 
   manifest(): ActionManifestEntry[] {
     return Object.values(this.app.actions).map((action) => ({
       id: action.id,
       describe: action.describe,
-      readonly: action.readonly ?? false,
+      effect: effectOf(action),
     }))
   }
 
@@ -145,10 +173,45 @@ export class Runtime {
       throw asRuntimeError(error)
     }
 
-    if (action.output) output = await validateOrThrow(action.output, output)
+    if (action.output) {
+      output = await this.validateOutput(action, output)
+    }
 
     if (projection === 'on-success') await this.project(changeSet)
     return { output: output as T, changes: changeSet.changes() }
+  }
+
+  /**
+   * A schema nothing checks is decoration, so output is parsed too — but the
+   * response to a bad payload depends on what already happened.
+   *
+   * A read has changed nothing, so it throws. A mutation has already committed
+   * by this point, and discarding a successful write to punish a schema
+   * mismatch loses more than it protects: the caller is left believing nothing
+   * happened while the database says otherwise. So it reports loudly and
+   * returns what the action produced.
+   */
+  private async validateOutput(
+    action: Action<any, any, any, any>,
+    output: unknown,
+  ): Promise<unknown> {
+    if (!action.output) return output
+
+    try {
+      return await validate(action.output, output)
+    } catch (error) {
+      const detail = error instanceof ValidationError ? error.message : String(error)
+
+      if (effectOf(action) === 'read') {
+        throw new RuntimeError('validation_failed', `Invalid output from "${action.id}": ${detail}`)
+      }
+
+      this.options.onWarning?.(
+        `Invalid output from "${action.id}" after it already committed: ${detail}`,
+        { actionId: action.id },
+      )
+      return output
+    }
   }
 
   /** Publish everything the invocation touched (brief §9). */
@@ -323,6 +386,15 @@ function asRuntimeError(error: unknown): RuntimeError {
     return new RuntimeError('aborted', error.message)
   }
   return new RuntimeError('action_failed', error instanceof Error ? error.message : String(error))
+}
+
+/** Mutation is the safe default; a read must say so. */
+function effectOf(action: Action<any, any, any, any>): ActionEffect {
+  return action.effect ?? 'mutate'
+}
+
+function defaultWarning(message: string): void {
+  console.warn(`[noda] ${message}`)
 }
 
 let counter = 0

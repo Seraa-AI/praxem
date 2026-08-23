@@ -3,6 +3,7 @@ export { actionsWith, createActionFactory, defineAction } from './action'
 export type {
   Action,
   ActionDefinition,
+  ActionEffect,
   ActionFactory,
   ActionInputOf,
   ActionOutputOf,

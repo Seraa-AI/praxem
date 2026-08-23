@@ -26,10 +26,20 @@ export interface ActionDefinition<
   output?: Out
   /** Composed facilities. Prefer a factory over setting this inline. */
   context?: ContextProvider<Facilities>
-  /** A model may call this without human confirmation. */
-  readonly?: boolean
+  /**
+   * Whether this action changes anything. Defaults to `'mutate'`, because the
+   * safe default is the restrictive one: a read mislabelled as a mutation is
+   * merely pessimistic, while a mutation mislabelled as a read gets retried by
+   * a cron, a queue and an API caller that all assume replay is free.
+   *
+   * This is the field caching, retry policy, idempotency and cron eligibility
+   * key off — properties of the work, not hints for a model.
+   */
+  effect?: ActionEffect
   execute: (input: ActionInput<In>, ctx: ActionContext<Facilities>) => Result | Promise<Result>
 }
+
+export type ActionEffect = 'read' | 'mutate'
 
 export type ActionInput<In> = In extends StandardSchemaV1 ? InferOut<In> : undefined
 

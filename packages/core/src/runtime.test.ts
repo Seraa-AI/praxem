@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import type { ServerFrame } from '@noda/protocol'
-import { actionsWith, defineAction } from './action'
+import { defineAction } from './action'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import { createContextProvider, threadContext } from './context'
 import { definePart } from './part'
@@ -70,7 +70,7 @@ function buildApp() {
     actions: (action) => ({
       list: action({
         describe: 'Every note.',
-        readonly: true,
+        effect: 'read',
         input: z.object({ status: z.string().optional() }).optional(),
         output: z.array(NoteSchema),
         execute: (_input, ctx) => ctx.store.notes.list(),
@@ -121,6 +121,7 @@ function setup(options: Partial<RuntimeOptions> = {}): {
     app: buildApp(),
     backplane: recording,
     threads: createMemoryThreadStore(),
+    onWarning: () => {},
     ...options,
   })
 
@@ -135,13 +136,13 @@ beforeEach(() => {
 })
 
 describe('actions', () => {
-  it('namespaces ids and describes actions for a model', () => {
+  it('namespaces ids and reports each action effect, defaulting to mutate', () => {
     const { runtime } = setup()
-    expect(runtime.manifest().map((entry) => entry.id)).toEqual([
-      'notes.list',
-      'notes.create',
-      'notes.run',
-      'notes.boom',
+    expect(runtime.manifest()).toEqual([
+      { id: 'notes.list', describe: 'Every note.', effect: 'read' },
+      { id: 'notes.create', describe: undefined, effect: 'mutate' },
+      { id: 'notes.run', describe: 'Work through a note, reporting progress.', effect: 'mutate' },
+      { id: 'notes.boom', describe: undefined, effect: 'mutate' },
     ])
   })
 
@@ -155,6 +156,79 @@ describe('actions', () => {
   it('rejects unknown actions', async () => {
     const { runtime } = setup()
     await expect(runtime.invoke('notes.nope', {}, { principal })).rejects.toThrow(/Unknown action/)
+  })
+})
+
+describe('output schemas', () => {
+  it('warns once at construction about actions with no output schema', () => {
+    const warnings: string[] = []
+    setup({ onWarning: (message) => warnings.push(message) })
+
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('notes.run')
+    expect(warnings[0]).toContain('notes.boom')
+    // These two declare output, so they must not be named.
+    expect(warnings[0]).not.toContain('notes.list')
+    expect(warnings[0]).not.toContain('notes.create')
+  })
+
+  it('throws when a read returns something its schema rejects', async () => {
+    const app = defineApp({
+      plugins: [
+        definePlugin({
+          id: 'bad',
+          actions: {
+            read: defineAction({
+              effect: 'read',
+              output: z.object({ ok: z.boolean() }),
+              execute: () => ({ ok: 'not a boolean' }) as never,
+            }),
+          },
+        }),
+      ],
+    })
+
+    const runtime = createRuntime({
+      app,
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+
+    await expect(runtime.invoke('bad.read', undefined, { principal })).rejects.toThrow(
+      /Invalid output from "bad.read"/,
+    )
+  })
+
+  it('reports but does not discard a mutation that already committed', async () => {
+    const warnings: string[] = []
+    const app = defineApp({
+      plugins: [
+        definePlugin({
+          id: 'bad',
+          actions: {
+            write: defineAction({
+              output: z.object({ ok: z.boolean() }),
+              execute: () => ({ ok: 'not a boolean' }) as never,
+            }),
+          },
+        }),
+      ],
+    })
+
+    const runtime = createRuntime({
+      app,
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: (message) => warnings.push(message),
+    })
+
+    // The write already happened; failing the caller would lose more than it
+    // protects, so the result comes back and the problem is reported.
+    await expect(runtime.invoke('bad.write', undefined, { principal })).resolves.toMatchObject({
+      output: { ok: 'not a boolean' },
+    })
+    expect(warnings.some((message) => message.includes('already committed'))).toBe(true)
   })
 })
 

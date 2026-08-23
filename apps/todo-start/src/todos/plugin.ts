@@ -36,7 +36,7 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
     actions: (action) => ({
       list: action({
         describe: 'List every Todo, oldest first. Optionally filter by status.',
-        readonly: true,
+        effect: 'read',
         input: z.object({ status: TodoStatusSchema.optional() }).optional(),
         output: z.array(TodoSchema),
         execute: (input, ctx) => ctx.store.todos.list(input),
@@ -44,7 +44,7 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
 
       get: action({
         describe: 'Read one Todo by reference.',
-        readonly: true,
+        effect: 'read',
         input: z.object({ todo: resourceRef('todo') }),
         output: TodoSchema,
         execute: async (input, ctx) => {
