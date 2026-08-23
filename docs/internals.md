@@ -576,6 +576,24 @@ Binding a `thread` is what puts the work in the conversation: an action's parts
 are written to the agent's assistant message, so a progress bar and a result
 card render inside the agent's reply with the renderer that already existed.
 
+**Turns are serialised per thread.** A thread is a conversation, so two turns
+running at once interleave their messages and produce a transcript nobody said —
+`user, user, assistant, assistant` for two questions each meant to be answered
+before the next was asked. Sending a second line before the first is answered is
+normal use rather than an error, so turns queue instead of being refused; the
+queue is per thread, so one slow conversation cannot stall another, and it is
+bounded, because serialising without a ceiling turns a fast sender into unbounded
+memory.
+
+The running turn is tracked **by the message it is producing**, not by its
+thread. Keyed by thread alone, a finishing turn clears whichever turn happens to
+be running by then — after which `stop` has nothing to cancel and the work runs
+on regardless.
+
+`stop` bumps a generation as well as aborting, so a turn still waiting its go
+does not start afterwards. Cancelling only the running turn would look, from
+outside, like stop did nothing: the next queued turn would begin immediately.
+
 **A message with no command** goes to `createThreadRuntime(runtime, { onMessage })`.
 A command part is an explicit "run this action"; a message without one is a
 request in words, and this is the slot an agent loop lives in. It stays a slot —

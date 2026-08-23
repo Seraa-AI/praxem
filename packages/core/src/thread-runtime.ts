@@ -24,6 +24,20 @@ export interface ThreadMessageContext {
   thread: ThreadWriter<PartRecord>
 }
 
+/**
+ * One thread's execution state.
+ *
+ * `tail` is the promise every queued turn chains onto, which is what makes
+ * turns run one at a time. `generation` is what `stop` bumps, so a turn still
+ * waiting its go can tell that the stop was meant for it too.
+ */
+interface ThreadTurns {
+  tail: Promise<void>
+  queued: number
+  generation: number
+  active?: { invocationId: string; controller: AbortController } | undefined
+}
+
 export interface ThreadRuntimeOptions {
   /**
    * Where a message with no command goes.
@@ -38,17 +52,82 @@ export interface ThreadRuntimeOptions {
    * rest.
    */
   onMessage?: (context: ThreadMessageContext) => Promise<void>
+  /**
+   * How many turns may wait behind the one running, per thread.
+   *
+   * Serialising without a ceiling turns a fast sender into unbounded memory, so
+   * past this the send is refused rather than accepted and never reached.
+   */
+  maxQueuedTurns?: number
 }
 
 export class ThreadRuntime {
-  private readonly running = new Map<string, AbortController>()
+  private readonly turns = new Map<string, ThreadTurns>()
 
   constructor(
     private readonly runtime: Runtime,
     private readonly options: ThreadRuntimeOptions = {},
   ) {}
 
+  /**
+   * Take a turn in a thread, after any turn already taking one.
+   *
+   * Turns are serialised per thread because a thread is a conversation: two
+   * running at once interleave their messages and produce a transcript nobody
+   * said — `user, user, assistant, assistant` for two questions that were each
+   * meant to be answered before the next was asked.
+   *
+   * Serialised rather than refused, because sending a second line before the
+   * first is answered is normal use, not an error. Different threads are
+   * unaffected: the queue is per thread, not global.
+   */
   async send(input: {
+    threadId: string
+    message: OutboundMessage
+    principal: Principal
+  }): Promise<{ threadId: string; assistantMessageId: string }> {
+    const state = this.stateFor(input.threadId)
+
+    if (state.queued >= (this.options.maxQueuedTurns ?? 8)) {
+      throw new RuntimeError(
+        'conflict',
+        `Too many turns waiting on thread "${input.threadId}". Let the current one finish.`,
+      )
+    }
+
+    // Captured now: a stop that lands while this turn is still waiting was
+    // meant for it as well, and it should not start afterwards.
+    const generation = state.generation
+    state.queued += 1
+
+    const turn = state.tail.then(async () => {
+      state.queued -= 1
+      if (state.generation !== generation) {
+        throw new RuntimeError('conflict', 'Stopped before this turn started')
+      }
+      return this.runTurn(input)
+    })
+
+    // The chain must survive a failed turn, or one error would wedge the thread
+    // for the life of the process.
+    state.tail = turn.then(
+      () => undefined,
+      () => undefined,
+    )
+
+    return turn
+  }
+
+  private stateFor(threadId: string): ThreadTurns {
+    const existing = this.turns.get(threadId)
+    if (existing) return existing
+
+    const created: ThreadTurns = { tail: Promise.resolve(), queued: 0, generation: 0 }
+    this.turns.set(threadId, created)
+    return created
+  }
+
+  private async runTurn(input: {
     threadId: string
     message: OutboundMessage
     principal: Principal
@@ -70,7 +149,10 @@ export class ThreadRuntime {
     })
 
     const controller = new AbortController()
-    this.running.set(threadId, controller)
+    const state = this.stateFor(threadId)
+    // Identified by the message it is producing rather than by its thread, so
+    // clearing it later cannot clear somebody else's.
+    state.active = { invocationId: assistantMessageId, controller }
 
     try {
       // A command part is what turns a message into work. Everything else in the
@@ -122,7 +204,10 @@ export class ThreadRuntime {
         error: failure,
       })
     } finally {
-      this.running.delete(threadId)
+      // Only if it is still this turn. Keyed by thread alone, a finishing turn
+      // would clear whichever turn happened to be running by then — after which
+      // `stop` has nothing to cancel and the work runs on regardless.
+      if (state.active?.invocationId === assistantMessageId) state.active = undefined
     }
 
     return { threadId, assistantMessageId }
@@ -138,9 +223,18 @@ export class ThreadRuntime {
    * asked would have to change every caller the day it does.
    */
   stop(input: { threadId: string; principal: Principal }): boolean {
-    const controller = this.running.get(input.threadId)
-    controller?.abort(new Error('Stopped by user'))
-    return Boolean(controller)
+    const state = this.turns.get(input.threadId)
+    if (!state) return false
+
+    // Bumping the generation stops what is queued as well as what is running.
+    // Cancelling only the running turn would look, from the outside, like stop
+    // did nothing — the next queued turn would start immediately.
+    state.generation += 1
+
+    const active = state.active
+    active?.controller.abort(new Error('Stopped by user'))
+    state.active = undefined
+    return Boolean(active)
   }
 
   private async writeUserMessage(threadId: string, message: OutboundMessage): Promise<void> {

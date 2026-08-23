@@ -794,6 +794,171 @@ describe('commit semantics', () => {
   })
 })
 
+describe('thread turns', () => {
+  it('runs overlapping sends in order rather than interleaving them', async () => {
+    const { runtime } = setup()
+    const threads = createThreadRuntime(runtime)
+    const created = await runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { title: 'x' },
+      { principal },
+    )
+    const id = created.output.note.id
+
+    const send = (text: string) =>
+      threads.send({
+        threadId: 'thread_busy',
+        principal,
+        message: {
+          parts: [
+            { type: 'text', text },
+            { type: 'command', action: 'notes.run', input: { id } },
+          ],
+        },
+      })
+
+    // Both sent before either finishes — a fast typist, or a client that does
+    // not wait for a reply before sending the next line.
+    await Promise.all([send('first'), send('second')])
+
+    const events = await runtime.threadStore.readFrom('thread_busy')
+    const order = events.flatMap(({ event }) =>
+      event.type === 'message.part' && event.part.name === 'text'
+        ? [(event.part.data as { text: string }).text]
+        : [],
+    )
+
+    // A thread is a conversation, so its turns are ordered. Interleaved turns
+    // produce a transcript nobody said.
+    expect(order).toEqual(['first', 'second'])
+
+    const roles = events.flatMap(({ event }) =>
+      event.type === 'message.started' ? [event.role] : [],
+    )
+    // user, assistant, user, assistant — not user, user, assistant, assistant.
+    expect(roles).toEqual(['user', 'assistant', 'user', 'assistant'])
+  })
+})
+
+describe('stopping a thread', () => {
+  /** A plugin whose one action waits until released, so a turn can be caught mid-flight. */
+  function slowApp() {
+    let release = () => {}
+    const started: Array<() => void> = []
+    const holding = new Promise<void>((resolve) => {
+      release = resolve
+    })
+
+    const plugin = definePlugin({
+      id: 'slow',
+      actions: {
+        work: defineAction({
+          input: z.object({ label: z.string() }),
+          output: z.object({ label: z.string() }),
+          execute: async (input, ctx) => {
+            started.forEach((note) => note())
+            await new Promise<void>((resolve, reject) => {
+              void holding.then(resolve)
+              ctx.signal.addEventListener('abort', () => reject(new Error('aborted')))
+            })
+            return { label: input.label }
+          },
+        }),
+      },
+    })
+
+    return { app: defineApp({ plugins: [plugin] }), release: () => release(), started }
+  }
+
+  it('cancels the turn that is actually running', async () => {
+    const { app, release } = slowApp()
+    const runtime = createRuntime({
+      app,
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+    const threads = createThreadRuntime(runtime)
+
+    const send = (label: string) =>
+      threads.send({
+        threadId: 'thread_stop',
+        principal,
+        message: { parts: [{ type: 'command', action: 'slow.work', input: { label } }] },
+      })
+
+    const first = send('a')
+    const second = send('b')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    // Keyed by thread alone, the finishing turn would clear whichever turn was
+    // running by then, and this would report nothing to stop.
+    expect(threads.stop({ threadId: 'thread_stop', principal })).toBe(true)
+
+    release()
+    await first
+    // Queued behind a stop, so it never ran — otherwise "stop" would visibly
+    // start the next thing.
+    await expect(second).rejects.toThrow(/Stopped before this turn started/)
+  })
+
+  it('does not hold up a different thread', async () => {
+    const { app, release } = slowApp()
+    const runtime = createRuntime({
+      app,
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+    const threads = createThreadRuntime(runtime)
+
+    const busy = threads.send({
+      threadId: 'thread_busy',
+      principal,
+      message: { parts: [{ type: 'command', action: 'slow.work', input: { label: 'a' } }] },
+    })
+
+    // The queue is per thread. A global one would let one slow conversation
+    // stall every other.
+    const other = threads.send({
+      threadId: 'thread_other',
+      principal,
+      message: { parts: [{ type: 'text', text: 'hello' }] },
+    })
+
+    await expect(other).resolves.toBeDefined()
+    release()
+    await busy
+  })
+
+  it('refuses a send once too many are already waiting', async () => {
+    const { app, release } = slowApp()
+    const runtime = createRuntime({
+      app,
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+    const threads = createThreadRuntime(runtime, { maxQueuedTurns: 2 })
+
+    const send = () =>
+      threads.send({
+        threadId: 'thread_full',
+        principal,
+        message: { parts: [{ type: 'command', action: 'slow.work', input: { label: 'x' } }] },
+      })
+
+    const running = send()
+    const queued = [send(), send()]
+
+    // Accepting without bound turns a fast sender into unbounded memory.
+    await expect(send()).rejects.toThrow(/Too many turns waiting/)
+
+    release()
+    await Promise.allSettled([running, ...queued])
+  })
+})
+
 describe('repair after a failed mutation', () => {
   it('tells every open client to re-read what it touched', async () => {
     const { runtime, frames } = setup()
