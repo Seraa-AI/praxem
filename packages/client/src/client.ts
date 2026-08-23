@@ -12,14 +12,21 @@ import type {
 } from '@noda/core'
 import { defaultTopicScheme, validate } from '@noda/core'
 import type {
+  MessagePartWire,
   OutboundMessage,
+  OutboundPart,
   ResourceRefWire,
   ResourceVersion,
   ServerFrame,
   ThreadEvent,
 } from '@noda/protocol'
 import { NormalizedCache } from './cache'
-import { applyThreadEvent, emptyThreadState, type ThreadState } from './thread-state'
+import {
+  addPendingMessage,
+  applyThreadEvent,
+  emptyThreadState,
+  type ThreadState,
+} from './thread-state'
 import {
   TopicManager,
   type HttpTransport,
@@ -131,6 +138,7 @@ export class Client<A extends App<any>> {
   private readonly topicManager: TopicManager | undefined
   private readonly threads = new Map<string, ThreadState>()
   private readonly threadListeners = new Map<string, Set<(state: ThreadState) => void>>()
+  private localMessages = 0
   private readonly eventListeners = new Map<
     string,
     Set<(event: ThreadEvent, cursor: string) => void>
@@ -400,7 +408,22 @@ export class Client<A extends App<any>> {
         }
       },
       send: (message) => {
-        this.options.realtime?.send({ t: 'thread.send', threadId, message })
+        // Shown before the round trip. An input that clears into silence reads
+        // as a dropped message, and a thread is the one surface where that
+        // matters most — it is meant to be a record of what was asked.
+        const clientId = message.clientId ?? `local_${++this.localMessages}`
+        const current = this.threads.get(threadId) ?? emptyThreadState()
+
+        this.setThreadState(
+          threadId,
+          addPendingMessage(current, clientId, message.parts.map(toPendingPart)),
+        )
+
+        this.options.realtime?.send({
+          t: 'thread.send',
+          threadId,
+          message: { ...message, clientId },
+        })
       },
       stop: () => {
         this.options.realtime?.send({ t: 'thread.stop', threadId })
@@ -478,6 +501,11 @@ export class Client<A extends App<any>> {
     for (const listener of this.eventListeners.get(threadId) ?? []) listener(checked, cursor ?? '')
   }
 
+  private setThreadState(threadId: string, state: ThreadState): void {
+    this.threads.set(threadId, state)
+    for (const listener of this.threadListeners.get(threadId) ?? []) listener(state)
+  }
+
   /** Route one server frame into the cache or a thread view. */
   private applyFrame(frame: ServerFrame): void {
     switch (frame.t) {
@@ -507,4 +535,12 @@ export class Client<A extends App<any>> {
 
 export function createClient<A extends App<any>>(options: ClientOptions): Client<A> {
   return new Client<A>(options)
+}
+
+/** An outbound part as the sender's own view of it, before the server sees it. */
+function toPendingPart(part: OutboundPart, index: number): MessagePartWire {
+  const id = `local_part_${index}`
+  if (part.type === 'text') return { id, name: 'text', data: { text: part.text } }
+  if (part.type === 'resource') return { id, name: 'resource', data: part.resource }
+  return { id, name: 'command', data: { action: part.action, input: part.input } }
 }

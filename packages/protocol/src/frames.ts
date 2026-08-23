@@ -32,7 +32,7 @@ export interface MessagePartWire {
 }
 
 export type ThreadEvent =
-  | { type: 'message.started'; messageId: string; role: ThreadRole }
+  | { type: 'message.started'; messageId: string; role: ThreadRole; clientId?: string }
   /** A whole part. Structured parts always arrive this way. */
   | { type: 'message.part'; messageId: string; part: MessagePartWire }
   /**
@@ -68,6 +68,15 @@ export type ClientFrame =
  */
 export interface OutboundMessage {
   parts: OutboundPart[]
+  /**
+   * Chosen by the client so it can show the message immediately and recognise
+   * its own when the durable one arrives.
+   *
+   * Without it the client either waits for the round trip — the input clears
+   * and nothing appears — or shows a local copy it can never match to the
+   * server's, and the message renders twice.
+   */
+  clientId?: string
 }
 
 export type OutboundPart =

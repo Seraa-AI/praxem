@@ -11,11 +11,39 @@ export interface ThreadMessageState {
   status: 'streaming' | 'completed' | 'failed'
   parts: MessagePartWire[]
   error?: { code: string; message: string }
+  /**
+   * Present while this message exists only on this client. It is rendered like
+   * any other, and replaced the moment the server's durable copy arrives.
+   */
+  pending?: true
+  /** Its parts are this client's guess, waiting for the server's first one. */
+  localParts?: true
 }
 
 export interface ThreadState {
   messages: ThreadMessageState[]
   cursor: Cursor | undefined
+}
+
+/**
+ * Show a message before the server has acknowledged it.
+ *
+ * The alternative is an input that clears into silence for a round trip, which
+ * reads as a dropped message. The local copy carries the `clientId` the send
+ * used, which is how it is recognised and retired rather than duplicated.
+ */
+export function addPendingMessage(
+  state: ThreadState,
+  clientId: string,
+  parts: MessagePartWire[],
+): ThreadState {
+  return {
+    ...state,
+    messages: [
+      ...state.messages,
+      { id: clientId, role: 'user', status: 'completed', parts, pending: true },
+    ],
+  }
 }
 
 /**
@@ -48,6 +76,30 @@ export function applyThreadEvent(
 
   switch (event.type) {
     case 'message.started': {
+      // The durable copy of a message this client already showed: replace it in
+      // place, keeping its position, so nothing jumps and nothing doubles.
+      const pendingIndex = event.clientId
+        ? messages.findIndex((message) => message.pending && message.id === event.clientId)
+        : -1
+
+      if (pendingIndex !== -1) {
+        // `pending` is dropped rather than set to undefined: the flag's absence
+        // is what marks the message as the server's.
+        const { pending, ...local } = messages[pendingIndex]!
+        void pending
+        messages[pendingIndex] = {
+          ...local,
+          id: event.messageId,
+          role: event.role,
+          status: 'streaming',
+          // The local parts stay on screen until the server's first one
+          // arrives, which avoids a flash of an empty message. The flag is what
+          // tells the next part to replace them rather than append to them.
+          localParts: true,
+        }
+        break
+      }
+
       if (indexOf(event.messageId) === -1) {
         messages.push({ id: event.messageId, role: event.role, status: 'streaming', parts: [] })
       }
@@ -55,6 +107,15 @@ export function applyThreadEvent(
     }
     case 'message.part': {
       const index = indexOf(event.messageId)
+      // A message that replaced a local one still holds the parts this client
+      // guessed at. The server's are canonical, so the first durable part
+      // clears them rather than landing beside them.
+      if (index !== -1 && messages[index]!.localParts) {
+        const { localParts, ...replaced } = messages[index]!
+        void localParts
+        messages[index] = { ...replaced, parts: [] }
+      }
+
       const message =
         index === -1
           ? {

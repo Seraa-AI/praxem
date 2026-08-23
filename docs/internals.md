@@ -459,6 +459,23 @@ Plugin middleware is typed with that plugin's stores, so an ownership check can
 load the record it is guarding. `ctx.input` is the validated input, and the value
 a middleware returns instead of calling `next()` becomes the result.
 
+## 8c-2. Optimistic send
+
+`thread.send` shows the message before the server has acknowledged it. An input
+that clears into silence for a round trip reads as a dropped message, and a
+thread is the surface where that matters most — it is meant to be a record of
+what was asked.
+
+The client names the message (`clientId`), the server echoes that name back on
+`message.started`, and the reducer replaces the local copy **in place**: same
+position, no duplicate, no jump. Until the server's first part arrives the local
+parts stay on screen, so nothing blinks; the first durable part replaces them
+because the server's are canonical.
+
+Without the echo the client has two bad options — wait for the round trip, or
+show a copy it can never match, and render the message twice. (It did exactly
+that until the echo was wired up.)
+
 ## 8d. Live resource parts
 
 A `resource` part is `{ type, id }` — which is also a cache key and a topic. So a

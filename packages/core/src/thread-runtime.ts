@@ -86,6 +86,9 @@ export class ThreadRuntime {
       type: 'message.started',
       messageId,
       role: 'user',
+      // Echoed so the sender can retire the copy it showed optimistically,
+      // rather than rendering the same message twice.
+      ...(message.clientId ? { clientId: message.clientId } : {}),
     })
 
     for (const part of message.parts) {

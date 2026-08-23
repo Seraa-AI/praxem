@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { NormalizedCache } from './cache'
-import { applyThreadEvent, emptyThreadState } from './thread-state'
+import { addPendingMessage, applyThreadEvent, emptyThreadState } from './thread-state'
 
 const todo = (status: string) => ({ id: '1', title: 'Buy milk', status })
 const ref = { type: 'todo', id: '1' }
@@ -313,6 +313,57 @@ describe('thread reducer', () => {
     // The cursor still points at the last durable event, so a reconnect resumes
     // from there rather than skipping whatever came after it.
     expect(state.cursor).toBe('5')
+  })
+
+  it('replaces an optimistic message with the server copy, in place', () => {
+    let state = emptyThreadState()
+    state = addPendingMessage(state, 'local_1', [
+      { id: 'p', name: 'text', data: { text: 'run it' } },
+    ])
+
+    expect(state.messages).toHaveLength(1)
+    expect(state.messages[0]?.pending).toBe(true)
+
+    // The durable copy carries the clientId back, which is what lets it land in
+    // the same position rather than beside its own optimistic twin.
+    state = applyThreadEvent(
+      state,
+      { type: 'message.started', messageId: 'msg_9', role: 'user', clientId: 'local_1' },
+      '1',
+    )
+
+    expect(state.messages).toHaveLength(1)
+    expect(state.messages[0]?.id).toBe('msg_9')
+    expect(state.messages[0]?.pending).toBeUndefined()
+    // Still showing what the user typed, so nothing blinks.
+    expect(state.messages[0]?.parts[0]?.data).toEqual({ text: 'run it' })
+
+    // The server's first part is canonical and replaces the guess.
+    state = applyThreadEvent(
+      state,
+      {
+        type: 'message.part',
+        messageId: 'msg_9',
+        part: { id: 'server_p', name: 'text', data: { text: 'run it' } },
+      },
+      '2',
+    )
+
+    expect(state.messages[0]?.parts).toHaveLength(1)
+    expect(state.messages[0]?.parts[0]?.id).toBe('server_p')
+  })
+
+  it('leaves an optimistic message alone when another message starts', () => {
+    let state = emptyThreadState()
+    state = addPendingMessage(state, 'local_1', [])
+    state = applyThreadEvent(
+      state,
+      { type: 'message.started', messageId: 'msg_other', role: 'assistant' },
+      '1',
+    )
+
+    expect(state.messages).toHaveLength(2)
+    expect(state.messages[0]?.pending).toBe(true)
   })
 
   it('records failure on the message it belongs to', () => {
