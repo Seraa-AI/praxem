@@ -28,9 +28,17 @@ and nothing verifies it. There is no session contract, no host binding, no
 which is only as good as the thing that produced it. → `docs/ideas/auth-ideas.md`
 
 **Topic joins authorize nothing.** `topic.join` subscribes anyone to any topic.
-Topic names are routing keys, not capabilities, and a resource-level `canRead`
-has to gate both the join and the replay. This is the one that costs a client
-rather than a rebuild. → `docs/ideas/auth-ideas.md`, `noda-architecture-notes.md` §7
+Topic names are routing keys, not capabilities, and knowing a `ResourceRef` or a
+thread id must never imply permission to observe it. The session has the
+principal; what it lacks is a question to ask — `runtime.canObserve(principal,
+topic)`, resolved semantically per topic kind (thread → `canViewThread`, resource
+→ the resource's `canRead`, collection → its read policy). The transport must not
+invent authorization rules; it asks the runtime. This is the one that costs a
+client rather than a rebuild.
+→ `docs/ideas/auth-ideas.md`, `noda-architecture-notes.md` §7
+
+`thread.stop` now carries a principal for the same reason, and nothing checks it
+yet — the argument is where the check goes.
 
 **Schema versioning.** A suspended thread plus a deploy produces a log whose parts
 no longer validate — failing during replay, in a worker, possibly after an
@@ -42,10 +50,30 @@ the replay path needs a documented answer per case.
 
 ## Correctness gaps
 
-**No snapshot cursor.** The HTTP-read-then-join handoff has a window: a mutation
-landing between the read and the join is missed. Per-entity versions make it
-self-healing on the next update rather than permanent, but the race is real.
+**Resource topics have no synchronization boundary.** Threads now have one: a
+join buffers live frames until the replay finishes, then flushes what the replay
+did not cover. Resources have no replay at all, so the HTTP-read-then-join
+handoff keeps its window — a mutation landing between the read and the join is
+missed, and versions make that self-healing on the _next_ update rather than
+recovered.
+
+The fix has the same shape as the thread one: on join, send the canonical
+snapshot and its version, then live projections after it, with `topic.ready`
+marking the boundary. Then a resource topic is a coherent live projection rather
+than a feed you have to have separately bootstrapped.
 → `docs/ideas/noda-client-runtime.md`
+
+**Resume from an expired cursor replays everything.** Correct — a silently wrong
+offset is worse than a re-send — but a long-lived thread is eventually tens of
+thousands of events, and full replay is not a recovery strategy at that size.
+Needs a thread snapshot at a cursor: resume becomes `snapshot@N + events after
+N`, reaching the same materialized state without the history.
+
+**`send` cannot exert backpressure.** `send(frame): void` has no way to say "not
+yet", so a replay of a large thread pushes every frame into socket memory at
+once. The transport should be able to accept a frame under its own buffering
+policy — `send(frame): Promise<void>`, awaited during replay — which is the same
+reason the client transport is a stream factory rather than a socket.
 
 **No garbage collection.** Entities live until the page reloads. Needs a
 reachability model — active subscriptions, collection refs, threads, explicit
@@ -101,6 +129,25 @@ run-a-message case; declaring a thread's shape is still open.
 → `docs/ideas/noda-plugin-registry-and-versioning.md` §3
 
 ---
+
+## The concept this keeps pointing at
+
+The same problem has now appeared three times in different clothes:
+
+| where     | durable side    | live side          |
+| --------- | --------------- | ------------------ |
+| actions   | store mutations | projection         |
+| threads   | event log       | topic subscription |
+| resources | HTTP read       | resource topic     |
+
+Each is the question **how do you hand off from durable truth to live observation
+without a gap or an overlap?** Actions answered it with a commit boundary.
+Threads now answer it with a join boundary. Resources have not answered it.
+
+Three answers built separately will drift, and the third is where a subtle one
+would be hardest to see. This probably deserves to be one internal primitive —
+a _projection boundary_ — that each subsystem uses rather than reimplements. Not
+something plugin authors see; something runtime maintainers can point at.
 
 ## Ergonomics and hygiene
 

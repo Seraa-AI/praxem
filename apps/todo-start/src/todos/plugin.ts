@@ -163,6 +163,21 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
         }),
       }),
 
+      setDescription: action({
+        describe: "Set or clear a Todo's description.",
+        input: z.object({
+          todo: resourceRef('todo'),
+          description: z.string().max(2000),
+        }),
+        output: z.object({ todo: TodoSchema }),
+        returns: { todo: 'todo' },
+        execute: async (input, ctx) => ({
+          todo: await ctx.store.todos.update(input.todo.id, {
+            description: input.description.trim() || undefined,
+          }),
+        }),
+      }),
+
       complete: action({
         describe: 'Mark a Todo done, without running it.',
         input: z.object({ todo: resourceRef('todo') }),

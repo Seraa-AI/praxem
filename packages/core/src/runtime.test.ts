@@ -16,6 +16,7 @@ import { createHttpHandler } from './http'
 import { createRuntime, RuntimeError, type Runtime, type RuntimeOptions } from './runtime'
 import { resourceStore, type ResourceStore } from './store'
 import { createThreadRuntime } from './thread-runtime'
+import type { ThreadStore } from './thread'
 
 const NoteSchema = z.object({ id: z.string(), title: z.string(), status: z.string() })
 type Note = z.infer<typeof NoteSchema>
@@ -733,6 +734,143 @@ describe('threads', () => {
 
     expect(warnings.filter((warning) => warning.includes('outside a thread'))).toHaveLength(1)
     expect(warnings.find((warning) => warning.includes('outside a thread'))).toContain('notes.run')
+  })
+})
+
+describe('joining a live topic', () => {
+  it('never delivers a live event before the replay it comes after', async () => {
+    // A store that stalls its first read, so a live event can land in the
+    // window between subscribing and finishing the replay — the window a real
+    // reconnect sits in for as long as the read takes.
+    const inner = createMemoryThreadStore()
+    let release = () => {}
+    const stalled = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let firstRead = true
+
+    const threads: ThreadStore = {
+      create: inner.create.bind(inner),
+      get: inner.get.bind(inner),
+      append: inner.append.bind(inner),
+      describeResume: inner.describeResume.bind(inner),
+      async readFrom(threadId, after) {
+        if (firstRead) {
+          firstRead = false
+          await stalled
+        }
+        return inner.readFrom(threadId, after)
+      },
+    }
+
+    const runtime = createRuntime({
+      app: buildApp(),
+      backplane: createMemoryBackplane(),
+      threads,
+      onWarning: () => {},
+    })
+
+    await runtime.emitThreadEvent('t1', {
+      type: 'message.started',
+      messageId: 'm1',
+      role: 'assistant',
+    })
+    await runtime.emitThreadEvent('t1', {
+      type: 'message.part',
+      messageId: 'm1',
+      part: { id: 'p1', name: 'text', data: { text: 'a' } },
+    })
+
+    const sent: ServerFrame[] = []
+    const session = createSession({
+      runtime,
+      threads: createThreadRuntime(runtime),
+      principal,
+      send: (frame) => sent.push(frame),
+    })
+
+    const joining = session.handle({ t: 'topic.join', topic: 'thread/t1' })
+    await runtime.emitThreadEvent('t1', { type: 'message.completed', messageId: 'm1' })
+    release()
+    await joining
+
+    const cursors = sent.flatMap((frame) =>
+      frame.t === 'thread.event' && frame.cursor ? [frame.cursor] : [],
+    )
+
+    // Ordering is the contract the client's cursor guard depends on. Out of
+    // order is not merely untidy: the guard refuses anything at or below the
+    // cursor it has, so a live event arriving early makes the replay that
+    // follows it silently disappear.
+    expect(cursors).toEqual([...cursors].sort())
+    expect(new Set(cursors).size).toBe(cursors.length)
+  })
+})
+
+describe('join lifecycle', () => {
+  function stallingRuntime() {
+    let release = () => {}
+    const stalled = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const inner = createMemoryBackplane()
+    let subscribes = 0
+
+    const runtime = createRuntime({
+      app: buildApp(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+      backplane: {
+        publish: inner.publish.bind(inner),
+        async subscribe(topic, handler) {
+          subscribes += 1
+          await stalled
+          return inner.subscribe(topic, handler)
+        },
+      },
+    })
+
+    return { runtime, release: () => release(), subscribes: () => subscribes }
+  }
+
+  it('subscribes once when two joins for a topic arrive together', async () => {
+    const { runtime, release, subscribes } = stallingRuntime()
+    const session = createSession({
+      runtime,
+      threads: createThreadRuntime(runtime),
+      principal,
+      send: () => {},
+    })
+
+    // Both frames pass the "already subscribed?" check before either subscribe
+    // resolves, which is the whole difficulty: the check and the effect are
+    // separated by an await.
+    const first = session.handle({ t: 'topic.join', topic: 'thread/t1' })
+    const second = session.handle({ t: 'topic.join', topic: 'thread/t1' })
+    release()
+    await Promise.all([first, second])
+
+    expect(subscribes()).toBe(1)
+  })
+
+  it('does not keep a subscription for a session that closed mid-join', async () => {
+    const { runtime, release } = stallingRuntime()
+    const sent: ServerFrame[] = []
+    const session = createSession({
+      runtime,
+      threads: createThreadRuntime(runtime),
+      principal,
+      send: (frame) => sent.push(frame),
+    })
+
+    const joining = session.handle({ t: 'topic.join', topic: 'thread/t1' })
+    session.close()
+    release()
+    await joining
+
+    // A subscription owned by a closed session delivers to a socket nobody is
+    // reading, forever.
+    expect(sent).toEqual([])
   })
 })
 

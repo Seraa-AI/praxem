@@ -23,6 +23,7 @@ const AGENT_ACTIONS = new Set([
   'todos.create',
   'todos.execute',
   'todos.schedule',
+  'todos.setDescription',
   'todos.complete',
   'todos.reopen',
   'todos.move',

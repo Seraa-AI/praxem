@@ -19,10 +19,18 @@ export interface SessionOptions {
 
 export class Session {
   private readonly subscriptions = new Map<Topic, Subscription>()
+  /** Joins still in flight, so two frames for one topic cannot both subscribe. */
+  private readonly joining = new Map<Topic, Promise<void>>()
+  private closed = false
 
   constructor(private readonly options: SessionOptions) {}
 
   async handle(frame: ClientFrame): Promise<void> {
+    // A frame can arrive after the socket went away — the transport has already
+    // read it by then. Acting on it would subscribe on behalf of a connection
+    // that can no longer receive anything.
+    if (this.closed) return
+
     switch (frame.t) {
       case 'topic.join':
         return this.join(frame.topic, frame.cursor)
@@ -36,7 +44,11 @@ export class Session {
         })
         return
       case 'thread.stop':
-        this.options.threads.stop(frame.threadId)
+        // Symmetrical with `send`: stopping work is an act on a thread, not a
+        // consequence of knowing its id, so it carries who is asking. The
+        // authorization itself belongs in the thread runtime, next to the rest
+        // of the thread's rules.
+        this.options.threads.stop({ threadId: frame.threadId, principal: this.options.principal })
         return
       default:
         this.options.send({ t: 'error', code: 'bad_request', message: 'Unknown frame' })
@@ -48,20 +60,84 @@ export class Session {
     this.subscriptions.delete(topic)
   }
 
+  /**
+   * Join is idempotent: a second join for a topic already subscribed acks and
+   * changes nothing, including its cursor.
+   *
+   * Stated rather than implied, because the alternative is defensible — a
+   * client whose cache reset while the socket stayed up would want to
+   * resynchronize — and a protocol that leaves it ambiguous gets one behaviour
+   * on one transport and another elsewhere. To resynchronize, leave and rejoin.
+   */
   private async join(topic: Topic, cursor?: string): Promise<void> {
     if (this.subscriptions.has(topic)) {
       this.options.send({ t: 'topic.ready', topic })
       return
     }
 
+    // Two joins for one topic arriving back to back would both find no
+    // subscription and both create one, because the check and the subscribe are
+    // separated by an await.
+    const inFlight = this.joining.get(topic)
+    if (inFlight) return inFlight
+
+    const attempt = this.performJoin(topic, cursor).finally(() => this.joining.delete(topic))
+    this.joining.set(topic, attempt)
+    return attempt
+  }
+
+  /**
+   * Subscribe, replay, then start forwarding — with an explicit boundary
+   * between the history and the live stream.
+   *
+   * Subscribing first and forwarding immediately looks right and is not:
+   * an event published while the replay is still reading is delivered *before*
+   * the history it comes after. That is not merely untidy. The client refuses
+   * any event at or below the cursor it has applied — which is what makes
+   * at-least-once delivery safe — so one early live frame advances the cursor
+   * past the replay, and the replay then vanishes on arrival. The window is
+   * exactly as long as reading history takes, which on a large thread is not
+   * short.
+   *
+   * Replaying first and subscribing after has the opposite failure: anything
+   * published in between is never delivered at all.
+   *
+   * So neither order works alone. Live frames are held until the replay is
+   * done, then flushed with anything the replay already covered dropped.
+   */
+  private async performJoin(topic: Topic, cursor?: string): Promise<void> {
+    // Non-empty while the boundary is open; `undefined` once frames go straight
+    // out. The handler closes over this rather than a flag so the two states
+    // cannot disagree.
+    let held: ServerFrame[] | undefined = []
+
     const subscription = await this.options.runtime.subscribe(topic, (frame) => {
-      this.options.send(frame)
+      if (held) held.push(frame)
+      else this.options.send(frame)
     })
+
+    // The socket can close while the subscribe is in flight, and a subscription
+    // owned by a closed session would deliver forever.
+    if (this.closed) {
+      subscription.close()
+      return
+    }
     this.subscriptions.set(topic, subscription)
 
-    // Replay before acking, so a reconnecting client sees every event it missed
-    // exactly once and in order (brief §14).
     const replay = await this.replay(topic, cursor)
+    if (this.closed) return
+
+    const pending = held
+    held = undefined
+
+    for (const frame of pending) {
+      // Anything the replay already carried is a duplicate, not an update. The
+      // client would ignore it, but sending it means the ack no longer marks
+      // the boundary it claims to.
+      if (coveredBy(frame, replay.cursor)) continue
+      this.options.send(frame)
+    }
+
     this.options.send({
       t: 'topic.ready',
       topic,
@@ -86,26 +162,28 @@ export class Session {
     if (!threadId) return {}
 
     const store = this.options.runtime.threadStore
-    const all = await store.readFrom(threadId)
-    const resolution = selectResume({
-      cursor,
-      cursorFound: cursor === undefined || all.some((entry) => entry.cursor === cursor),
-      hasEvents: all.length > 0,
-    })
+
+    // Ask the store, rather than reading the whole thread to work it out and
+    // then reading it again for the part actually being sent.
+    const resolution = selectResume({ cursor, ...(await store.describeResume(threadId, cursor)) })
 
     const entries =
-      resolution.mode === 'offset' ? await store.readFrom(threadId, resolution.after) : all
+      resolution.mode === 'none'
+        ? []
+        : await store.readFrom(
+            threadId,
+            resolution.mode === 'offset' ? resolution.after : undefined,
+          )
 
-    if (resolution.mode !== 'none') {
-      for (const entry of entries) {
-        this.options.send({ t: 'thread.event', threadId, cursor: entry.cursor, event: entry.event })
-      }
+    for (const entry of entries) {
+      this.options.send({ t: 'thread.event', threadId, cursor: entry.cursor, event: entry.event })
     }
 
     return { cursor: entries.at(-1)?.cursor ?? cursor, mode: resolution.mode }
   }
 
   close(): void {
+    this.closed = true
     for (const subscription of this.subscriptions.values()) subscription.close()
     this.subscriptions.clear()
   }
@@ -113,4 +191,13 @@ export class Session {
 
 export function createSession(options: SessionOptions): Session {
   return new Session(options)
+}
+
+/** Whether the replay already delivered this frame. */
+function coveredBy(frame: ServerFrame, replayedThrough: string | undefined): boolean {
+  if (!replayedThrough) return false
+  // Only thread events carry a position, which is also the only kind a replay
+  // produces. Everything else — a resource projection, a collection
+  // invalidation — has no history to have been part of.
+  return frame.t === 'thread.event' && frame.cursor !== undefined && frame.cursor <= replayedThrough
 }

@@ -729,3 +729,64 @@ ul.todo-list button {
 .row-menu-popover button:disabled {
   opacity: 0.45;
 }
+
+/* --- Detail page ------------------------------------------------------- */
+
+.crumb {
+  margin: 0 0 0.35rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.crumb a {
+  color: var(--muted);
+}
+
+.crumb a:hover {
+  color: var(--accent);
+}
+
+.todo-description textarea {
+  width: 100%;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.todo-description textarea:hover {
+  border-color: var(--line);
+}
+
+.todo-description textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--panel);
+  color: var(--text);
+}
+
+.todo-description .hint {
+  display: block;
+  padding: 0.2rem 0.6rem 0;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
+.detail-steps h2 {
+  margin: 1.5rem 0 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.todo-steps-detail {
+  margin-left: 0;
+  padding-left: 0.75rem;
+}

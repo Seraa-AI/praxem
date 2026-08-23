@@ -32,6 +32,22 @@ export interface ThreadStore {
     threadId: string,
     cursor?: Cursor,
   ): Promise<Array<{ cursor: Cursor; event: ThreadEvent }>>
+  /**
+   * What a resuming client can be told, without reading the log to find out.
+   *
+   * Resume needs two facts — is there anything here, and does this cursor still
+   * exist — and deriving them by scanning every event costs the whole thread on
+   * a path that then reads it again for the suffix. Only the store knows its
+   * retention, so only the store can answer cheaply: a Redis implementation
+   * answers from the `seq -> stream id` hash in one lookup.
+   */
+  describeResume(threadId: string, cursor?: Cursor): Promise<ResumeFacts>
+}
+
+export interface ResumeFacts {
+  hasEvents: boolean
+  /** Whether `cursor` is still findable. Meaningless when no cursor was given. */
+  cursorFound: boolean
 }
 
 /**

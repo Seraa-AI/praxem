@@ -61,6 +61,13 @@ export function createMemoryThreadStore(): ThreadStore {
       logs.set(threadId, log)
       return cursor
     },
+    async describeResume(threadId, cursor) {
+      const log = logs.get(threadId) ?? []
+      return {
+        hasEvents: log.length > 0,
+        cursorFound: cursor === undefined || log.some((entry) => entry.cursor === cursor),
+      }
+    },
     async readFrom(threadId, cursor) {
       const log = logs.get(threadId) ?? []
       return cursor ? log.filter((entry) => entry.cursor > cursor) : [...log]

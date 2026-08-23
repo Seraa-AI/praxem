@@ -128,9 +128,17 @@ export class ThreadRuntime {
     return { threadId, assistantMessageId }
   }
 
-  /** Cancellation is a thread-level concern; actions only ever see an AbortSignal. */
-  stop(threadId: string): boolean {
-    const controller = this.running.get(threadId)
+  /**
+   * Cancellation is a thread-level concern; actions only ever see an AbortSignal.
+   *
+   * Takes a principal for the same reason `send` does: stopping work someone
+   * else started is an act on a thread, not a consequence of knowing its id.
+   * Nothing checks it yet — there is no session behind a principal to check
+   * against — but the argument is where the check goes, and an API that never
+   * asked would have to change every caller the day it does.
+   */
+  stop(input: { threadId: string; principal: Principal }): boolean {
+    const controller = this.running.get(input.threadId)
     controller?.abort(new Error('Stopped by user'))
     return Boolean(controller)
   }
