@@ -560,8 +560,27 @@ export class Runtime {
     return this.options.threads
   }
 
-  /** Append a thread event, persist its cursor, and project it to the thread topic. */
-  async emitThreadEvent(threadId: string, event: ThreadEvent): Promise<void> {
+  /**
+   * Append a thread event, then project it.
+   *
+   * A transient event skips the log entirely: it is published with no cursor,
+   * so it reaches whoever is watching now and is absent from any later replay.
+   */
+  async emitThreadEvent(
+    threadId: string,
+    event: ThreadEvent,
+    options: { transient?: boolean } = {},
+  ): Promise<void> {
+    if (options.transient) {
+      await this.publish(this.topics.thread(threadId), {
+        t: 'thread.event',
+        threadId,
+        event,
+        transient: true,
+      })
+      return
+    }
+
     const cursor = await this.options.threads.append(threadId, event)
     await this.publish(this.topics.thread(threadId), { t: 'thread.event', threadId, cursor, event })
   }
@@ -617,16 +636,19 @@ export class Runtime {
    *    of the part and replay after reconnect stays trivial (brief §9).
    */
   threadWriter(threadId: string, messageId: string): ThreadWriter<PartRecord> {
-    const texts = new Map<string, string>()
-
-    const emit = async (id: string, name: string, data: unknown): Promise<string> => {
+    const emit = async (
+      id: string,
+      name: string,
+      data: unknown,
+      transient?: boolean,
+    ): Promise<string> => {
       const part = this.app.parts[name]
       const payload = part ? await validatePart(name, part.schema, data) : data
-      await this.emitThreadEvent(threadId, {
-        type: 'message.part',
-        messageId,
-        part: { id, name, data: payload },
-      })
+      await this.emitThreadEvent(
+        threadId,
+        { type: 'message.part', messageId, part: { id, name, data: payload } },
+        { transient: transient ?? part?.transient ?? false },
+      )
       return id
     }
 
@@ -634,13 +656,23 @@ export class Runtime {
       active: true,
       write: (part) => {
         const id = part.id ?? this.newId('part')
-        return isTextWrite(part) ? writer.text(part.delta, { id }) : emit(id, part.type, part.data)
+        if (isTextWrite(part)) return writer.text(part.delta, { id })
+        return emit(id, part.type, part.data, part.transient)
       },
-      text: (delta, options) => {
+      text: async (delta, options) => {
         const id = options?.id ?? this.newId('part')
-        const text = (texts.get(id) ?? '') + delta
-        texts.set(id, text)
-        return emit(id, 'text', { text })
+
+        // An append, not a snapshot. The log is cursor-ordered and the client
+        // reducer refuses anything at or before its cursor, so ordering is
+        // already guaranteed — re-sending the whole accumulation per token
+        // would pay quadratic bandwidth for a guarantee that already exists.
+        await this.emitThreadEvent(threadId, {
+          type: 'message.part.delta',
+          messageId,
+          partId: id,
+          delta,
+        })
+        return id
       },
       async pipe(source) {
         for await (const part of source) await writer.write(part)

@@ -232,7 +232,11 @@ Trace of clicking Execute.
 9. The writer validates the payload against the part's registered schema **before** persisting (`runtime.ts:249`) — a bad payload never reaches a client.
 10. `emitThreadEvent` (`runtime.ts:196`) appends to the thread store, which returns a **cursor**, then publishes a `thread.event` frame to the thread topic.
 
-Text is special: `writer.text(delta)` accumulates server-side and emits the **full text so far** each time (`runtime.ts:262`). Every event is a complete snapshot of its part, which is what makes replay trivial.
+**Text streams as appends.** `writer.text(delta)` emits `message.part.delta` carrying only the addition; the client concatenates in cursor order. Structured parts keep sending whole snapshots — a progress bar or an action row is small, and replacing it entire is simpler.
+
+The earlier design re-sent the accumulation on every token, which is quadratic: measured at **13.62 MB of durable log for a 27 KB answer**, versus 0.11 MB as deltas. Snapshots were chosen for idempotence under out-of-order delivery, but the log is cursor-ordered and `applyThreadEvent` already refuses anything at or before its cursor — so it was paying quadratic bandwidth for a guarantee that already existed.
+
+**Transient parts are streamed, never logged.** `definePart({ transient: true })`, or `part(data, { transient: true })` for one write. A transient event is published with **no cursor**, so it reaches whoever is watching now and is absent from any replay — which is what keeps "connecting…" and "thinking…" out of a thread that gets read back as evidence. The client applies it without advancing its cursor, or a reconnect would resume past durable events it never saw.
 
 **Back out**
 

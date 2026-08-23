@@ -28,14 +28,20 @@ export function emptyThreadState(): ThreadState {
   return EMPTY_THREAD_STATE
 }
 
-/** Pure reducer: same events in any order of delivery converge to the same view. */
+/**
+ * Pure reducer over the thread log.
+ *
+ * `cursor` is absent for a transient event, which is streamed but never
+ * appended: it applies to what is on screen now and must not move the cursor,
+ * or a later reconnect would resume past durable events it never saw.
+ */
 export function applyThreadEvent(
   state: ThreadState,
   event: ThreadEvent,
-  cursor: Cursor,
+  cursor?: Cursor,
 ): ThreadState {
   // Events at or before the current cursor were already applied.
-  if (state.cursor && cursor <= state.cursor) return state
+  if (cursor !== undefined && state.cursor && cursor <= state.cursor) return state
 
   const messages = [...state.messages]
   const indexOf = (messageId: string) => messages.findIndex((message) => message.id === messageId)
@@ -64,6 +70,33 @@ export function applyThreadEvent(
       }
       break
     }
+    case 'message.part.delta': {
+      const index = indexOf(event.messageId)
+      if (index === -1) return state
+
+      const message = messages[index]!
+      const partIndex = message.parts.findIndex((part) => part.id === event.partId)
+
+      // A delta for a part that has not opened yet creates it. Text is the only
+      // thing that streams this way, so the name is not in doubt.
+      const existing =
+        partIndex === -1
+          ? { id: event.partId, name: 'text', data: { text: '' } }
+          : message.parts[partIndex]!
+
+      const previous = (existing.data as { text?: string }).text ?? ''
+      const updated = {
+        ...existing,
+        data: { ...(existing.data as object), text: previous + event.delta },
+      }
+
+      const parts = [...message.parts]
+      if (partIndex === -1) parts.push(updated)
+      else parts[partIndex] = updated
+
+      messages[index] = { ...message, parts }
+      break
+    }
     case 'message.completed': {
       const index = indexOf(event.messageId)
       if (index !== -1) messages[index] = { ...messages[index]!, status: 'completed' }
@@ -77,7 +110,9 @@ export function applyThreadEvent(
     }
   }
 
-  return { messages, cursor }
+  // A transient event leaves the cursor where it was: it holds no position in
+  // the log, and claiming one would make a reconnect skip real events.
+  return { messages, cursor: cursor ?? state.cursor }
 }
 
 function upsertPart(parts: MessagePartWire[], part: MessagePartWire): MessagePartWire[] {

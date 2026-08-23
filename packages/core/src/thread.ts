@@ -41,7 +41,7 @@ export interface ThreadStore {
  */
 export type ThreadWrite<Parts extends PartRecord> =
   | { [K in keyof Parts]: PartWrite<InferIn<Parts[K]['schema']>> }[keyof Parts]
-  | { type: 'text'; delta: string; id?: string }
+  | { type: 'text'; delta: string; id?: string; transient?: boolean }
 
 /**
  * What an action uses to write into the assistant message it is building.
@@ -59,7 +59,10 @@ export interface ThreadWriter<Parts extends PartRecord> {
    * or published, so a bad payload never reaches a client (brief §24).
    */
   write(part: ThreadWrite<Parts>): Promise<string>
-  /** Append a text delta. Deltas sharing an id accumulate into one text part. */
+  /**
+   * Append to a text part. Deltas sharing an id concatenate in cursor order,
+   * so what travels is the addition rather than the accumulation.
+   */
   text(delta: string, options?: { id?: string }): Promise<string>
   /** Drain any source of writes into the thread. */
   pipe(source: AsyncIterable<ThreadWrite<Parts>>): Promise<void>

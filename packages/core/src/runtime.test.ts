@@ -865,7 +865,7 @@ describe('threads', () => {
     ).rejects.toThrow(/Invalid payload for part "notes.progress"/)
   })
 
-  it('accumulates text deltas into one part, so each event is a full snapshot', async () => {
+  it('streams text as appends rather than re-sending the accumulation', async () => {
     const { runtime } = setup()
     const writer = runtime.threadWriter('thread_3', 'msg_1')
     const id = writer.partId()
@@ -873,10 +873,46 @@ describe('threads', () => {
     await writer.text('lo', { id })
 
     const events = await runtime.threadStore.readFrom('thread_3')
-    const texts = events.flatMap(({ event }) =>
-      event.type === 'message.part' ? [event.part.data] : [],
+    const deltas = events.flatMap(({ event }) =>
+      event.type === 'message.part.delta' ? [event.delta] : [],
     )
-    expect(texts).toEqual([{ text: 'Hel' }, { text: 'Hello' }])
+
+    // What travels is the addition, not the accumulation. Re-sending the whole
+    // string per token costs 13 MB of durable log for a 27 KB answer.
+    expect(deltas).toEqual(['Hel', 'lo'])
+  })
+
+  it('streams a transient part without writing it to the log', async () => {
+    const status = definePart({
+      schema: z.object({ label: z.string() }),
+      transient: true,
+    })
+
+    const app = defineApp({
+      plugins: [definePlugin({ id: 'live', parts: { status } })],
+    })
+    const published: string[] = []
+    const runtime = createRuntime({
+      app,
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+      backplane: {
+        publish: async (_topic, frame) => {
+          if (frame.t === 'thread.event') published.push(frame.transient ? 'transient' : 'durable')
+        },
+        subscribe: createMemoryBackplane().subscribe,
+      },
+    })
+
+    const writer = runtime.threadWriter('thread_4', 'msg_1')
+    await writer.write(status({ label: 'Thinking…' }, { id: 'spinner' }))
+    await writer.text('done', { id: 'answer' })
+
+    // Both were streamed; only the durable one is in the log, so a thread
+    // replayed as evidence contains the answer and not the spinner.
+    expect(published).toEqual(['transient', 'durable'])
+    const events = await runtime.threadStore.readFrom('thread_4')
+    expect(events.map(({ event }) => event.type)).toEqual(['message.part.delta'])
   })
 })
 

@@ -64,10 +64,12 @@ undocumented and unguarded. Needs stating, plus reserved prefixes.
 
 ## Asked for, not yet built
 
-**Streaming and thread management.** Text deltas rather than accumulated
-snapshots where it matters, thread lifecycle (list, archive, resume), a thread
-handler slot so a message without a command has somewhere to go, and backpressure
-for fast producers.
+**Streaming and thread management.** Deltas and transient parts are done. Still
+open, in the order `docs/ideas/noda-thread-protocol.md` argues for: live
+`resource` parts resolved through the cache; optimistic send and per-part status;
+resume negotiation on the wire (tail / full-replay / history-only / expired, with
+the selector as a pure function); then `fromVercelAI` and `fromMastra`, the second
+being what turns vendor-neutrality from an intention into a tested property.
 
 **Tools.** `runtime.tools({ principal, thread })` returning format-neutral
 descriptors — Standard Schema values, not JSON Schema, since Vercel AI SDK and

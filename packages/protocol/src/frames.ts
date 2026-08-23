@@ -33,7 +33,22 @@ export interface MessagePartWire {
 
 export type ThreadEvent =
   | { type: 'message.started'; messageId: string; role: ThreadRole }
+  /** A whole part. Structured parts always arrive this way. */
   | { type: 'message.part'; messageId: string; part: MessagePartWire }
+  /**
+   * An append to an existing text part.
+   *
+   * Structured parts keep sending snapshots — a progress bar or an action row
+   * is small, and replacing it whole is simpler. Text is the case where the
+   * previous state is a prefix of the next one, and re-sending the whole
+   * accumulation per token is quadratic: a 4 KB answer costs megabytes and
+   * thousands of durable events.
+   *
+   * Safe because the log is cursor-ordered and the reducer already refuses
+   * anything at or before its cursor. Deltas need that guarantee; they do not
+   * need a second one.
+   */
+  | { type: 'message.part.delta'; messageId: string; partId: string; delta: string }
   | { type: 'message.completed'; messageId: string }
   | { type: 'message.failed'; messageId: string; error: WireError }
 
@@ -67,7 +82,12 @@ export type OutboundPart =
 
 export type ServerFrame =
   | { t: 'topic.ready'; topic: Topic; cursor?: Cursor }
-  | { t: 'thread.event'; threadId: string; cursor: Cursor; event: ThreadEvent }
+  /**
+   * A thread event. `cursor` is absent for transient events: they are streamed
+   * but never appended to the log, so there is no position for them to hold and
+   * nothing for a reconnecting client to replay.
+   */
+  | { t: 'thread.event'; threadId: string; cursor?: Cursor; event: ThreadEvent; transient?: true }
   | { t: 'resource.updated'; resource: ResourceRefWire; data: unknown; version?: ResourceVersion }
   | { t: 'resource.deleted'; resource: ResourceRefWire; version?: ResourceVersion }
   | { t: 'collection.invalidated'; collection: string; key?: string }

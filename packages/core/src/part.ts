@@ -9,6 +9,17 @@ export interface PartDefinition<S extends StandardSchemaV1> {
   describe?: string
   /** Rough render family — content / work / interaction (brief §7). */
   category?: PartCategory
+  /**
+   * Stream it, never persist it.
+   *
+   * For status nobody should have to read back: "connecting…", "thinking…", a
+   * spinner label. Without this every write is durable, and a thread replayed
+   * as evidence months later contains every spinner that was ever shown.
+   *
+   * Transient parts must carry a stable id, because delivery is at least once
+   * and replacing by id is what makes a duplicate harmless.
+   */
+  transient?: boolean
 }
 
 export type PartCategory = 'content' | 'work' | 'interaction'
@@ -19,6 +30,8 @@ export interface PartWrite<Data = unknown> {
   data: Data
   /** Reuse an id to replace a part already written instead of appending. */
   id?: string
+  /** Override the part's own setting for this one write. */
+  transient?: boolean
 }
 
 /**
@@ -33,13 +46,14 @@ export interface PartWrite<Data = unknown> {
  * error. Both are caught at compile time.
  */
 export interface Part<S extends StandardSchemaV1 = StandardSchemaV1, Name extends string = string> {
-  (data: InferIn<S>, options?: { id?: string }): PartWrite<InferIn<S>>
+  (data: InferIn<S>, options?: { id?: string; transient?: boolean }): PartWrite<InferIn<S>>
   readonly kind: 'part'
   /** Assigned by `definePlugin`: `${pluginId}.${key}` — e.g. `todos.progress`. */
   readonly name: Name
   readonly schema: S
   readonly describe: string | undefined
   readonly category: PartCategory
+  readonly transient: boolean
   readonly _data: InferOut<S>
   readonly _input: InferIn<S>
 }
@@ -51,10 +65,14 @@ export function definePart<S extends StandardSchemaV1>(
   definition: PartDefinition<S>,
 ): Part<S, string> {
   const box = { value: '' }
-  const build = (data: InferIn<S>, options?: { id?: string }): PartWrite<InferIn<S>> => ({
+  const build = (
+    data: InferIn<S>,
+    options?: { id?: string; transient?: boolean },
+  ): PartWrite<InferIn<S>> => ({
     type: box.value,
     data,
     ...(options?.id ? { id: options.id } : {}),
+    ...(options?.transient !== undefined ? { transient: options.transient } : {}),
   })
 
   names.set(build, box)
@@ -63,6 +81,7 @@ export function definePart<S extends StandardSchemaV1>(
     schema: { value: definition.schema, enumerable: true },
     describe: { value: definition.describe, enumerable: true },
     category: { value: definition.category ?? 'content', enumerable: true },
+    transient: { value: definition.transient ?? false, enumerable: true },
     name: { get: () => box.value, enumerable: true, configurable: true },
   }) as unknown as Part<S, string>
 }

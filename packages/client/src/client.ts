@@ -447,7 +447,7 @@ export class Client<A extends App<any>> {
   private async applyThreadFrame(
     threadId: string,
     event: ThreadEvent,
-    cursor: string,
+    cursor?: string,
   ): Promise<void> {
     let checked = event
     if (event.type === 'message.part') {
@@ -469,11 +469,13 @@ export class Client<A extends App<any>> {
 
     const current = this.threads.get(threadId) ?? emptyThreadState()
     const next = applyThreadEvent(current, checked, cursor)
-    this.topicManager?.rememberCursor(this.topics.thread(threadId), cursor)
+    // Only a durable event advances what a reconnect resumes from.
+    if (cursor !== undefined)
+      this.topicManager?.rememberCursor(this.topics.thread(threadId), cursor)
     if (next === current) return
     this.threads.set(threadId, next)
     for (const listener of this.threadListeners.get(threadId) ?? []) listener(next)
-    for (const listener of this.eventListeners.get(threadId) ?? []) listener(checked, cursor)
+    for (const listener of this.eventListeners.get(threadId) ?? []) listener(checked, cursor ?? '')
   }
 
   /** Route one server frame into the cache or a thread view. */

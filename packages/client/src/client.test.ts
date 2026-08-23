@@ -250,6 +250,71 @@ describe('thread reducer', () => {
     expect(emptyThreadState()).toBe(emptyThreadState())
   })
 
+  it('concatenates text deltas in cursor order', () => {
+    let state = emptyThreadState()
+    state = applyThreadEvent(
+      state,
+      { type: 'message.started', messageId: 'm1', role: 'assistant' },
+      '1',
+    )
+    state = applyThreadEvent(
+      state,
+      { type: 'message.part.delta', messageId: 'm1', partId: 'p1', delta: 'Hel' },
+      '2',
+    )
+    state = applyThreadEvent(
+      state,
+      { type: 'message.part.delta', messageId: 'm1', partId: 'p1', delta: 'lo' },
+      '3',
+    )
+
+    expect(state.messages[0]?.parts).toHaveLength(1)
+    expect(state.messages[0]?.parts[0]?.data).toEqual({ text: 'Hello' })
+  })
+
+  it('ignores a delta it has already applied', () => {
+    let state = emptyThreadState()
+    state = applyThreadEvent(
+      state,
+      { type: 'message.started', messageId: 'm1', role: 'assistant' },
+      '1',
+    )
+    state = applyThreadEvent(
+      state,
+      { type: 'message.part.delta', messageId: 'm1', partId: 'p1', delta: 'once' },
+      '2',
+    )
+    // At-least-once delivery redelivers; a delta applied twice would duplicate
+    // text, which the cursor guard is what prevents.
+    state = applyThreadEvent(
+      state,
+      { type: 'message.part.delta', messageId: 'm1', partId: 'p1', delta: 'once' },
+      '2',
+    )
+
+    expect(state.messages[0]?.parts[0]?.data).toEqual({ text: 'once' })
+  })
+
+  it('applies a transient event without moving the cursor', () => {
+    let state = emptyThreadState()
+    state = applyThreadEvent(
+      state,
+      { type: 'message.started', messageId: 'm1', role: 'assistant' },
+      '5',
+    )
+
+    state = applyThreadEvent(state, {
+      type: 'message.part',
+      messageId: 'm1',
+      part: { id: 'spinner', name: 'status', data: { label: 'Thinking…' } },
+    })
+
+    expect(state.messages[0]?.parts[0]?.data).toEqual({ label: 'Thinking…' })
+    // The cursor still points at the last durable event, so a reconnect resumes
+    // from there rather than skipping whatever came after it.
+    expect(state.cursor).toBe('5')
+  })
+
   it('records failure on the message it belongs to', () => {
     let state = emptyThreadState()
     state = applyThreadEvent(
