@@ -705,7 +705,8 @@ ul.todo-list button {
   opacity: 0.5;
 }
 
-/* A completed Todo reads as settled rather than gone. */
+/* A completed Todo reads as settled rather than gone. Only a full tick strikes
+   the title — a part-done group has not finished. */
 .todo-main:has(.todo-check:checked) .todo-title,
 .todo-step:has(.todo-check:checked) .todo-title {
   color: var(--muted);

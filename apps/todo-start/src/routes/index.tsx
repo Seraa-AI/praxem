@@ -131,7 +131,7 @@ function TodoRow({ todo: listed, roots }: { todo: Todo; roots: readonly Todo[] }
   return (
     <li className="todo">
       <div className="todo-main">
-        <TodoCheckbox todo={todo} />
+        <TodoCheckbox todo={todo} steps={steps.data ?? []} />
 
         {stepCount > 0 ? (
           <button
@@ -196,22 +196,43 @@ function TodoRow({ todo: listed, roots }: { todo: Todo; roots: readonly Todo[] }
  * someone means — and what an agent asked to "tick off the first three" should
  * be able to call without inferring the current state first.
  */
-function TodoCheckbox({ todo }: { todo: Todo }) {
+function TodoCheckbox({ todo, steps }: { todo: Todo; steps?: readonly Todo[] }) {
   const complete = useAction('todos.complete')
   const reopen = useAction('todos.reopen')
-  const done = todo.status === 'completed'
+  const box = useRef<HTMLInputElement>(null)
+
+  const isComplete = todo.status === 'completed'
+  const total = steps?.length ?? 0
+  const finished = (steps ?? []).filter((step) => step.status === 'completed').length
+
+  // A tick claims the whole group is done. With steps outstanding that is not
+  // true of the group even when it is true of this Todo, so the box shows a
+  // dash: something here is settled and something is not.
+  const checked = total === 0 ? isComplete : isComplete && finished === total
+  const partial = !checked && (isComplete || finished > 0)
+
+  // `indeterminate` is a DOM property, not an attribute — React will not set it
+  // from JSX, so it has to be written to the node.
+  useEffect(() => {
+    if (box.current) box.current.indeterminate = partial
+  }, [partial])
+
   const busy = complete.isPending || reopen.isPending
 
   return (
     <input
+      ref={box}
       type="checkbox"
       className="todo-check"
-      checked={done}
+      checked={checked}
       disabled={busy || todo.status === 'running'}
-      aria-label={done ? `Reopen ${todo.title}` : `Complete ${todo.title}`}
+      // The visual describes the group; the click acts on this Todo. Basing the
+      // verb on the composite would make clicking a part-done parent do nothing
+      // the person can see.
+      aria-label={isComplete ? `Reopen ${todo.title}` : `Complete ${todo.title}`}
       onChange={() => {
         const ref = { todo: { type: 'todo' as const, id: todo.id } }
-        void (done ? reopen.run(ref) : complete.run(ref)).catch(() => {})
+        void (isComplete ? reopen.run(ref) : complete.run(ref)).catch(() => {})
       }}
     />
   )
