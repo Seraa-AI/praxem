@@ -25,13 +25,30 @@ export interface Job {
    * a reason to stop asking who is asking.
    */
   principal: Principal
-  /** Set when the job belongs to a thread, so its parts land in the conversation. */
-  thread?: { threadId: string; messageId: string }
+  /**
+   * A thread to narrate into.
+   *
+   * Only the thread, not a message: the message the scheduling action was
+   * writing into is long closed by the time a job runs, and appending to a
+   * finished conversation reads as work arriving from nowhere. The job opens
+   * its own message instead, which is what a reader wants — a new turn saying
+   * what happened, at the time it happened.
+   */
+  thread?: { threadId: string }
 }
 
 export interface EnqueueOptions {
   /** Run no earlier than this many milliseconds from now. */
   delayMs?: number
+  /**
+   * Narrate the run into this thread.
+   *
+   * Without it a scheduled action runs with the null writer and every part it
+   * writes is discarded — the work happens, the resource projects, and the
+   * thread stays empty. Which is exactly the trap the reference app fell into
+   * twice: once from a button, once from a queue.
+   */
+  threadId?: string
   /**
    * Names the intent, so a retried enqueue does not schedule twice.
    *

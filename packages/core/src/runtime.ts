@@ -269,7 +269,7 @@ export class Runtime {
         actionId,
         input,
         principal: call.principal,
-        ...(call.thread ? { thread: call.thread } : {}),
+        ...(options.threadId ? { thread: { threadId: options.threadId } } : {}),
       },
       options,
     )
@@ -285,11 +285,39 @@ export class Runtime {
    * outcome instead of running it twice.
    */
   async runJob(job: Job, options: { jobId: string }): Promise<InvokeResult> {
-    return this.invoke(job.actionId, job.input, {
+    const call = {
       principal: job.principal,
       requestKey: options.jobId,
-      ...(job.thread ? { thread: job.thread } : {}),
-    })
+    }
+
+    if (!job.thread) return this.invoke(job.actionId, job.input, call)
+
+    // A job that narrates opens its own turn. Without this the action runs with
+    // the null writer and every part it writes is discarded: the work happens,
+    // the resource projects, and the thread stays empty — which reads exactly
+    // like a job that never ran.
+    const { threadId } = job.thread
+    const messageId = this.newId('msg')
+    await this.emitThreadEvent(threadId, { type: 'message.started', messageId, role: 'assistant' })
+
+    try {
+      const result = await this.invoke(job.actionId, job.input, {
+        ...call,
+        thread: { threadId, messageId },
+      })
+      await this.emitThreadEvent(threadId, { type: 'message.completed', messageId })
+      return result
+    } catch (error) {
+      await this.emitThreadEvent(threadId, {
+        type: 'message.failed',
+        messageId,
+        error:
+          error instanceof RuntimeError
+            ? { code: error.code, message: error.message }
+            : { code: 'internal', message: error instanceof Error ? error.message : String(error) },
+      })
+      throw error
+    }
   }
 
   /**

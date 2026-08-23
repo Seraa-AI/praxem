@@ -21,6 +21,16 @@ function connection(): ConnectionOptions {
     // A distinct database so a shared Redis cannot collide with anything else
     // running against it.
     db: Number(process.env.REDIS_DB ?? 9),
+
+    // Fail the enqueue instead of queueing it in the client forever.
+    //
+    // ioredis retries indefinitely by default, so an unreachable Redis turns
+    // `todos.schedule` into a request that never answers — the caller hangs,
+    // the browser shows nothing, and the only symptom is silence. A scheduling
+    // call that fails loudly is far easier to act on than one that waits.
+    enableOfflineQueue: false,
+    maxRetriesPerRequest: 2,
+    retryStrategy: (times: number) => (times > 5 ? null : Math.min(times * 200, 2000)),
   }
 }
 

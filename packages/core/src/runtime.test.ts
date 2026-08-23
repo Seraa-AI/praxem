@@ -772,6 +772,46 @@ describe('jobs', () => {
     expect(result.changes.length).toBeGreaterThan(0)
   })
 
+  it('gives a job that narrates its own turn in the thread', async () => {
+    const queued: Array<{ job: Job; jobId: string }> = []
+    const { runtime } = setup({
+      jobs: {
+        async enqueue(job, options) {
+          const jobId = options.key ?? 'job_1'
+          queued.push({ job, jobId })
+          return jobId
+        },
+      },
+    })
+
+    const created = await runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { title: 'x' },
+      { principal },
+    )
+
+    await runtime.schedule(
+      'notes.run',
+      { id: created.output.note.id },
+      { threadId: 'thread_subject' },
+      { principal },
+    )
+
+    await runtime.runJob(queued[0]!.job, { jobId: queued[0]!.jobId })
+
+    const events = await runtime.threadStore.readFrom('thread_subject')
+    const types = events.map(({ event }) =>
+      event.type === 'message.part' ? `part:${event.part.name}` : event.type,
+    )
+
+    // Without the message the action runs with the null writer and every part
+    // it writes is discarded — the work happens and leaves no account of
+    // itself, which reads exactly like a job that never ran.
+    expect(types[0]).toBe('message.started')
+    expect(types).toContain('part:notes.progress')
+    expect(types.at(-1)).toBe('message.completed')
+  })
+
   it('rejects an unschedulable input at the call site, not in the worker', async () => {
     const { runtime } = setup({
       jobs: {

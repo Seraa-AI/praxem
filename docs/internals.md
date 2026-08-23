@@ -627,6 +627,16 @@ priority belong to the driver, which already has opinions about all of them. The
 reference app's BullMQ driver is about forty lines, and `JOBS=memory` swaps in an
 in-process one that needs no infrastructure.
 
+**A job that narrates opens its own turn.** `ctx.schedule(..., { threadId })`
+names a thread, and `runJob` starts an assistant message in it before invoking.
+Without a thread the action runs with the null writer and every part it writes is
+discarded — the work happens, the resource projects, and the thread stays empty,
+which reads exactly like a job that never ran.
+
+Only the thread, not a message: whatever message the scheduling action was
+writing into is long closed by the time the job runs, and appending to a finished
+conversation reads as work arriving from nowhere.
+
 A scheduled run is **recorded on the resource**, not held by the browser that
 asked for it. `todos.schedule` writes `scheduledFor`, so the countdown appears in
 every open window and survives a reload, and `todos.start` clears it — the

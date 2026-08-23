@@ -160,6 +160,10 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
             { todo: input.todo },
             {
               delayMs: input.delaySeconds * 1000,
+              // Narrate into the Todo's own thread. Without this the run happens
+              // and the status projects, but the thread stays empty — work with
+              // no account of itself.
+              threadId: todo.threadId,
               // Names the intent, so scheduling the same Todo twice in the same
               // second does not queue it twice.
               key: `todo-run-${todo.id}-${Math.floor(Date.now() / 1000)}`,
