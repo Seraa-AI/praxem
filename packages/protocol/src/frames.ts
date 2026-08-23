@@ -84,6 +84,7 @@ export type ErrorCode =
   | 'not_found'
   | 'validation_failed'
   | 'action_failed'
+  | 'conflict'
   | 'aborted'
   | 'internal'
 
@@ -98,6 +99,8 @@ export function statusForCode(code: ErrorCode): number {
       return 404
     case 'validation_failed':
       return 422
+    case 'conflict':
+      return 409
     case 'aborted':
       return 499
     case 'action_failed':

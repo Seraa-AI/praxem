@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import type { ServerFrame } from '@noda/protocol'
 import { defineAction } from './action'
+import type { ServerFrame } from '@noda/protocol'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
+import { createMemoryIdempotencyStore } from './idempotency'
 import { createContextProvider, threadContext } from './context'
 import { definePart } from './part'
 import { defineApp, definePlugin } from './plugin'
@@ -419,6 +421,7 @@ describe('projection', () => {
   it('carries the resource version, read from where the resource declares it', async () => {
     const { runtime, frames } = setup()
     await runtime.invoke('notes.create', { title: 'first' }, { principal })
+    await runtime.drainProjections()
 
     const updated = frames.find(([, frame]) => frame.t === 'resource.updated')?.[1]
     // NoteSchema has no version or updatedAt field, so there is nothing to read.
@@ -429,6 +432,7 @@ describe('projection', () => {
   it('publishes a resource snapshot and invalidates its collection on create', async () => {
     const { runtime, frames } = setup()
     await runtime.invoke('notes.create', { title: 'first' }, { principal })
+    await runtime.drainProjections()
 
     expect(frames.map(([topic, frame]) => `${frame.t} ${topic}`)).toEqual([
       'resource.updated resource/note/note_1',
@@ -436,39 +440,44 @@ describe('projection', () => {
     ])
   })
 
-  it('publishes each mutation as it commits, not only at the end', async () => {
+  it('holds changes until the invocation succeeds, by default', async () => {
     const { runtime, frames } = setup()
     const created = await runtime.invoke<{ note: Note }>(
       'notes.create',
       { title: 'x' },
       { principal },
     )
+    await runtime.drainProjections()
     frames.length = 0
 
     await runtime.invoke('notes.run', { id: created.output.note.id }, { principal })
+    await runtime.drainProjections()
 
-    // running -> done, so a watcher sees the intermediate state (idea doc §32).
+    // The intermediate `running` never escapes: it belonged to an invocation
+    // that had not yet committed to it. Execution state lives in the thread.
     const statuses = frames
       .filter(([, frame]) => frame.t === 'resource.updated')
       .map(([, frame]) => (frame.t === 'resource.updated' ? (frame.data as Note).status : ''))
-    expect(statuses).toEqual(['running', 'done'])
+    expect(statuses).toEqual(['done'])
   })
 
-  it('holds every change until success when projection is on-success', async () => {
-    const { runtime, frames } = setup({ projection: 'on-success' })
+  it('publishes each mutation as it commits when asked to', async () => {
+    const { runtime, frames } = setup({ projection: 'on-commit' })
     const created = await runtime.invoke<{ note: Note }>(
       'notes.create',
       { title: 'x' },
       { principal },
     )
+    await runtime.drainProjections()
     frames.length = 0
 
     await runtime.invoke('notes.run', { id: created.output.note.id }, { principal })
+    await runtime.drainProjections()
 
     const statuses = frames
       .filter(([, frame]) => frame.t === 'resource.updated')
       .map(([, frame]) => (frame.t === 'resource.updated' ? (frame.data as Note).status : ''))
-    expect(statuses).toEqual(['done'])
+    expect(statuses).toEqual(['running', 'done'])
   })
 
   it('publishes nothing when an action fails without touching a store', async () => {
@@ -477,6 +486,100 @@ describe('projection', () => {
       'nope',
     )
     expect(frames).toEqual([])
+  })
+})
+
+describe('commit-safe delivery', () => {
+  it('completes the invocation even when delivery fails, and redelivers later', async () => {
+    const delivered: ServerFrame[] = []
+    let broken = true
+
+    const runtime = createRuntime({
+      app: buildApp(),
+      threads: createMemoryThreadStore(),
+      backplane: {
+        publish: async (_topic, frame) => {
+          if (broken) throw new Error('backplane down')
+          delivered.push(frame)
+        },
+        subscribe: createMemoryBackplane().subscribe,
+      },
+      // The failure is the subject of this test, not a surprise.
+      onWarning: () => {},
+    })
+
+    // The write commits and the caller succeeds, even though nobody can be told.
+    const created = await runtime.invoke<{ note: Note }>('notes.create', { title: 'x' }, { principal })
+    expect(created.output.note.id).toBe('note_1')
+    await runtime.drainProjections()
+    expect(delivered).toHaveLength(0)
+
+    // The intent was durable, so recovery is delivery — never re-execution.
+    broken = false
+    const count = await runtime.drainProjections()
+    expect(count).toBe(2)
+    expect(delivered.map((frame) => frame.t)).toEqual([
+      'resource.updated',
+      'collection.invalidated',
+    ])
+
+    // And nothing is delivered twice.
+    expect(await runtime.drainProjections()).toBe(0)
+  })
+})
+
+describe('idempotency', () => {
+  const withKeys = () =>
+    createRuntime({
+      app: buildApp(),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      idempotency: createMemoryIdempotencyStore(),
+      onWarning: () => {},
+    })
+
+  it('runs once for a repeated request key and returns the first result', async () => {
+    const runtime = withKeys()
+    const options = { principal, requestKey: 'create:launch-checklist' }
+
+    const first = await runtime.invoke<{ note: Note }>('notes.create', { title: 'x' }, options)
+    const second = await runtime.invoke<{ note: Note }>('notes.create', { title: 'x' }, options)
+
+    expect(second.output.note.id).toBe(first.output.note.id)
+    // One record, not two: the retry did not write again.
+    const all = await runtime.list('note', {}, { principal })
+    expect(all.items).toHaveLength(1)
+  })
+
+  it('scopes keys by org, so two tenants cannot collide', async () => {
+    const runtime = withKeys()
+    const key = 'create:same-name'
+
+    await runtime.invoke('notes.create', { title: 'x' }, { principal, requestKey: key })
+    await runtime.invoke('notes.create', { title: 'y' }, { principal: { orgId: 'other' }, requestKey: key })
+
+    const all = await runtime.list('note', {}, { principal })
+    expect(all.items).toHaveLength(2)
+  })
+
+  it('rejects a second attempt while the first is still running', async () => {
+    const runtime = withKeys()
+    const options = { principal, requestKey: 'slow' }
+
+    const inFlight = runtime.invoke('notes.run', { id: 'note_missing' }, options).catch(() => 'failed')
+    await expect(runtime.invoke('notes.run', { id: 'note_missing' }, options)).rejects.toThrow(
+      /already in flight/,
+    )
+    await inFlight
+  })
+
+  it('releases the key when an attempt fails, so a retry can proceed', async () => {
+    const runtime = withKeys()
+    const options = { principal, requestKey: 'retry-me' }
+
+    await expect(runtime.invoke('notes.boom', { id: 'x' }, options)).rejects.toThrow('nope')
+    // Not poisoned: the caller is expected to retry a failure.
+    await expect(runtime.invoke('notes.boom', { id: 'x' }, options)).rejects.toThrow('nope')
   })
 })
 
@@ -559,6 +662,7 @@ describe('context composition', () => {
       app,
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
+      onWarning: () => {},
     })
 
     await expect(runtime.invoke('bare.check', undefined, { principal })).resolves.toMatchObject({

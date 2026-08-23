@@ -14,6 +14,9 @@ import {
   type ResourceVersion,
   type StoreRecord,
 } from './store'
+import { createMemoryOutbox, createProjectionWorker } from './outbox'
+import type { Outbox, ProjectionWorker } from './outbox'
+import type { IdempotencyStore } from './idempotency'
 import { defaultTopicScheme } from './topics'
 import { nullThreadWriter } from './thread'
 import { validate, ValidationError } from './schema'
@@ -44,21 +47,40 @@ export interface RuntimeOptions {
    */
   onWarning?: (message: string, context: { actionId?: string }) => void
   /**
-   * When resource changes reach subscribers.
+   * When resource changes are recorded for delivery.
    *
-   * `on-commit` (default) publishes each mutation as it commits, so a client
-   * watching a Todo sees pending -> running -> completed while a long action is
-   * still running (idea doc §31-32). Nothing uncommitted is published: the store
-   * write has already happened when the change is announced.
+   * `on-success` (default) holds every change until the action returns, so a
+   * canonical projection never escapes an invocation that then fails. This is
+   * the rule the lifecycle note asks for, and it means a watcher sees a Todo go
+   * pending -> completed rather than observing an intermediate `running` that
+   * the invocation had not yet committed to.
    *
-   * `on-success` holds every change until the action returns — the right choice
-   * for a transactional store, where nothing is durable until commit (brief §9).
+   * `on-commit` records each mutation as its store call returns. Useful when a
+   * long action's intermediate states are genuinely canonical, at the cost of
+   * publishing state an invocation may not reach the end of.
+   *
+   * Either way delivery goes through the outbox — the difference is when the
+   * intent is recorded, not whether it is durable.
    */
   projection?: 'on-commit' | 'on-success'
+  /**
+   * Durable projection intent. Defaults to an in-memory outbox, which is enough
+   * to make delivery retryable within a process but not across a restart.
+   */
+  outbox?: Outbox
+  /** Deduplicates repeated requests. Without one, `requestKey` is ignored. */
+  idempotency?: IdempotencyStore
 }
 
 export interface InvokeOptions {
   principal: Principal
+  /**
+   * Names the intent, not the attempt. Two calls with the same key execute
+   * once; the second returns the first one's result. Required before a mutating
+   * action is reachable by a cron, a queue or an API key, since all three retry
+   * and none can see whether the previous attempt wrote anything.
+   */
+  requestKey?: string
   signal?: AbortSignal
   /** Set when the invocation belongs to a thread's assistant message. */
   thread?: { threadId: string; messageId: string }
@@ -93,12 +115,28 @@ export class Runtime {
   readonly topics: TopicScheme
   private readonly options: RuntimeOptions
   private readonly newId: (prefix: string) => string
+  private readonly projections: ProjectionWorker
 
   constructor(options: RuntimeOptions) {
     this.options = options
     this.app = options.app
     this.topics = options.topics ?? defaultTopicScheme
     this.newId = options.newId ?? defaultNewId
+    this.options.outbox ??= createMemoryOutbox()
+    this.projections = createProjectionWorker({
+      outbox: this.options.outbox,
+      backplane: options.backplane,
+      // Delivery failures are non-fatal by design — the record stays pending
+      // and the next pass retries — so they go where other non-fatal
+      // conditions go rather than straight to the console.
+      onError: (error, record) =>
+        (this.options.onWarning ?? defaultWarning)(
+          `Projection ${record.id} to "${record.topic}" failed and stays pending: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          {},
+        ),
+    })
     this.warnAboutUncheckedOutput()
   }
 
@@ -140,16 +178,44 @@ export class Runtime {
     input?: unknown,
     options: InvokeOptions = { principal: { orgId: 'default' } },
   ): Promise<InvokeResult<T>> {
+    const store = this.options.idempotency
+    if (!options.requestKey || !store) return this.run(actionId, input, options)
+
+    const key = `${options.principal.orgId}:${options.requestKey}`
+    const claim = await store.begin(key)
+
+    if (claim.status === 'done') return claim.result as InvokeResult<T>
+    if (claim.status === 'in_flight') {
+      throw new RuntimeError('conflict', `Request "${options.requestKey}" is already in flight`)
+    }
+
+    try {
+      const result = await this.run<T>(actionId, input, options)
+      await store.complete(key, result)
+      return result
+    } catch (error) {
+      // A failed attempt must not poison the key: the caller is expected to
+      // retry, and a claim nobody can release would block it forever.
+      await store.release(key)
+      throw error
+    }
+  }
+
+  private async run<T = unknown>(
+    actionId: string,
+    input?: unknown,
+    options: InvokeOptions = { principal: { orgId: 'default' } },
+  ): Promise<InvokeResult<T>> {
     const action = this.app.actions[actionId]
     const plugin = this.app.pluginOf[actionId]
     if (!action || !plugin) throw new RuntimeError('not_found', `Unknown action: ${actionId}`)
 
     const parsed = action.input ? await validateOrThrow(action.input, input) : undefined
     const changeSet = new ChangeSet()
-    const projection = this.options.projection ?? 'on-commit'
+    const projection = this.options.projection ?? 'on-success'
     if (projection === 'on-commit') {
       changeSet.onCommit((change) => {
-        void this.projectChange(change)
+        void this.record([change])
       })
     }
     const controller = new AbortController()
@@ -194,7 +260,7 @@ export class Runtime {
       output = await this.validateOutput(action, output)
     }
 
-    if (projection === 'on-success') await this.project(changeSet)
+    if (projection === 'on-success') await this.record(changeSet.changes())
     return {
       output: output as T,
       changes: changeSet.changes(),
@@ -357,35 +423,65 @@ export class Runtime {
     })
   }
 
-  /** Publish everything the invocation touched (brief §9). */
-  private async project(changeSet: ChangeSet): Promise<void> {
-    for (const change of changeSet.changes()) await this.projectChange(change)
+  /**
+   * Record projection intent durably, then let delivery happen separately.
+   *
+   * The invocation completes once the intent is durable — not once every client
+   * has the frame. A disconnected browser cannot make an action fail, and a
+   * failed publish cannot lose a change that already committed.
+   */
+  private async record(changes: Change[]): Promise<void> {
+    if (changes.length === 0) return
+
+    const records = changes.map((change) => ({
+      id: this.newId('proj'),
+      invocationId: this.newId('inv'),
+      createdAt: new Date().toISOString(),
+      ...this.frameFor(change),
+    }))
+
+    await this.options.outbox!.append(records)
+    // Delivery is not awaited: it is retried until it succeeds, and the caller
+    // is not waiting on anyone's socket.
+    void this.projections.drain()
   }
 
-  /** Publish one change to the topic its resource or collection projects onto. */
-  private async projectChange(change: Change): Promise<void> {
+  /** Which topic a change projects onto, and the frame it becomes. */
+  private frameFor(change: Change): { topic: Topic; frame: ServerFrame } {
     if (change.kind === 'updated') {
-      await this.publish(this.topics.resource(change.ref.type, change.ref.id), {
-        t: 'resource.updated',
-        resource: change.ref,
-        data: change.data,
-        ...(change.version !== undefined ? { version: change.version } : {}),
-      })
-      return
+      return {
+        topic: this.topics.resource(change.ref.type, change.ref.id),
+        frame: {
+          t: 'resource.updated',
+          resource: change.ref,
+          data: change.data,
+          ...(change.version !== undefined ? { version: change.version } : {}),
+        },
+      }
     }
     if (change.kind === 'deleted') {
-      await this.publish(this.topics.resource(change.ref.type, change.ref.id), {
-        t: 'resource.deleted',
-        resource: change.ref,
-        ...(change.version !== undefined ? { version: change.version } : {}),
-      })
-      return
+      return {
+        topic: this.topics.resource(change.ref.type, change.ref.id),
+        frame: {
+          t: 'resource.deleted',
+          resource: change.ref,
+          ...(change.version !== undefined ? { version: change.version } : {}),
+        },
+      }
     }
-    await this.publish(this.topics.collection(change.collection, change.key), {
-      t: 'collection.invalidated',
-      collection: change.collection,
-      ...(change.key ? { key: change.key } : {}),
-    })
+    return {
+      topic: this.topics.collection(change.collection, change.key),
+      frame: {
+        t: 'collection.invalidated',
+        collection: change.collection,
+        ...(change.key ? { key: change.key } : {}),
+      },
+    }
+  }
+
+  /** Deliver whatever is pending. Exposed for tests and standalone workers. */
+  drainProjections(): Promise<number> {
+    return this.projections.drain()
   }
 
   publish(topic: Topic, frame: ServerFrame): Promise<void> {

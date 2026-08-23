@@ -86,6 +86,12 @@ export { nullThreadWriter } from './thread'
 export type { Thread, ThreadMessage, ThreadStore, ThreadWrite, ThreadWriter } from './thread'
 export { ThreadRuntime, createThreadRuntime } from './thread-runtime'
 
+// Durability (invocation lifecycle: commit, then deliver)
+export { createMemoryOutbox, createProjectionWorker } from './outbox'
+export type { Outbox, ProjectionRecord, ProjectionWorker, ProjectionWorkerOptions } from './outbox'
+export { createMemoryIdempotencyStore } from './idempotency'
+export type { IdempotencyOutcome, IdempotencyStore, MemoryIdempotencyOptions } from './idempotency'
+
 // Distribution (brief §8, §14)
 export { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 export type { Backplane, Subscription } from './backplane'
