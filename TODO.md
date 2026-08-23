@@ -16,6 +16,12 @@ retryable within a process, not across a restart, and nothing is multi-process.
 Redis makes them real without changing a caller — that is what the interfaces are
 for. → `docs/ideas/noda-invocation-lifecycle.md`
 
+This now has a concrete first customer: **jobs work, but only in-process.** The
+BullMQ driver is real and a scheduled run projects to live browsers — because
+the worker shares the web process. Move the worker out and the projection stops
+at the process boundary until the backplane is shared. That is the single change
+that makes the whole runtime multi-process.
+
 **Authorization has no session behind it.** `Principal` is resolved by the host
 and nothing verifies it. There is no session contract, no host binding, no
 `SessionPort`. Middleware can enforce rules against whatever principal arrives,

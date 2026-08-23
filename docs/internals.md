@@ -591,6 +591,48 @@ object schema**. `todos.list` takes an _optional_ object, which converts to JSON
 Schema with no `type` and is rejected by the provider. Unwrapping the optional
 belongs in the adapter, since it is a constraint of the format being adapted to.
 
+## 8g. Background jobs
+
+**A job is a deferred invocation.** That is the whole model, and it is the
+reason this needed roughly a hundred lines rather than a subsystem:
+
+```ts
+await ctx.schedule('todos.execute', { todo }, { delayMs: 30_000, key })
+```
+
+A job that ran through some separate job runtime would need its own validation,
+middleware, commit boundary, idempotency and projection — and would drift from
+the ones actions already have. Instead the worker calls `invoke`, so work
+scheduled for 3am meets exactly the rules a click meets. It also means jobs
+inherit the thesis: the same action runs from a button, a model's tool call and
+a queue, and the thread reads the same in all three.
+
+Three decisions carry it:
+
+**The principal is captured at schedule time.** A job that ran as "the system"
+would quietly escalate — every authorization rule an action relies on is written
+against a principal, and a queue is not a reason to stop asking who is asking.
+
+**Input is validated at the call site**, not in the worker. A payload that
+cannot satisfy the target action's schema is a bug worth hearing about now, not
+at 3am in a process nobody is watching.
+
+**The job id becomes the request key.** That is what makes an at-least-once
+queue safe to point at a mutating action: a redelivery replays the first
+outcome through the idempotency store instead of executing twice.
+
+The queue port is one method — `enqueue(job, options)` — because that is all
+the runtime needs from a queue. Retries, backoff, dead letters, concurrency and
+priority belong to the driver, which already has opinions about all of them. The
+reference app's BullMQ driver is about forty lines, and `JOBS=memory` swaps in an
+in-process one that needs no infrastructure.
+
+The worker contract is `runtime.runJob(job, { jobId })`. The reference app runs
+it inside the web process, which is what lets the in-memory backplane reach
+browsers watching a Todo — a scheduled run turns the row `running` in a window
+nobody is touching. **A separate worker process needs a backplane both processes
+share**; the port exists, the Redis implementation does not.
+
 ## 9. Hosting
 
 Three portable seams, which is what makes the framework host-agnostic:

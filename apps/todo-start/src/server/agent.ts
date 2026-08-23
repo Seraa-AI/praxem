@@ -22,6 +22,7 @@ const AGENT_ACTIONS = new Set([
   'todos.get',
   'todos.create',
   'todos.execute',
+  'todos.schedule',
   'todos.delete',
 ])
 
@@ -32,7 +33,8 @@ available to you. Prefer doing the work over describing it: if the user asks
 you to add three todos, add them, then say what you added in one sentence.
 
 Executing a todo runs a multi-step task and takes a few seconds; only do it
-when asked. Deleting is not reversible — if a request is ambiguous about which
+when asked. If the user wants it run later — "in a minute", "in 30 seconds" —
+schedule it instead and tell them when it will run. Deleting is not reversible — if a request is ambiguous about which
 todo to delete, ask rather than guess.
 
 Keep replies short. The user can see the todo list changing as you work, so

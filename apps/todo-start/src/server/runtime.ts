@@ -6,10 +6,13 @@ import {
   createMemoryOutbox,
   createMemoryThreadStore,
   createRuntime,
+  createMemoryJobQueue,
   createThreadRuntime,
+  type JobQueue,
   type Principal,
 } from '@noda/core'
 import { app } from './app'
+import { createBullJobQueue, startJobWorker, usingBull } from './jobs'
 
 /**
  * One runtime per process. Kept on globalThis so Vite's dev-time module reloads
@@ -31,6 +34,15 @@ export function getNoda(): RuntimeBundle {
   const existing = globalThis.__nodaRuntime
   if (existing) return existing
 
+  // BullMQ by default; the in-process queue when asked. The memory one keeps
+  // nothing across a restart, which is fine for development and stated plainly
+  // rather than discovered.
+  const jobs: JobQueue = usingBull()
+    ? createBullJobQueue()
+    : createMemoryJobQueue((job, jobId) => runtimeRef!.runJob(job, { jobId }).then(() => undefined))
+
+  let runtimeRef: ReturnType<typeof createRuntime> | undefined
+
   const runtime = createRuntime({
     app,
     // Swap these for Redis-backed implementations to go multi-process: the
@@ -41,7 +53,18 @@ export function getNoda(): RuntimeBundle {
     outbox: createMemoryOutbox(),
     // Repeated request keys execute once. In memory here; Redis SET NX later.
     idempotency: createMemoryIdempotencyStore(),
+
+    // Real BullMQ against Redis. Without it `ctx.schedule` throws rather than
+    // dropping the job, which is the right failure: a queue that silently
+    // discards is worse than no queue.
+    jobs,
   })
+
+  // The worker runs in this process, which is what lets the in-memory backplane
+  // reach browsers watching a Todo. Going multi-process needs a shared
+  // backplane, not a different worker.
+  runtimeRef = runtime
+  if (usingBull()) startJobWorker(runtime)
 
   const bundle: RuntimeBundle = {
     runtime,

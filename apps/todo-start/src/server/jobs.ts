@@ -1,0 +1,108 @@
+import { Queue, Worker, type ConnectionOptions } from 'bullmq'
+import type { Job, JobQueue, Runtime } from '@noda/core'
+
+/**
+ * BullMQ as Noda's job queue, which is most of what this file demonstrates:
+ * the port is one method, so a real driver is a thin wrapper rather than an
+ * integration.
+ *
+ * The application owns retries, backoff, concurrency and dead letters, because
+ * BullMQ already has opinions about all of them and a second set inside Noda
+ * would only be a worse copy.
+ */
+
+const QUEUE = 'noda-jobs'
+
+function connection(): ConnectionOptions {
+  const url = new URL(process.env.REDIS_URL ?? 'redis://127.0.0.1:6380')
+  return {
+    host: url.hostname,
+    port: Number(url.port || 6379),
+    // A distinct database so a shared Redis cannot collide with anything else
+    // running against it.
+    db: Number(process.env.REDIS_DB ?? 9),
+  }
+}
+
+/** Whether this process should use Redis at all. */
+export function usingBull(): boolean {
+  return process.env.JOBS !== 'memory'
+}
+
+export function createBullJobQueue(): JobQueue & { close: () => Promise<void> } {
+  const queue = new Queue(QUEUE, { connection: connection() })
+
+  // Without a handler an unreachable Redis takes the web server down with it,
+  // which is a poor trade: the queue is one feature, and the app should say so
+  // rather than refusing to boot.
+  queue.on('error', reportOnce)
+
+  return {
+    async enqueue(job, options) {
+      const added = await queue.add(job.actionId, job, {
+        ...(options.delayMs ? { delay: options.delayMs } : {}),
+        // The key becomes BullMQ's job id, so an enqueue retried by the caller
+        // does not schedule the work twice. It becomes the invocation's request
+        // key when the job runs, which covers the other direction: a redelivery
+        // replays the first outcome rather than executing again.
+        ...(options.key ? { jobId: options.key } : {}),
+        removeOnComplete: { age: 3600 },
+        removeOnFail: { age: 86_400 },
+      })
+
+      return String(added.id)
+    },
+
+    close: () => queue.close(),
+  }
+}
+
+/**
+ * The worker, which is the whole contract: take the job, call `runJob`.
+ *
+ * Everything an action gets from an HTTP call it gets here — validation,
+ * middleware, the commit boundary, idempotency, and projection to every
+ * connected client. There is no job-shaped execution path to drift.
+ *
+ * Runs in the web process for this demo, which is what lets the in-memory
+ * backplane publish to browsers watching. A separate worker process needs a
+ * backplane both processes share; the port exists, the Redis implementation
+ * does not yet (see TODO.md).
+ */
+export function startJobWorker(runtime: Runtime): Worker {
+  const worker = new Worker(
+    QUEUE,
+    async (job) => {
+      const payload = job.data as Job
+      const { output } = await runtime.runJob(payload, { jobId: String(job.id) })
+      return output
+    },
+    { connection: connection(), concurrency: 4 },
+  )
+
+  worker.on('error', reportOnce)
+
+  worker.on('failed', (job, error) => {
+    console.warn(`[jobs] ${job?.name ?? 'job'} failed: ${error.message}`)
+  })
+
+  worker.on('completed', (job) => {
+    console.info(`[jobs] ${job.name} ran (job ${job.id})`)
+  })
+
+  return worker
+}
+
+/**
+ * One line, once. A queue that cannot reach Redis will say so on every retry
+ * otherwise, and a log that repeats teaches people to stop reading it.
+ */
+let reported = false
+function reportOnce(error: Error): void {
+  if (reported) return
+  reported = true
+  console.warn(
+    `[jobs] Redis unavailable (${error.message}). Scheduling will fail until it is reachable — ` +
+      `start Redis, set REDIS_URL, or run with JOBS=memory to use the in-process queue.`,
+  )
+}

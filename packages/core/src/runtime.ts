@@ -6,6 +6,7 @@ import type { InvocationMeta, Middleware, MiddlewareContext } from './middleware
 import type { Backplane, Subscription } from './backplane'
 import type { App, AnyPlugin } from './plugin'
 import type { PartRecord } from './part'
+import { baseContext } from './context'
 import type { Principal, RuntimeEnv, TraceMeta } from './context'
 import type { ThreadStore, ThreadWrite, ThreadWriter } from './thread'
 import type { TopicScheme } from './topics'
@@ -19,6 +20,7 @@ import {
 import { createMemoryOutbox, createProjectionWorker } from './outbox'
 import type { Outbox, ProjectionWorker } from './outbox'
 import type { IdempotencyStore } from './idempotency'
+import type { EnqueueOptions, Job, JobQueue } from './jobs'
 import { defaultTopicScheme } from './topics'
 import { nullThreadWriter } from './thread'
 import { toolNameOf, type ToolDescriptor, type ToolsOptions } from './tools'
@@ -94,6 +96,11 @@ export interface RuntimeOptions {
   outbox?: Outbox
   /** Deduplicates repeated requests. Without one, `requestKey` is ignored. */
   idempotency?: IdempotencyStore
+  /**
+   * Where scheduled work goes. Without one, `ctx.schedule` throws rather than
+   * dropping the job — a queue that silently discards is worse than no queue.
+   */
+  jobs?: JobQueue
   /**
    * Host middleware, running outside the app's own. For concerns that belong to
    * the deployment rather than the application — request logging, tracing, a
@@ -233,6 +240,59 @@ export class Runtime {
   }
 
   /**
+   * Schedule an action to run later, as the principal scheduling it.
+   *
+   * The input is validated here rather than in the worker: a payload that
+   * cannot satisfy the action's schema is a bug worth hearing about at the call
+   * site, not at 3am in a process nobody is watching.
+   */
+  async schedule(
+    actionId: string,
+    input: unknown,
+    options: EnqueueOptions,
+    call: { principal: Principal; thread?: { threadId: string; messageId: string } },
+  ): Promise<string> {
+    const queue = this.options.jobs
+    if (!queue) {
+      throw new RuntimeError(
+        'internal',
+        `Cannot schedule "${actionId}": this runtime has no job queue. Pass one to createRuntime.`,
+      )
+    }
+
+    const action = this.app.actions[actionId]
+    if (!action) throw new RuntimeError('not_found', `Unknown action: ${actionId}`)
+    if (action.input) await validateOrThrow(action.input, input)
+
+    return queue.enqueue(
+      {
+        actionId,
+        input,
+        principal: call.principal,
+        ...(call.thread ? { thread: call.thread } : {}),
+      },
+      options,
+    )
+  }
+
+  /**
+   * Run a job the queue handed back.
+   *
+   * This is the whole worker contract, and it is `invoke` — so a job meets the
+   * same validation, middleware, commit boundary and projection as a click. The
+   * job id becomes the request key, which is what makes an at-least-once queue
+   * safe to point at a mutating action: a redelivery replays the first
+   * outcome instead of running it twice.
+   */
+  async runJob(job: Job, options: { jobId: string }): Promise<InvokeResult> {
+    return this.invoke(job.actionId, job.input, {
+      principal: job.principal,
+      requestKey: options.jobId,
+      ...(job.thread ? { thread: job.thread } : {}),
+    })
+  }
+
+  /**
    * Run one action. Input is validated, facilities are composed, mutations are
    * recorded, and resource snapshots publish only after success (brief §9).
    */
@@ -302,10 +362,9 @@ export class Runtime {
 
     const facilities = action.context ? await action.context(env) : {}
     const ctx = {
-      principal: env.principal,
-      signal: env.signal,
-      trace: env.trace,
-      invoke: env.invoke,
+      // One definition of what every action gets. Rebuilding it here is how
+      // `schedule` came to exist on the type and not at runtime.
+      ...baseContext(env),
       // A plugin's own stores are base context, not a composed facility: the
       // plugin declared them once, and no action varies in whether it has them.
       ...(plugin.store ? { store: env.stores.forCurrentPlugin() } : {}),
@@ -485,10 +544,7 @@ export class Runtime {
     return {
       resource,
       ctx: {
-        principal: env.principal,
-        signal: env.signal,
-        trace: env.trace,
-        invoke: env.invoke,
+        ...baseContext(env),
         ...(plugin.store ? { store: env.stores.forCurrentPlugin() } : {}),
       },
     }
@@ -685,6 +741,14 @@ export class Runtime {
         })
         return result.output
       },
+      schedule: (actionId, input, options = {}) =>
+        this.schedule(actionId, input, options, {
+          principal: call.principal,
+          // Deliberately NOT inherited: the thread this action is narrating
+          // into will be finished long before the job runs, and appending to a
+          // closed conversation reads as work arriving from nowhere. A job that
+          // should narrate opens its own thread.
+        }),
     }
   }
 

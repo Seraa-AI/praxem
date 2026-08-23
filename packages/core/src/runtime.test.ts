@@ -4,6 +4,7 @@ import type { ServerFrame } from '@noda/protocol'
 import { defineAction } from './action'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import { createMemoryIdempotencyStore } from './idempotency'
+import type { Job } from './jobs'
 import { selectResume } from './resume'
 import { createSession } from './session'
 import { scope, type Middleware } from './middleware'
@@ -735,6 +736,63 @@ describe('threads', () => {
   })
 })
 
+describe('jobs', () => {
+  it('runs a scheduled action as the principal who scheduled it', async () => {
+    const queued: Array<{ job: Job; jobId: string }> = []
+    const { runtime } = setup({
+      jobs: {
+        async enqueue(job, options) {
+          const jobId = options.key ?? `job_${queued.length + 1}`
+          queued.push({ job, jobId })
+          return jobId
+        },
+      },
+    })
+
+    const created = await runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { title: 'x' },
+      { principal: { orgId: 'acme', userId: 'u1' } },
+    )
+
+    await runtime.schedule(
+      'notes.run',
+      { id: created.output.note.id },
+      { delayMs: 60_000 },
+      { principal: { orgId: 'acme', userId: 'u1' } },
+    )
+
+    expect(queued).toHaveLength(1)
+    // A job that ran as "the system" would quietly escalate — every rule an
+    // action relies on is written against a principal.
+    expect(queued[0]?.job.principal).toEqual({ orgId: 'acme', userId: 'u1' })
+
+    // The worker contract is just invoke, so the job meets the same rules.
+    const result = await runtime.runJob(queued[0]!.job, { jobId: queued[0]!.jobId })
+    expect(result.changes.length).toBeGreaterThan(0)
+  })
+
+  it('rejects an unschedulable input at the call site, not in the worker', async () => {
+    const { runtime } = setup({
+      jobs: {
+        async enqueue() {
+          return 'job_1'
+        },
+      },
+    })
+
+    await expect(runtime.schedule('notes.run', { id: 42 }, {}, { principal })).rejects.toThrow()
+  })
+
+  it('refuses to schedule when no queue is configured', async () => {
+    const { runtime } = setup()
+
+    await expect(runtime.schedule('notes.run', { id: 'n1' }, {}, { principal })).rejects.toThrow(
+      /no job queue/,
+    )
+  })
+})
+
 describe('resume', () => {
   it('decides what a client gets, and says which it is', () => {
     // First join: nothing to resume from.
@@ -1003,7 +1061,13 @@ describe('context composition', () => {
       execute: (_input, ctx) => {
         // Base facilities are always present; nothing else is.
         expect(ctx.principal.orgId).toBe('test')
-        expect(Object.keys(ctx).sort()).toEqual(['invoke', 'principal', 'signal', 'trace'])
+        expect(Object.keys(ctx).sort()).toEqual([
+          'invoke',
+          'principal',
+          'schedule',
+          'signal',
+          'trace',
+        ])
         return true
       },
     })

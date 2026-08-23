@@ -1,3 +1,4 @@
+import type { Schedule } from './jobs'
 import type { PartRecord } from './part'
 import type { StoreRegistry } from './store'
 import type { ThreadWriter } from './thread'
@@ -33,6 +34,8 @@ export interface RuntimeEnv {
   signal: AbortSignal
   trace: TraceMeta
   invoke: Invoke
+  /** Run an action later. Beside `invoke`, because that is what it is. */
+  schedule: Schedule
   stores: StoreRegistry
   thread: ThreadWriter<PartRecord>
 }
@@ -43,6 +46,7 @@ export interface BaseContext {
   signal: AbortSignal
   trace: TraceMeta
   invoke: Invoke
+  schedule: Schedule
 }
 
 export interface ContextProvider<T extends object> {
@@ -142,5 +146,6 @@ export function baseContext(env: RuntimeEnv): BaseContext {
     signal: env.signal,
     trace: env.trace,
     invoke: env.invoke,
+    schedule: env.schedule,
   }
 }

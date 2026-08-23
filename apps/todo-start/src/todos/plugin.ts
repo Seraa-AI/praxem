@@ -126,6 +126,45 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
         }),
       }),
 
+      /**
+       * Run this Todo later.
+       *
+       * The whole action is one `ctx.schedule` call, which is the point: a job
+       * is a deferred invocation, so scheduling needs no queue-shaped API of
+       * its own. It runs as the principal who scheduled it, and when the worker
+       * picks it up it meets the same validation, middleware, commit boundary
+       * and projection a click would — the Todo goes running -> completed in
+       * every open window with nothing extra wired up.
+       */
+      schedule: action({
+        describe: 'Run a Todo after a delay, in the background.',
+        input: z.object({
+          todo: resourceRef('todo'),
+          delaySeconds: z.number().int().min(1).max(3600).default(10),
+        }),
+        output: z.object({ runsAt: z.string(), jobId: z.string() }),
+        execute: async (input, ctx) => {
+          const todo = await ctx.store.todos.get(input.todo.id)
+          if (!todo) throw errors.notFound(`No todo with id ${input.todo.id}`)
+
+          const jobId = await ctx.schedule(
+            'todos.execute',
+            { todo: input.todo },
+            {
+              delayMs: input.delaySeconds * 1000,
+              // Names the intent, so scheduling the same Todo twice in the same
+              // second does not queue it twice.
+              key: `todo-run-${todo.id}-${Math.floor(Date.now() / 1000)}`,
+            },
+          )
+
+          return {
+            runsAt: new Date(Date.now() + input.delaySeconds * 1000).toISOString(),
+            jobId,
+          }
+        },
+      }),
+
       execute: action.with(threadContext(todoParts)).with(inference)({
         describe: 'Execute a Todo and narrate the work as it happens.',
         input: z.object({ todo: resourceRef('todo') }),
