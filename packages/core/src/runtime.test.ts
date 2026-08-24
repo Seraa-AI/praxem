@@ -1242,6 +1242,93 @@ describe('jobs', () => {
   })
 })
 
+describe('Action-object nested invocation', () => {
+  it('resolves the registered Action and returns its validated output', async () => {
+    const nestedPlugin = definePlugin({
+      id: 'nested',
+      actions: (action) => {
+        const child = action({
+          input: z.object({ value: z.number() }),
+          output: z.object({ doubled: z.number() }),
+          execute: ({ value }) => ({ doubled: value * 2 }),
+        })
+
+        const parent = action({
+          input: z.object({ value: z.number() }),
+          output: z.object({ answer: z.number() }),
+          execute: async (input, ctx) => {
+            const childOutput = await ctx.invoke(child, input)
+            return { answer: childOutput.doubled }
+          },
+        })
+
+        return { child, parent }
+      },
+    })
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [nestedPlugin] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+    })
+
+    await expect(runtime.invoke('nested.parent', { value: 21 }, { principal })).resolves.toMatchObject(
+      { output: { answer: 42 } },
+    )
+  })
+
+  it('rejects an Action object that has not been registered', async () => {
+    const orphan = defineAction({
+      output: z.literal('never'),
+      execute: () => 'never' as const,
+    })
+    const plugin = definePlugin({
+      id: 'nested',
+      actions: (action) => ({
+        parent: action({
+          execute: (_input, ctx) => ctx.invoke(orphan, undefined),
+        }),
+      }),
+    })
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [plugin] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+    })
+
+    await expect(runtime.invoke('nested.parent', undefined, { principal })).rejects.toThrow(
+      /before it has been registered/,
+    )
+  })
+
+  it('rejects an Action object from a different app even when its id matches', async () => {
+    const foreign = definePlugin({
+      id: 'shared',
+      actions: (action) => ({
+        child: action({ output: z.literal('foreign'), execute: () => 'foreign' as const }),
+      }),
+    })
+    const local = definePlugin({
+      id: 'shared',
+      actions: (action) => ({
+        child: action({ output: z.literal('local'), execute: () => 'local' as const }),
+        parent: action({
+          output: z.literal('unreachable'),
+          execute: (_input, ctx) => ctx.invoke(foreign.actions.child, undefined),
+        }),
+      }),
+    })
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [local] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+    })
+
+    await expect(runtime.invoke('shared.parent', undefined, { principal })).rejects.toThrow(
+      /not the Action instance registered/,
+    )
+  })
+})
+
 describe('resume', () => {
   it('decides what a client gets, and says which it is', () => {
     // First join: nothing to resume from.
@@ -1365,6 +1452,100 @@ describe('idempotency', () => {
     // One record, not two: the retry did not write again.
     const all = await runtime.list('note', {}, { principal })
     expect(all.items).toHaveLength(1)
+  })
+
+  it('scopes keys by action, so two calls sharing one key do not answer for each other', async () => {
+    const runtime = withKeys()
+    const key = 'gesture-1'
+
+    const created = await runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { title: 'x' },
+      { principal, requestKey: key },
+    )
+
+    // A client generating one key per user gesture reuses it across whatever
+    // that gesture calls. Keyed by request alone, this would return the create's
+    // stored result instead of running.
+    await runtime.invoke(
+      'notes.run',
+      { id: created.output.note.id },
+      { principal, requestKey: key },
+    )
+
+    expect((await notes.get(created.output.note.id))?.status).toBe('done')
+  })
+
+  it('refuses the same key with different arguments rather than guessing', async () => {
+    const runtime = withKeys()
+    const key = 'create:one'
+
+    await runtime.invoke('notes.create', { title: 'first' }, { principal, requestKey: key })
+
+    // Returning the stored result would be wrong, and running would be worse —
+    // the caller believes they are deduplicating while two different things
+    // happen. Only refusing cannot silently do the wrong one.
+    await expect(
+      runtime.invoke('notes.create', { title: 'second' }, { principal, requestKey: key }),
+    ).rejects.toThrow(/already used for a different/)
+  })
+
+  it('recognises the same request written in a different key order', async () => {
+    const runtime = withKeys()
+    const key = 'create:stable'
+
+    const first = await runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { title: 'x', extra: 1 },
+      { principal, requestKey: key },
+    )
+    // A retry serialised by a different client should not look like a new
+    // intent just because its JSON came out in another order.
+    const second = await runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { extra: 1, title: 'x' },
+      { principal, requestKey: key },
+    )
+
+    expect(second.output.note.id).toBe(first.output.note.id)
+  })
+
+  it('lets a later attempt take over a key whose holder went quiet', async () => {
+    let clock = 0
+    const runtime = setup({
+      idempotency: createMemoryIdempotencyStore({ now: () => clock }),
+      invocationLeaseMs: 1000,
+    }).runtime
+
+    const store = createMemoryIdempotencyStore({ now: () => clock })
+    const first = await store.begin('k', { fingerprint: 'f', leaseMs: 1000 })
+    expect(first.status).toBe('fresh')
+
+    // Still working, so nobody else may start.
+    clock = 500
+    expect((await store.begin('k', { fingerprint: 'f', leaseMs: 1000 })).status).toBe('in_flight')
+
+    // Gone quiet past its lease: presumed dead, because a claim with no expiry
+    // blocks the intent forever the first time a process dies mid-invocation.
+    clock = 2000
+    const takeover = await store.begin('k', { fingerprint: 'f', leaseMs: 1000 })
+    expect(takeover.status).toBe('fresh')
+
+    // And the presumed-dead attempt must not finish over the new one.
+    if (first.status !== 'fresh' || takeover.status !== 'fresh') throw new Error('unreachable')
+    await store.complete('k', { token: first.token, result: 'zombie' })
+    // Still in flight — not `done` with the zombie's answer. The takeover is
+    // working and its lease is live; publishing an outcome it never produced
+    // would be worse than either of them being slow.
+    expect((await store.begin('k', { fingerprint: 'f', leaseMs: 1000 })).status).toBe('in_flight')
+
+    await store.complete('k', { token: takeover.token, result: 'real' })
+    expect(await store.begin('k', { fingerprint: 'f', leaseMs: 1000 })).toEqual({
+      status: 'done',
+      result: 'real',
+    })
+
+    void runtime
   })
 
   it('scopes keys by org, so two tenants cannot collide', async () => {

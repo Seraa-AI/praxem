@@ -14,6 +14,7 @@
  * exactly how the original bug survived review.
  */
 import { actionsWith } from './action'
+import { z } from 'zod'
 import { composeActionContext, createContextProvider } from './context'
 import { definePlugin } from './plugin'
 import { resourceStore, type ResourceStore } from './store'
@@ -130,4 +131,40 @@ definePlugin({
       },
     }),
   }),
+})
+
+// --- Nested Action invocation carries declared input and output ------------
+
+definePlugin({
+  id: 'nested',
+  store: createStore,
+  actions: (action) => {
+    const read = action({
+      input: z.object({ id: z.string() }),
+      output: z.object({ title: z.string() }),
+      execute: async (input, ctx) => {
+        const note = await ctx.store.notes.get(input.id)
+        return { title: note?.title ?? '' }
+      },
+    })
+
+    const parent = action({
+      input: z.object({ id: z.string() }),
+      output: z.string(),
+      execute: async (input, ctx) => {
+        const result = await ctx.invoke(read, { id: input.id })
+        const title: string = result.title
+
+        // @ts-expect-error nested input must match the child Action schema
+        await ctx.invoke(read, { noteId: input.id })
+
+        // @ts-expect-error inferred output does not contain this property
+        void result.missing
+
+        return title
+      },
+    })
+
+    return { read, parent }
+  },
 })

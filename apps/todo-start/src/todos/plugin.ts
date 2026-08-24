@@ -66,7 +66,34 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
     // `action` arrives already knowing this plugin's stores. Only facilities
     // that vary per action get composed — here a thread to narrate into, and
     // whatever inference stack the application injected.
-    actions: (action) => ({
+    actions: (action) => {
+      const fail = action({
+        describe: 'Record that a run failed. Its own transition, so it survives the run.',
+        input: z.object({ todo: resourceRef('todo'), message: z.string() }),
+        output: z.object({ todo: TodoSchema }),
+        returns: { todo: 'todo' },
+        execute: async (input, ctx) => ({
+          todo: await ctx.store.todos.update(input.todo.id, {
+            status: 'failed',
+            summary: input.message,
+          }),
+        }),
+      })
+
+      const start = action({
+        describe: 'Mark a Todo as started.',
+        input: z.object({ todo: resourceRef('todo') }),
+        output: z.object({ todo: TodoSchema }),
+        returns: { todo: 'todo' },
+        execute: async (input, ctx) => ({
+          todo: await ctx.store.todos.update(input.todo.id, {
+            status: 'running',
+            scheduledFor: undefined,
+          }),
+        }),
+      })
+
+      return {
       list: action({
         describe:
           'List Todos, oldest first. Filter by status, or by parent — pass ' +
@@ -149,34 +176,8 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
        * runners note prescribes: canonical `running` is a transition with its
        * own recovery semantics, not a progress event in disguise.
        */
-      fail: action({
-        describe: 'Record that a run failed. Its own transition, so it survives the run.',
-        input: z.object({ todo: resourceRef('todo'), message: z.string() }),
-        output: z.object({ todo: TodoSchema }),
-        returns: { todo: 'todo' },
-        execute: async (input, ctx) => ({
-          todo: await ctx.store.todos.update(input.todo.id, {
-            status: 'failed',
-            summary: input.message,
-          }),
-        }),
-      }),
-
-      start: action({
-        describe: 'Mark a Todo as started.',
-        input: z.object({ todo: resourceRef('todo') }),
-        output: z.object({ todo: TodoSchema }),
-        returns: { todo: 'todo' },
-        execute: async (input, ctx) => ({
-          // Clearing the due time here rather than in `execute` keeps it tied to
-          // the transition that actually starts the work — including a run
-          // started by hand while a scheduled one was still pending.
-          todo: await ctx.store.todos.update(input.todo.id, {
-            status: 'running',
-            scheduledFor: undefined,
-          }),
-        }),
-      }),
+      fail,
+      start,
 
       setDescription: action({
         describe: "Set or clear a Todo's description.",
@@ -323,9 +324,7 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
 
           // A nested invocation is a separate commit boundary, so this reaches
           // subscribers now rather than when the whole run finishes.
-          const started = (await ctx.invoke('todos.start', { todo: input.todo })) as {
-            todo: Todo
-          }
+          const started = await ctx.invoke(start, { todo: input.todo })
           let todo: Todo = started.todo
 
           /**
@@ -422,7 +421,7 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
             // Recording the failure durably is its own committed transition,
             // for the same reason starting is: it must survive the failure of
             // the run it describes.
-            await ctx.invoke('todos.fail', { todo: input.todo, message })
+            await ctx.invoke(fail, { todo: input.todo, message })
             throw error
           }
 
@@ -447,7 +446,8 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
           return { deleted: true as const }
         },
       }),
-    }),
+      }
+    },
   })
 }
 

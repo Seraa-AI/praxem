@@ -707,6 +707,34 @@ empty, so opening a step that plainly ran would show nothing.
 The result is two readable levels: the parent narrates the sequence, each step
 narrates its own detail.
 
+## 8i-2. Idempotency
+
+`requestKey` names an intent, and the runtime guarantees it runs once. Four
+things make that true rather than approximately true.
+
+**The key includes the action.** `org:user:action:requestKey`. A client that
+generates one key per user gesture will reuse it across whatever that gesture
+calls, and keyed by request alone the second call returns the first's stored
+result instead of running.
+
+**The same key with different arguments is refused.** Returning the stored
+result would be wrong; running would be worse, because the caller believes they
+are deduplicating while two different things happen. Refusing is the only answer
+that cannot silently do the wrong one. Arguments are fingerprinted with sorted
+keys, so a retry serialised in a different order is still recognised as the same
+request.
+
+**The completion is written inside the invocation's transaction.** Recording it
+afterwards leaves a window where the work has committed and nothing remembers
+it — a crash there releases the key and the retry executes what already
+happened. This is the same rule as projection intent, for the same reason.
+
+**A claim has a lease and a token.** Without an expiry, the first process to die
+mid-invocation blocks that intent forever. With one, a later attempt takes over
+a key whose holder has gone quiet — and the token is what stops the presumed-dead
+attempt from completing over the newer one's work if it turns out to be merely
+slow.
+
 ## 8i. The commit boundary
 
 An invocation runs inside one transaction. The action's writes, the versions

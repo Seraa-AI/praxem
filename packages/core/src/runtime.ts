@@ -7,7 +7,13 @@ import type { Backplane, Subscription } from './backplane'
 import type { App, AnyPlugin } from './plugin'
 import type { PartRecord } from './part'
 import { baseContext } from './context'
-import type { Principal, RuntimeEnv, TraceMeta } from './context'
+import type {
+  Invoke,
+  InvokeFromActionOptions,
+  Principal,
+  RuntimeEnv,
+  TraceMeta,
+} from './context'
 import type { ThreadStore, ThreadWrite, ThreadWriter } from './thread'
 import type { TopicScheme } from './topics'
 import {
@@ -117,6 +123,14 @@ export interface RuntimeOptions {
   transactions?: TransactionRunner
   /** Deduplicates repeated requests. Without one, `requestKey` is ignored. */
   idempotency?: IdempotencyStore
+  /**
+   * How long an attempt may hold a request key before another may take it over.
+   *
+   * Long enough that a slow invocation is not overtaken, short enough that a
+   * process dying mid-invocation does not block the intent for the rest of the
+   * day. Defaults to a minute.
+   */
+  invocationLeaseMs?: number
   /**
    * Where scheduled work goes. Without one, `ctx.schedule` throws rather than
    * dropping the job — a queue that silently discards is worse than no queue.
@@ -374,22 +388,43 @@ export class Runtime {
     const store = this.options.idempotency
     if (!options.requestKey || !store) return this.run(actionId, input, options)
 
-    const key = `${options.principal.orgId}:${options.requestKey}`
-    const claim = await store.begin(key)
+    // The action is part of the key. Without it two different actions sharing a
+    // request key — which a client generating one key per user gesture will do —
+    // each return the other's stored result.
+    const subject = options.principal.userId ?? '-'
+    const key = `${options.principal.orgId}:${subject}:${actionId}:${options.requestKey}`
+    const claim = await store.begin(key, {
+      fingerprint: fingerprintOf(input),
+      leaseMs: this.options.invocationLeaseMs ?? 60_000,
+    })
 
+    if (claim.status === 'mismatch') {
+      throw new RuntimeError(
+        'conflict',
+        `Request key "${options.requestKey}" was already used for a different ${actionId} call. ` +
+          'A key names one intent, so reusing it with different arguments would either return ' +
+          'the wrong result or run something the caller thinks was deduplicated.',
+      )
+    }
     if (claim.status === 'done') return claim.result as InvokeResult<T>
     if (claim.status === 'in_flight') {
       throw new RuntimeError('conflict', `Request "${options.requestKey}" is already in flight`)
     }
 
     try {
-      const result = await this.run<T>(actionId, input, options)
-      await store.complete(key, result)
-      return result
+      // The completion is written inside the invocation's transaction, not
+      // after it. Recording it afterwards leaves a window where the work has
+      // committed but nothing remembers it did: a crash there releases the key
+      // and the retry executes work that already landed.
+      return await this.run<T>(actionId, input, options, {
+        store,
+        key,
+        token: claim.token,
+      })
     } catch (error) {
       // A failed attempt must not poison the key: the caller is expected to
       // retry, and a claim nobody can release would block it forever.
-      await store.release(key)
+      await store.release(key, claim.token)
       throw error
     }
   }
@@ -398,6 +433,8 @@ export class Runtime {
     actionId: string,
     input?: unknown,
     options: InvokeOptions = { principal: { orgId: 'default' } },
+    /** Present when this invocation is deduplicating against a request key. */
+    claim?: { store: IdempotencyStore; key: string; token: string },
   ): Promise<InvokeResult<T>> {
     const action = this.app.actions[actionId]
     const plugin = this.app.pluginOf[actionId]
@@ -492,11 +529,21 @@ export class Runtime {
         if (projection === 'on-success') await this.record(changeSet.changes(), trace.invocationId)
         else await Promise.all(recorded)
 
-        return {
+        const result = {
           output: output as T,
           changes: changeSet.changes(),
           resources: this.envelopesFrom(action, output),
         }
+
+        // Inside the transaction, so the work and the record of having done it
+        // land together. Written afterwards there is a window where the work
+        // has committed and nothing remembers it: a crash there releases the
+        // key, and the retry executes what already happened.
+        if (claim) {
+          await claim.store.complete(claim.key, { token: claim.token, result, tx })
+        }
+
+        return result
       })
 
       // Only now, with the data durable, is there anything worth telling anyone.
@@ -911,7 +958,25 @@ export class Runtime {
               call.actionId ? { actionId: call.actionId } : {},
             ),
           ),
-      invoke: async (actionId, input, options) => {
+      invoke: (async (
+        actionOrId: string | Action,
+        input: unknown,
+        options: InvokeFromActionOptions | undefined,
+      ) => {
+        const actionId = typeof actionOrId === 'string' ? actionOrId : actionOrId.id
+        if (!actionId) {
+          throw new RuntimeError(
+            'bad_request',
+            'Cannot invoke an Action before it has been registered in a Noda plugin.',
+          )
+        }
+        if (typeof actionOrId !== 'string' && this.app.actions[actionId] !== actionOrId) {
+          throw new RuntimeError(
+            'bad_request',
+            `Action "${actionId}" is not the Action instance registered in this Noda app.`,
+          )
+        }
+
         const nested = {
           principal: call.principal,
           signal: call.signal,
@@ -932,7 +997,7 @@ export class Runtime {
           ...(call.thread ? { thread: call.thread } : {}),
         })
         return result.output
-      },
+      }) as Invoke,
       schedule: (actionId, input, options = {}) =>
         this.schedule(actionId, input, options, {
           principal: call.principal,
@@ -1062,3 +1127,22 @@ function defaultNewId(prefix: string): string {
 }
 
 export type { Action }
+
+/**
+ * A stable fingerprint of an action's input.
+ *
+ * Keys are sorted so an object written in a different order is recognised as
+ * the same request — otherwise a retry serialised by a different client would
+ * look like a different intent and execute again.
+ */
+function fingerprintOf(input: unknown): string {
+  return JSON.stringify(input ?? null, (_key, value: unknown) => {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return value
+    const record = value as Record<string, unknown>
+    return Object.fromEntries(
+      Object.keys(record)
+        .sort()
+        .map((key) => [key, record[key]]),
+    )
+  })
+}

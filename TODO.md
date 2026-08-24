@@ -161,6 +161,8 @@ run-a-message case; declaring a thread's shape is still open.
 
 ## The concept this keeps pointing at
 
+> Written up properly in `docs/ideas/projection-boundary.md`.
+
 The same problem has now appeared three times in different clothes:
 
 | where     | durable side    | live side          |

@@ -1,4 +1,5 @@
 import type { Schedule } from './jobs'
+import type { Action, ActionInputOf, ActionOutputOf } from './action'
 import type { PartRecord } from './part'
 import type { StoreRegistry } from './store'
 import type { ThreadWriter } from './thread'
@@ -32,12 +33,23 @@ export interface InvokeFromActionOptions {
   threadId?: string
 }
 
-/** Invoke another action from inside an action — result in, result out (brief §3). */
-export type Invoke = (
-  actionId: string,
-  input?: unknown,
-  options?: InvokeFromActionOptions,
-) => Promise<unknown>
+/**
+ * Invoke another declared Action inside the current causal work context.
+ *
+ * Action objects are the domain-facing API: input and output flow from the
+ * declaration, so nested work needs neither string identifiers nor casts.
+ * String ids remain as a compatibility and protocol boundary while plugins
+ * migrate; transports necessarily resolve untrusted names at runtime.
+ */
+export interface Invoke {
+  <A extends Action<any, any, any, any>>(
+    action: A,
+    input: ActionInputOf<A>,
+    options?: InvokeFromActionOptions,
+  ): Promise<ActionOutputOf<A>>
+
+  (actionId: string, input?: unknown, options?: InvokeFromActionOptions): Promise<unknown>
+}
 
 /**
  * Everything the runtime itself can offer a context provider.
