@@ -1,5 +1,6 @@
 import type { Action, ActionInputOf } from './action'
 import type { Principal } from './context'
+import { unrefIfPossible } from './timers'
 
 /**
  * Background work, and the smallest thing that could possibly be one.
@@ -147,10 +148,3 @@ export function createMemoryJobQueue(run: (job: Job, jobId: string) => Promise<v
   }
 }
 
-/** Keep a pending job from holding a test process open. */
-function unrefIfPossible(timer: unknown): void {
-  if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
-    const candidate = (timer as { unref?: unknown }).unref
-    if (typeof candidate === 'function') candidate.call(timer)
-  }
-}
