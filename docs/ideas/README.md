@@ -19,6 +19,7 @@ Working architectural and product ideas. These are design inputs, not frozen spe
 - [Architecture correction guide](./noda-architecture-correction-guide.md) — restores the Resource/Action/Thread/Part compression boundary and identifies runtime mechanics that must move out of plugin code.
 - [Todo plugin compression redesign](./noda-todo-compression-redesign.md) — rewrites the reference Todo plugin in domain terms and maps the simpler API to the runtime guarantees required to make it correct.
 - [Invocation lifecycle](./noda-invocation-lifecycle.md) — commit boundaries, projection durability, retries, concurrency, and client convergence.
+- [Invocation reconstruction](./noda-invocation-reconstruction.md) — the `prepare → transport ID → reconstruct → run` model for safely executing and resuming Actions in Temporal, BullMQ, SQS, or custom hosts.
 - [Runners and background execution](./noda-runners-and-background-execution.md) — hosted execution, fenced attempts, dispatch durability, and runner portability.
 - [Plugin registry and versioning](./noda-plugin-registry-and-versioning.md) — registry integrity, naming rules, a thread registry slot, and schema versioning for replayed logs.
 - [Thread protocol](./noda-thread-protocol.md) — owning the frames and the client state machine: tool calls as invocations, the quadratic text defect, live resource parts, and what an adapter is allowed to be.
@@ -34,3 +35,10 @@ Working architectural and product ideas. These are design inputs, not frozen spe
   actions, threads and resources: handing a client from durable truth to live
   observation without a gap or an overlap. Two answers exist, they were written
   separately, and the third subsystem has no answer at all.
+
+## Comparative
+
+- [Lessons from DeepSeek Harness](./deepseek-harness-lessons.md) — what an agent
+  harness a layer above Noda already knows: asserted log invariants, compaction
+  that releases its lock last, capability seams, and why Cordis's dynamic plugin
+  tree would cost Noda its type spine.
