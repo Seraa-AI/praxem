@@ -1820,3 +1820,191 @@ describe('Thread definitions', () => {
     expect(app.threads['notes.conversation']?.parts).toEqual([parts.progress])
   })
 })
+
+describe('Message routing', () => {
+  it('answers an uncommanded message with the action its definition declares', async () => {
+    const { runtime, frames } = setup()
+    const threads = createThreadRuntime(runtime)
+
+    await threads.send({
+      threadId: 'thread_words',
+      principal,
+      message: { parts: [{ type: 'text', text: 'what is left?' }] },
+    })
+
+    const events = (await runtime.threadStore.readFrom('thread_words')).map(
+      ({ event }) => event,
+    )
+
+    // The handler ran as an ordinary action — so the thread carries its
+    // `action` part, running then completed, exactly as a command would.
+    const actionParts = events
+      .filter((event) => event.type === 'message.part')
+      .map((event) => (event as Extract<typeof event, { type: 'message.part' }>).part)
+      .filter((part) => part.name === 'action')
+    expect(actionParts.map((part) => (part.data as { actionId: string }).actionId)).toContain(
+      'notes.reply',
+    )
+
+    // And its answer reached the assistant message, appended as deltas.
+    const said = events
+      .filter((event) => event.type === 'message.part.delta')
+      .map((event) => (event as Extract<typeof event, { type: 'message.part.delta' }>).delta)
+      .join('')
+    expect(said).toContain('heard: what is left?')
+  })
+
+  it('records the kind of work on the thread it creates', async () => {
+    const { runtime } = setup()
+    const threads = createThreadRuntime(runtime)
+
+    await threads.send({
+      threadId: 'thread_kind',
+      principal,
+      message: { parts: [{ type: 'text', text: 'hello' }] },
+    })
+
+    const thread = await runtime.threadStore.get('thread_kind')
+    expect(thread?.definitionId).toBe('notes.conversation')
+  })
+
+  it('leaves a message as durable context when nothing declares an answer', async () => {
+    const silent = definePlugin({
+      id: 'silent',
+      actions: (action) => ({
+        noop: action({ effect: 'read', execute: async () => true }),
+      }),
+    })
+
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [silent] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+    const threads = createThreadRuntime(runtime)
+
+    // Completes rather than failing: a thread with no declared answer is inert,
+    // not broken.
+    await expect(
+      threads.send({
+        threadId: 'thread_quiet',
+        principal,
+        message: { parts: [{ type: 'text', text: 'anyone there?' }] },
+      }),
+    ).resolves.toMatchObject({ threadId: 'thread_quiet' })
+
+    // The user's own words are still durable. What is absent is any answer:
+    // the assistant message opens and completes with nothing written into it.
+    const events = (await runtime.threadStore.readFrom('thread_quiet')).map(({ event }) => event)
+    const assistant = events.find(
+      (event) => event.type === 'message.started' && event.role === 'assistant',
+    ) as Extract<(typeof events)[number], { type: 'message.started' }> | undefined
+
+    expect(assistant).toBeDefined()
+    expect(
+      events.some(
+        (event) =>
+          (event.type === 'message.part' || event.type === 'message.part.delta') &&
+          event.messageId === assistant!.messageId,
+      ),
+    ).toBe(false)
+    expect(
+      events.some(
+        (event) => event.type === 'message.completed' && event.messageId === assistant!.messageId,
+      ),
+    ).toBe(true)
+  })
+
+  it('refuses to guess when an app declares several kinds of thread', async () => {
+    const kinds = definePlugin({
+      id: 'many',
+      threads: (thread) => ({
+        first: thread({ access: allowAll }),
+        second: thread({ access: allowAll }),
+      }),
+    })
+
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [kinds] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+
+    await expect(
+      createThreadRuntime(runtime).send({
+        threadId: 'thread_ambiguous',
+        principal,
+        message: { parts: [{ type: 'text', text: 'hi' }] },
+      }),
+    ).rejects.toThrow(/must name which kind of thread/)
+  })
+
+  it('rejects a send naming a definition the app does not declare', async () => {
+    const { runtime } = setup()
+
+    await expect(
+      createThreadRuntime(runtime).send({
+        threadId: 'thread_unknown',
+        principal,
+        definition: 'notes.imaginary',
+        message: { parts: [{ type: 'text', text: 'hi' }] },
+      }),
+    ).rejects.toThrow(/No thread definition "notes.imaginary"/)
+  })
+
+  it('will not let a later send redefine what a thread is', async () => {
+    const { runtime } = setup()
+    const threads = createThreadRuntime(runtime)
+
+    await threads.send({
+      threadId: 'thread_fixed',
+      principal,
+      definition: 'notes.conversation',
+      message: { parts: [{ type: 'text', text: 'first' }] },
+    })
+    await threads.send({
+      threadId: 'thread_fixed',
+      principal,
+      definition: 'notes.imaginary',
+      message: { parts: [{ type: 'text', text: 'second' }] },
+    })
+
+    const thread = await runtime.threadStore.get('thread_fixed')
+    expect(thread?.definitionId).toBe('notes.conversation')
+  })
+
+  it('denies a send the definition refuses', async () => {
+    const guarded = definePlugin({
+      id: 'guarded',
+      actions: (action) => ({
+        reply: action({
+          input: z.object({ text: z.string() }),
+          execute: async () => ({ answered: true }),
+        }),
+      }),
+      threads: (thread, plugin) => ({
+        conversation: thread({
+          messages: { action: plugin.actions.reply },
+          access: { ...allowAll, participate: ({ principal }) => principal.userId === 'owner' },
+        }),
+      }),
+    })
+
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [guarded] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+
+    await expect(
+      createThreadRuntime(runtime).send({
+        threadId: 'thread_guarded',
+        principal: { orgId: 'org_1', userId: 'stranger' },
+        message: { parts: [{ type: 'text', text: 'let me in' }] },
+      }),
+    ).rejects.toThrow(/Not allowed to send/)
+  })
+})

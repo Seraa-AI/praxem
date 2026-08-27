@@ -10,6 +10,14 @@ import type { PartRecord, PartWrite } from './part'
 export interface Thread {
   id: string
   orgId: string
+  /**
+   * Which declared kind of work this instance is, when it has one.
+   *
+   * Optional because threads created before any definition existed are still
+   * readable, and because a thread with no declaration is a legitimate — if
+   * inert — thing: it holds messages and answers none of them.
+   */
+  definitionId?: string
   title?: string
   createdAt: string
 }

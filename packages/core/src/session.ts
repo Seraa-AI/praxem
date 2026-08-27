@@ -41,6 +41,7 @@ export class Session {
           threadId: frame.threadId,
           message: frame.message,
           principal: this.options.principal,
+          ...(frame.definition ? { definition: frame.definition } : {}),
         })
         return
       case 'thread.stop':

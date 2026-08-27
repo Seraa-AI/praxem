@@ -62,7 +62,12 @@ export type ThreadEvent =
 export type ClientFrame =
   | { t: 'topic.join'; topic: Topic; cursor?: Cursor }
   | { t: 'topic.leave'; topic: Topic }
-  | { t: 'thread.send'; threadId: string; message: OutboundMessage }
+  /**
+   * `definition` names the kind of work when this send is what creates the
+   * thread; it is ignored on a thread that already exists. An app declaring
+   * exactly one kind may leave it out.
+   */
+  | { t: 'thread.send'; threadId: string; message: OutboundMessage; definition?: string }
   | { t: 'thread.stop'; threadId: string }
 
 /**

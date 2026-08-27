@@ -108,7 +108,7 @@ export type {
   ThreadRecord,
 } from './thread-definition'
 export { ThreadRuntime, createThreadRuntime } from './thread-runtime'
-export type { ThreadMessageContext, ThreadRuntimeOptions } from './thread-runtime'
+export type { ThreadRuntimeOptions } from './thread-runtime'
 
 // Durability (invocation lifecycle: commit, then deliver)
 export { createMemoryOutbox, createProjectionWorker } from './outbox'
