@@ -200,3 +200,72 @@ attached, as `invocationLeaseMs` already does.
 
 Steps 1 and 2 are the ones that change the protocol; the rest are client work
 that does not.
+
+---
+
+## Footnote: settle the API and the data flow before writing any of it
+
+None of the above is a design yet. It is a direction with two unexamined
+assumptions in it — that the API reads well, and that the data flow closes. Both
+are cheap to check on paper and expensive to discover in a package. Do this
+first.
+
+**Write the call sites as if they existed.** Not the implementation — the code an
+application author would type. What does `useThread` return once a turn has
+status the server stated: is `status` a string, or a discriminated union carrying
+what it is waiting on? How does a renderer receive an `action` part that is
+awaiting approval, and what does it call to answer — a hook, a part-level
+callback, an ordinary action? Where does an app declare that a turn continues
+automatically after an approval? If any of those call sites reads badly, the
+protocol behind it is wrong, and it is wrong now rather than after it ships.
+
+**Then walk six traces end to end, naming every hop.** Each one is a paragraph,
+not a diagram, and each has to survive being written down:
+
+1. **A message with no command.** Typed text → `thread.send` → definition's
+   `messages.action` → the agent capability → `ctx.thread.pipe` → part writes →
+   thread log → topic → `applyThreadEvent` → render. Where does the optimistic
+   message get retired, and what does status say at each hop?
+2. **A tool call, which is the reactive claim.** Model calls a tool →
+   `runtime.invoke` → middleware → store mutation → commit → ChangeSet → outbox →
+   backplane → resource topic → cache → a component that never subscribed to the
+   thread. Confirm the ordering: does the projection reach that component before
+   the `action` part reaches the thread, and does either order look wrong on
+   screen?
+3. **An approval.** A tool that must pause: where does the waiting state live —
+   a part in the durable log, or thread state beside it? What does a reader who
+   reloads mid-approval see? What resumes it, and does answering create a new
+   turn or extend the one that paused?
+4. **Reconnect mid-turn.** Socket drops while parts are streaming → rejoin with a
+   cursor → which of the four resume modes → what the reducer does with each →
+   what the user sees during the gap. This is the trace that decides whether the
+   status field is enough.
+5. **Two tabs on one thread.** One sends, both observe. What does the passive tab
+   show while the active one streams? What does it show if the active tab closes
+   mid-turn?
+6. **Two processes.** Web instance holds the socket, worker runs the turn. Where
+   does `thread.stop` go, where does the lease live, and which process appends to
+   the log? This trace is what turns the two defects above into requirements
+   rather than notes.
+
+**The questions that have no answer yet.** Collected while walking the traces —
+these are the ones already visible:
+
+- Does an approval live in the log as a part, or as thread status? A part is
+  replayable and survives a reload; status is easier to reason about and is lost.
+- Does auto-continue open a new assistant message or extend the previous one? The
+  transcript reads differently either way, and resume has to agree with whichever
+  it is.
+- What does status say while a turn is waiting on a human? "Running" is a lie and
+  "idle" is worse.
+- A resource part re-renders from a projection while its own message is still
+  streaming. Is that right? It is certainly surprising the first time.
+- What does a resource part show when the record it names is deleted?
+- What does the outbound queue do when a turn fails while an approval is
+  outstanding — does the approval stay answerable?
+
+**What would end the exercise.** A page that traces one message from keystroke to
+every surface it changes, with the API it goes through written out, and no hop
+described as "and then it updates." When that page exists and reads plainly, the
+design is done and the build is mechanical. Until then, building would be
+guessing with a compiler.
