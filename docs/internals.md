@@ -594,15 +594,65 @@ on regardless.
 does not start afterwards. Cancelling only the running turn would look, from
 outside, like stop did nothing: the next queued turn would begin immediately.
 
-**A message with no command** goes to `createThreadRuntime(runtime, { onMessage })`.
-A command part is an explicit "run this action"; a message without one is a
-request in words, and this is the slot an agent loop lives in. It stays a slot —
-Noda has no business deciding which orchestrator an app uses.
+**A message with no command** goes to the action its thread's definition
+declares. A command part is an explicit "run this action"; a message without one
+is a request in words, and what answers it is a property of the work rather than
+of the process serving HTTP — so it is declared by the plugin that hosts the
+conversation:
+
+```ts
+threads: (thread, plugin) => ({
+  conversation: thread({
+    parts: [plugin.parts.progress, plugin.parts.result],
+    messages: { action: plugin.actions.reply },
+    access: todoThreadAccess,
+  }),
+})
+```
+
+An action, never a callback. A free-form handler would be a second execution
+path with no validation, no middleware, no commit boundary and no idempotency —
+every guarantee an action already has, given up for the case that needs them
+most. Routing to a declared action means a reply written by a model meets the
+same rules a button press meets, and shows up in the transcript as an `action`
+part like any other call.
+
+A thread records its `definitionId` when it is created, and that is what the
+routing reads. An app declaring one kind of thread need not name it on send; an
+app declaring several must, because guessing would pick a security policy on the
+sender's behalf. An app declaring none keeps threads that hold messages and
+answer nothing, which is inert rather than broken.
+
+The orchestrator itself is a *capability*, injected the way inference is:
+
+```ts
+reply: action.with(threadContext(todoParts)).with(agent)({
+  input: z.object({ text: z.string() }),
+  execute: (input, ctx) =>
+    ctx.thread.pipe(
+      ctx.agent.reply(input.text, {
+        tools: ctx.tools(),
+        history: await ctx.transcript({ limit: 10 }),
+        signal: ctx.signal,
+        partId: ctx.thread.partId,
+      }),
+    ),
+})
+```
+
+`ctx.tools()` is this app's actions described for a model and bound to the
+current invocation, so a tool call runs as the same principal and lands in the
+same message. `ctx.transcript()` is what was actually said, folded out of the
+durable log rather than taken from the client — the socket is not the database,
+and a client that sends its own history can rewrite what the model believes was
+said. Both are on the context because an agent composed into an action must not
+have to reach back for the runtime it is already executing inside.
 
 `apps/todo-start/src/server/agent.ts` is the whole adapter, and its dropped
 cases are the point: `start-step` describes the shape of one library's agent
 loop, and putting it on the wire would teach Noda's protocol a concept it has no
-use for.
+use for. `textStream` does the mapping, so the adapter is a filter rather than a
+loop.
 
 One constraint adapters inherit: **tool-calling vendors require a top-level
 object schema**. `todos.list` takes an _optional_ object, which converts to JSON
@@ -642,10 +692,20 @@ outcome through the idempotency store instead of executing twice.
 The queue port is one method — `enqueue(job, options)` — because that is all
 the runtime needs from a queue. Retries, backoff, dead letters, concurrency and
 priority belong to the driver, which already has opinions about all of them. The
-reference app's BullMQ driver is about forty lines, and `JOBS=memory` swaps in an
-in-process one that needs no infrastructure.
+reference app's BullMQ driver is about forty lines, and an unset `REDIS_URL`
+swaps in an in-process one that needs no infrastructure.
 
-**A job that narrates opens its own turn.** `ctx.schedule(..., { threadId })`
+A driver's own options reach plugin code without core learning them. `JobOptions`
+is an empty interface the application widens — `priority`, `attempts` — so every
+`ctx.schedule` call is checked against what this app's queue actually accepts.
+Declaration merging rather than a type parameter, because a plugin is written
+without knowing which app installs it.
+
+`ctx.schedule` takes an Action object, as `ctx.invoke` does, so a scheduled call
+is checked against the target's schema at the keystroke that wrote it rather
+than at 3am in a worker.
+
+**A job that narrates opens its own turn.** `ctx.schedule(action, input, { threadId })`
 names a thread, and `runJob` starts an assistant message in it before invoking.
 Without a thread the action runs with the null writer and every part it writes is
 discarded — the work happens, the resource projects, and the thread stays empty,
@@ -800,7 +860,37 @@ write rolls back with the thing it was describing.
 
 ## 9. Hosting
 
-Three portable seams, which is what makes the framework host-agnostic:
+`createNoda` assembles a runtime, and a host mounts what it returns:
+
+```ts
+export const noda = createNoda({
+  app,
+  storage: redis(process.env.REDIS_URL ?? null),
+  jobs: todoJobs(),
+  principal: principalFor,
+  prefix: '/api',
+})
+```
+
+It owns what every host would otherwise write by hand, including the parts that
+are easy to get subtly wrong. The job queue is a factory taking the runtime it
+dispatches into, so the cycle between them is closed inside rather than by a
+mutable reference and a non-null assertion in application code. The projection
+retry loop is started — and stopped by `close()` — which is what makes the
+outbox a guarantee rather than an intention, since nothing else drains a
+delivery that failed. The runtime is cached on `globalThis`, so a dev server's
+module reload does not orphan an in-memory backplane and leave browsers
+subscribed to a runtime nothing publishes to. And a missing `storage` or
+`principal` warns once, rather than quietly making every caller `orgId:
+'default'`.
+
+`storage` is four ports under one name — backplane, thread log, outbox,
+idempotency — because no sane application makes half of them durable: a Redis
+thread log with an in-memory outbox loses exactly the deliveries the outbox
+exists to survive.
+
+Three portable seams underneath, which is what makes the framework
+host-agnostic:
 
 - `createRouteHandlers(runtime, { prefix })` — `{ GET, POST, handler }`, each taking a web `Request` and returning a `Response`. Mounted by the host, in the host's own way:
 
@@ -822,7 +912,7 @@ app.use('/api', createNodeMiddleware(noda.handler, { prefix: '/api' }))
 
 `GET`/`POST` accept either a `Request` or `{ request }`, because hosts disagree about which they hand a route and a wrapper for that is noise. `createHttpHandler` is still there underneath for hosts that route by pattern rather than method.
 
-- `createNodeWebSocket({ runtime, threads })` — exposes both `attach(server)` and `handleUpgrade(req, socket, head)`, so it can either own a server or share one it does not control.
+- `attachNodeSockets(noda)` — exposes both `attach(server)` and `handleUpgrade(req, socket, head)`, so it can either own a server or share one it does not control. It takes the assembled runtime rather than its pieces, which is what keeps the two doors agreeing about who is asking: the principal resolver is the one the HTTP surface uses. Supplying them separately is how they diverged, and the symptom was a header that made a caller anonymous over HTTP and was silently ignored over the socket.
 - `Session` — all socket logic, no socket. The adapter supplies `send`.
 
 The reference app mounts HTTP as an ordinary server route (`src/routes/api.$.tsx`). Its Vite plugin now does one thing only — the WebSocket upgrade — because that is the one part a route file cannot do: an upgrade is negotiated on the server object before any router sees the request.

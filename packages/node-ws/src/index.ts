@@ -4,7 +4,7 @@ export type { NodeRequestOptions } from './http'
 import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
 import type { Noda, Principal } from '@noda/core'
-import { createSession } from '@noda/core'
+import { createSession, RuntimeError } from '@noda/core'
 import { decodeClientFrame, encodeFrame, HANDSHAKE, type ServerFrame } from '@noda/protocol'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { toWebRequest } from './http'
@@ -88,11 +88,18 @@ export function attachNodeSockets(
           await session.handle(decodeClientFrame(raw.toString()))
         } catch (error) {
           onError(error)
-          send({
-            t: 'error',
-            code: 'internal',
-            message: error instanceof Error ? error.message : 'Frame handling failed',
-          })
+          // A refusal is not an internal error. Flattening every failure to
+          // `internal` tells a client to retry something it must not retry,
+          // and hides an authorization decision behind what looks like a bug.
+          send(
+            error instanceof RuntimeError
+              ? { t: 'error', code: error.code, message: error.message }
+              : {
+                  t: 'error',
+                  code: 'internal',
+                  message: error instanceof Error ? error.message : 'Frame handling failed',
+                },
+          )
         }
       })()
     })

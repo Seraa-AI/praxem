@@ -20,6 +20,29 @@ Context    the facilities available while an action executes
 Plugin     a unit of domain capability
 ```
 
+A plugin also declares the *kinds* of thread it hosts — what parts they carry,
+who may take part, and which action answers a message written in words. A thread
+definition is a kind of interactive work; a thread is one durable instance of
+it, so a resource does not own a thread merely because work can happen on it.
+
+## Standing it up
+
+```ts
+export const noda = createNoda({
+  app,
+  storage: redis(process.env.REDIS_URL ?? null),
+  jobs: todoJobs(),
+  principal: principalFor,
+})
+
+// api.$.tsx        -> noda.routes.GET / noda.routes.POST
+// vite-plugin.ts   -> attachNodeSockets(noda)
+```
+
+One call, and the switch between developing and deploying is one variable.
+`null` is in-memory and says so at boot; a URL is Redis. There is no third
+state where half of it is durable.
+
 ## Workspace
 
 | Path                | Package          | What it is                                                |
@@ -29,6 +52,7 @@ Plugin     a unit of domain capability
 | `packages/client`   | `@noda/client`   | Normalized cache, topic manager, thread state, transports |
 | `packages/react`    | `@noda/react`    | Provider, hooks, typed part rendering                     |
 | `packages/node-ws`  | `@noda/node-ws`  | Node `/_ai` upgrade handling and socket sessions          |
+| `packages/redis`    | `@noda/redis`    | Redis-backed storage: thread log, backplane, outbox, keys |
 | `apps/todo-start`   | `todo-start`     | Reference app on TanStack Start + Node                    |
 
 ```bash
@@ -148,9 +172,12 @@ Verified by hand in two browser windows: adds, deletes, and status changes made
 in one window arrive in the other over the socket, with a live connection badge
 on both.
 
-Not built yet: Redis persistence and backplane (the in-memory implementations sit
-behind the interfaces they'll replace), a production Node server for `vite build`
-output, approvals/human-pause parts, and permissions beyond a minimal principal.
+Not built yet: the Redis implementations behind `@noda/redis` (the seam and the
+in-memory path are there; a URL refuses rather than quietly running in memory),
+a production Node server for `vite build` output, approvals/human-pause parts,
+and permissions beyond a minimal principal — thread definitions declare an
+access policy and it is enforced on send, but joining a topic still authorizes
+nothing.
 
 ## Licence
 

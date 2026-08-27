@@ -178,6 +178,6 @@ function reportOnce(error: Error): void {
   reported = true
   console.warn(
     `[jobs] Redis unavailable (${error.message}). Scheduling will fail until it is reachable — ` +
-      `start Redis, set REDIS_URL, or run with JOBS=memory to use the in-process queue.`,
+      `start Redis and set REDIS_URL, or unset it to run the whole app in memory.`,
   )
 }
