@@ -468,15 +468,23 @@ export function createTodosPlugin({ inference, agent }: TodosPluginOptions) {
       reply: action.with(threadContext(todoParts)).with(agent)({
         describe: 'Answer a message about todos, doing the work rather than describing it.',
         input: z.object({ text: z.string() }),
-        execute: async (input, ctx) =>
-          ctx.thread.pipe(
+        // The answer itself is the parts written into the thread, so there is
+        // nothing useful to return — but "nothing useful" still has to be said
+        // out loud, or the runtime rightly reports a result crossing the wire
+        // with no schema behind it.
+        output: z.object({ answered: z.literal(true) }),
+        execute: async (input, ctx) => {
+          await ctx.thread.pipe(
             ctx.agent.reply(input.text, {
               tools: ctx.tools(),
               history: await ctx.transcript({ limit: 10 }),
               signal: ctx.signal,
               partId: ctx.thread.partId,
             }),
-          ),
+          )
+
+          return { answered: true as const }
+        },
       }),
       }
     },
