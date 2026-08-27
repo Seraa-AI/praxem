@@ -59,6 +59,13 @@ function createNoteStore() {
   return { notes: resourceStore('note', impl) }
 }
 
+/** Every operation permitted. Real policies are the point of the type. */
+const allowAll = {
+  read: () => true,
+  participate: () => true,
+  stop: () => true,
+}
+
 /** Stands in for any inference stack — the runtime never learns what it is. */
 const inference = createContextProvider(() => ({
   steps: async function* () {
@@ -146,6 +153,24 @@ function buildApp() {
           throw new Error('nope')
         },
       }),
+      // What answers a message carrying no command. An ordinary action, which
+      // is the whole point: it is validated, wrapped and committed like any
+      // other.
+      reply: action.with(threadContext(parts))({
+        input: z.object({ text: z.string() }),
+        execute: async (input, ctx) => {
+          await ctx.thread.text(`heard: ${input.text}`)
+          return { answered: true }
+        },
+      }),
+    }),
+    threads: (thread, plugin) => ({
+      conversation: thread({
+        describe: 'Open-ended conversation about notes.',
+        parts: [plugin.parts.progress],
+        messages: { action: plugin.actions.reply },
+        access: allowAll,
+      }),
     }),
   })
 
@@ -205,6 +230,7 @@ describe('actions', () => {
       { id: 'notes.boom', describe: undefined, effect: 'mutate' },
       { id: 'notes.peek', describe: undefined, effect: 'read' },
       { id: 'notes.markThenFail', describe: undefined, effect: 'mutate' },
+      { id: 'notes.reply', describe: undefined, effect: 'mutate' },
     ])
   })
 
@@ -1727,5 +1753,70 @@ describe('context composition', () => {
     await expect(
       runtime.invoke('notes.run', { id: created.output.note.id }, { principal }),
     ).resolves.toMatchObject({ output: { status: 'done' } })
+  })
+})
+
+describe('Thread definitions', () => {
+  it('namespaces a definition id with the plugin that declared it', () => {
+    const app = buildApp()
+    expect(Object.keys(app.threads)).toEqual(['notes.conversation'])
+    expect(app.threads['notes.conversation']?.id).toBe('notes.conversation')
+  })
+
+  it('records which plugin declared each definition', () => {
+    const app = buildApp()
+    expect(app.pluginOfThread['notes.conversation']?.id).toBe('notes')
+  })
+
+  it('builds definitions after actions, so they hold the registered instance', () => {
+    const app = buildApp()
+    // Not merely an action with the same shape: the same object, already named.
+    expect(app.threads['notes.conversation']?.messages?.action).toBe(app.actions['notes.reply'])
+    expect(app.threads['notes.conversation']?.messages?.action.id).toBe('notes.reply')
+  })
+
+  it('rejects two plugins declaring the same definition id', () => {
+    const conversation = (id: string) =>
+      definePlugin({
+        id,
+        threads: (thread) => ({ conversation: thread({ access: allowAll }) }),
+      })
+
+    expect(() => defineApp({ plugins: [conversation('chat'), conversation('chat')] })).toThrow(
+      /Duplicate thread definition id: chat.conversation/,
+    )
+  })
+
+  it('rejects a definition routing messages to an action from another app', () => {
+    const other = definePlugin({
+      id: 'notes',
+      actions: (action) => ({
+        reply: action({
+          input: z.object({ text: z.string() }),
+          execute: async () => ({ answered: true }),
+        }),
+      }),
+    })
+
+    // Same id as the fixture's handler, different object — which is exactly the
+    // mistake that would otherwise route a message into nothing.
+    const stranger = definePlugin({
+      id: 'chat',
+      threads: (thread) => ({
+        conversation: thread({
+          messages: { action: other.actions.reply },
+          access: allowAll,
+        }),
+      }),
+    })
+
+    expect(() => defineApp({ plugins: [stranger] })).toThrow(
+      /routes messages to an action that is not registered in this app/,
+    )
+  })
+
+  it('carries the declared parts through as documentation', () => {
+    const app = buildApp()
+    expect(app.threads['notes.conversation']?.parts).toEqual([parts.progress])
   })
 })

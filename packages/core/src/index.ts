@@ -53,7 +53,9 @@ export type {
   AppDefinition,
   AppParts,
   AppResources,
+  AppThreads,
   AppTopics,
+  PluginShape,
   Plugin,
   PluginDefinition,
   PluginActions,
@@ -94,6 +96,17 @@ export type { BoundStore, Change, ResourceStore, StoreRecord, StoreRegistry } fr
 // Threads (brief §6)
 export { nullThreadWriter } from './thread'
 export type { Thread, ThreadMessage, ThreadStore, ThreadWrite, ThreadWriter } from './thread'
+export { defineThread } from './thread-definition'
+export type {
+  MessageAction,
+  ThreadAccessContext,
+  ThreadAccessPolicy,
+  ThreadDefinition,
+  ThreadDefinitionInput,
+  ThreadFactory,
+  ThreadMessageInput,
+  ThreadRecord,
+} from './thread-definition'
 export { ThreadRuntime, createThreadRuntime } from './thread-runtime'
 export type { ThreadMessageContext, ThreadRuntimeOptions } from './thread-runtime'
 

@@ -1,5 +1,4 @@
 import {
-  createHttpHandler,
   createRouteHandlers,
   createMemoryBackplane,
   createMemoryIdempotencyStore,
