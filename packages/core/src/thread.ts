@@ -22,6 +22,13 @@ export interface Thread {
   createdAt: string
 }
 
+/** One turn as it was actually said, deltas already folded in. */
+export interface TranscriptMessage {
+  messageId: string
+  role: 'user' | 'assistant'
+  text: string
+}
+
 export interface ThreadMessage {
   id: string
   threadId: string

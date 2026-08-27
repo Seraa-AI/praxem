@@ -95,7 +95,16 @@ export type { BoundStore, Change, ResourceStore, StoreRecord, StoreRegistry } fr
 
 // Threads (brief §6)
 export { nullThreadWriter } from './thread'
-export type { Thread, ThreadMessage, ThreadStore, ThreadWrite, ThreadWriter } from './thread'
+export type {
+  Thread,
+  ThreadMessage,
+  ThreadStore,
+  ThreadWrite,
+  ThreadWriter,
+  TranscriptMessage,
+} from './thread'
+export { textStream } from './stream'
+export type { TextChunk, TextStreamOptions } from './stream'
 export { defineThread } from './thread-definition'
 export type {
   MessageAction,

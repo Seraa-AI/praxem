@@ -14,6 +14,7 @@ import { defineApp, definePlugin } from './plugin'
 import { defineResource } from './resource'
 import { createHttpHandler } from './http'
 import { createNoda, memoryStorage, type Storage } from './noda'
+import { textStream, type TextChunk } from './stream'
 import { createMemoryOutbox } from './outbox'
 import { createRuntime, RuntimeError, type Runtime, type RuntimeOptions } from './runtime'
 import { resourceStore, type ResourceStore } from './store'
@@ -1724,7 +1725,9 @@ describe('context composition', () => {
           'principal',
           'schedule',
           'signal',
+          'tools',
           'trace',
+          'transcript',
         ])
         return true
       },
@@ -2249,5 +2252,141 @@ describe('createNoda', () => {
     const next = createNoda({ app: buildApp(), singleton: 'closing', onWarning: () => {} })
     expect(next).not.toBe(noda)
     await next.close()
+  })
+})
+
+describe('Orchestrator facilities', () => {
+  it('reads the transcript from the log rather than from whoever asked', async () => {
+    const { runtime } = setup()
+    const threads = createThreadRuntime(runtime)
+
+    await threads.send({
+      threadId: 'thread_history',
+      principal,
+      message: { parts: [{ type: 'text', text: 'first question' }] },
+    })
+
+    const said = await runtime.transcript('thread_history')
+
+    // Both turns, in order, with the reply's deltas folded back into one.
+    expect(said.map((message) => message.role)).toEqual(['user', 'assistant'])
+    expect(said[0]?.text).toBe('first question')
+    expect(said[1]?.text).toBe('heard: first question')
+  })
+
+  it('binds tools to the invocation asking for them', async () => {
+    const { runtime } = setup()
+    let names: string[] = []
+
+    const inspecting = definePlugin({
+      id: 'inspect',
+      actions: (action) => ({
+        look: action({
+          execute: async (_input, ctx) => {
+            names = ctx.tools({ filter: (tool) => tool.id.startsWith('inspect.') }).map((t) => t.id)
+            return true
+          },
+        }),
+      }),
+    })
+
+    const withTools = createRuntime({
+      app: defineApp({ plugins: [inspecting] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+
+    await withTools.invoke('inspect.look', undefined, { principal })
+    expect(names).toEqual(['inspect.look'])
+    void runtime
+  })
+
+  it('answers with an empty transcript outside a thread', async () => {
+    const { runtime } = setup()
+    let seen: unknown
+
+    const asking = definePlugin({
+      id: 'asking',
+      actions: (action) => ({
+        history: action({
+          execute: async (_input, ctx) => {
+            seen = await ctx.transcript()
+            return true
+          },
+        }),
+      }),
+    })
+
+    const headless = createRuntime({
+      app: defineApp({ plugins: [asking] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+
+    // Not an error: the same action has to stay runnable from a job and a cron.
+    await headless.invoke('asking.history', undefined, { principal })
+    expect(seen).toEqual([])
+    void runtime
+  })
+})
+
+describe('textStream', () => {
+  const drain = async (source: AsyncIterable<unknown>) => {
+    const out: unknown[] = []
+    for await (const item of source) out.push(item)
+    return out
+  }
+
+  async function* chunks(...items: TextChunk[]): AsyncIterable<TextChunk> {
+    for (const item of items) yield item
+  }
+
+  it('appends a run of deltas under one part id', async () => {
+    let next = 0
+    const written = await drain(
+      textStream(
+        chunks(
+          { type: 'text-start' },
+          { type: 'text-delta', text: 'Hel' },
+          { type: 'text-delta', text: 'lo' },
+        ),
+        { partId: () => `part_${++next}` },
+      ),
+    )
+
+    expect(written).toEqual([
+      { type: 'text', delta: 'Hel', id: 'part_1' },
+      { type: 'text', delta: 'lo', id: 'part_1' },
+    ])
+  })
+
+  it('starts a new part after the previous run ends', async () => {
+    let next = 0
+    const written = (await drain(
+      textStream(
+        chunks(
+          { type: 'text-start' },
+          { type: 'text-delta', text: 'one' },
+          { type: 'text-end' },
+          { type: 'text-start' },
+          { type: 'text-delta', text: 'two' },
+        ),
+        { partId: () => `part_${++next}` },
+      ),
+    )) as Array<{ id: string }>
+
+    expect(written.map((write) => write.id)).toEqual(['part_1', 'part_2'])
+  })
+
+  it('throws rather than writing the failure as text', async () => {
+    await expect(
+      drain(
+        textStream(chunks({ type: 'error', error: new Error('model refused') }), {
+          partId: () => 'part_1',
+        }),
+      ),
+    ).rejects.toThrow('model refused')
   })
 })

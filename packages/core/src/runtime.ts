@@ -32,6 +32,7 @@ import type { TransactionHandle, TransactionRunner } from './transaction'
 import { defaultTopicScheme } from './topics'
 import { nullThreadWriter } from './thread'
 import { toolNameOf, type ToolDescriptor, type ToolsOptions } from './tools'
+import type { TranscriptMessage } from './thread'
 import { validate, ValidationError } from './schema'
 import type { StandardSchemaV1 } from './schema'
 
@@ -286,6 +287,50 @@ export class Runtime {
           return output
         },
       }))
+  }
+
+  /**
+   * What was actually said in a thread, folded out of the durable log.
+   *
+   * Read from the log rather than taken from the client, because the socket is
+   * not the database: a client that sends its own history can rewrite what a
+   * model believes was said, which is prompt injection with extra steps. Every
+   * orchestrator needs this and none of them should implement it.
+   *
+   * Deltas are concatenated into the message they belong to, so a reply that
+   * streamed in eighty pieces reads back as one turn.
+   */
+  async transcript(
+    threadId: string,
+    options: { exclude?: string; limit?: number } = {},
+  ): Promise<TranscriptMessage[]> {
+    const entries = await this.threadStore.readFrom(threadId)
+    const messages = new Map<string, TranscriptMessage>()
+
+    for (const { event } of entries) {
+      if (event.type === 'message.started') {
+        if (event.messageId === options.exclude) continue
+        messages.set(event.messageId, {
+          messageId: event.messageId,
+          role: event.role === 'user' ? 'user' : 'assistant',
+          text: '',
+        })
+      }
+      if (event.type === 'message.part') {
+        const message = messages.get(event.messageId)
+        const data = event.part.data as { text?: unknown } | undefined
+        if (message && event.part.name === 'text' && typeof data?.text === 'string') {
+          message.text += data.text
+        }
+      }
+      if (event.type === 'message.part.delta') {
+        const message = messages.get(event.messageId)
+        if (message) message.text += event.delta
+      }
+    }
+
+    const said = [...messages.values()].filter((message) => message.text.trim().length > 0)
+    return options.limit === undefined ? said : said.slice(-options.limit)
   }
 
   /**
@@ -1011,6 +1056,26 @@ export class Runtime {
           // closed conversation reads as work arriving from nowhere. A job that
           // should narrate opens its own thread.
         })) as Schedule,
+
+      // Bound to this invocation: a tool call the model makes runs as the same
+      // principal and lands in the same message, so it is indistinguishable
+      // from a button press except in who decided to press it.
+      tools: (options = {}) =>
+        this.tools({
+          principal: call.principal,
+          ...(call.thread ? { thread: call.thread } : {}),
+          ...options,
+        }),
+
+      transcript: async (options = {}) => {
+        if (!call.thread) return []
+        return this.transcript(call.thread.threadId, {
+          // The message being built is the one being answered; feeding it back
+          // as history would show the model its own empty turn.
+          exclude: call.thread.messageId,
+          ...options,
+        })
+      },
     }
   }
 
