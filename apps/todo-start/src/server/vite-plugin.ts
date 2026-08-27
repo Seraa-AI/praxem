@@ -1,6 +1,6 @@
-import { createNodeWebSocket } from '@noda/node-ws'
+import { attachNodeSockets } from '@noda/node-ws'
 import type { Plugin } from 'vite'
-import { getNoda, principalFor } from './runtime'
+import { noda } from './runtime'
 
 /**
  * The one thing a route file cannot do: take over an HTTP upgrade.
@@ -15,8 +15,9 @@ export function nodaServer(): Plugin {
   return {
     name: 'noda-websocket',
     configureServer(server) {
-      const { runtime, threads } = getNoda()
-      const sockets = createNodeWebSocket({ runtime, threads, principal: () => principalFor() })
+      // The runtime resolves the principal, so the socket and the HTTP surface
+      // agree about who is asking — they did not when this passed its own.
+      const sockets = attachNodeSockets(noda)
 
       server.httpServer?.on('upgrade', (request, socket, head) => {
         const url = new URL(request.url ?? '/', 'http://localhost')

@@ -4,6 +4,7 @@ import { todoParts } from './parts'
 import { resourceRef, TodoSchema, TodoStatusSchema, type Todo } from './schema'
 import { createTodoStore } from './store'
 import { validatedChunks, type TodoInference } from './inference'
+import type { TodoAgent } from './agent'
 
 /**
  * The Todo plugin. Note what it does NOT import: no TanStack Start, no React,
@@ -12,9 +13,17 @@ import { validatedChunks, type TodoInference } from './inference'
 export interface TodosPluginOptions {
   /** The app supplies the intelligence stack; the plugin only knows the shape. */
   inference: ContextProvider<{ inference: TodoInference }>
+  /**
+   * And the agent that answers a message in words. Injected for the same
+   * reason inference is: which orchestrator replies is the application's
+   * choice, but WHO answers a todo conversation is this plugin's, and that
+   * belongs in the declaration below rather than in whatever process happens
+   * to be serving HTTP.
+   */
+  agent: ContextProvider<{ agent: TodoAgent }>
 }
 
-export function createTodosPlugin({ inference }: TodosPluginOptions) {
+export function createTodosPlugin({ inference, agent }: TodosPluginOptions) {
   return definePlugin({
     id: 'todos',
 
@@ -446,8 +455,55 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
           return { deleted: true as const }
         },
       }),
+
+      /**
+       * What answers a message that carried no command.
+       *
+       * An ordinary action, which is the whole point: the agent's reply is
+       * validated, wrapped in the app's middleware, committed at the same
+       * boundary and projected the same way as anything else. The tools it
+       * calls go back through `invoke`, so the todo list updates in every open
+       * browser while it works and nothing here knows that happens.
+       */
+      reply: action.with(threadContext(todoParts)).with(agent)({
+        describe: 'Answer a message about todos, doing the work rather than describing it.',
+        input: z.object({ text: z.string() }),
+        execute: async (input, ctx) =>
+          ctx.thread.pipe(
+            ctx.agent.reply(input.text, {
+              tools: ctx.tools(),
+              history: await ctx.transcript({ limit: 10 }),
+              signal: ctx.signal,
+              partId: ctx.thread.partId,
+            }),
+          ),
+      }),
       }
     },
+    threads: (thread, plugin) => ({
+      /**
+       * Talking about todos, as a declared kind of work.
+       *
+       * Deliberately a general conversation rather than one thread per Todo:
+       * asking "what is left?" is not work on any particular todo, and a
+       * resource does not own a thread merely because work can happen on it.
+       */
+      conversation: thread({
+        describe: 'Open-ended conversation about todos.',
+        parts: [plugin.parts.progress, plugin.parts.result],
+        messages: { action: plugin.actions.reply },
+        access: {
+          // The spike's principal is not verified by anything yet, so these
+          // read as placeholders — which is exactly why the type demands them:
+          // the day a real session exists, this is the file that has to change,
+          // and it is findable.
+          read: ({ thread, principal }) => thread.orgId === principal.orgId,
+          participate: ({ thread, principal }) =>
+            thread.orgId === principal.orgId && principal.userId !== undefined,
+          stop: ({ thread, principal }) => thread.orgId === principal.orgId,
+        },
+      }),
+    }),
   })
 }
 

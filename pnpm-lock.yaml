@@ -38,6 +38,9 @@ importers:
       '@noda/react':
         specifier: workspace:*
         version: link:../../packages/react
+      '@noda/redis':
+        specifier: workspace:*
+        version: link:../../packages/redis
       '@tanstack/react-router':
         specifier: ^1.170.0
         version: 1.170.31(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
