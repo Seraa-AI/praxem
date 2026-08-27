@@ -1,3 +1,4 @@
+import type { Action, ActionInputOf } from './action'
 import type { Principal } from './context'
 
 /**
@@ -37,7 +38,31 @@ export interface Job {
   thread?: { threadId: string }
 }
 
-export interface EnqueueOptions {
+/**
+ * What a driver accepts beyond what Noda knows about — priority, attempts,
+ * a queue name, a dead-letter target.
+ *
+ * Empty here and widened by the application:
+ *
+ * ```ts
+ * declare module '@noda/core' {
+ *   interface JobOptions {
+ *     priority?: number
+ *     attempts?: number
+ *   }
+ * }
+ * ```
+ *
+ * Declaration merging rather than a type parameter, because a plugin is
+ * written without knowing which app installs it. Threading the queue's type
+ * through would make every plugin generic in a fact it has no business
+ * knowing, to describe something that is one per process anyway — so the
+ * application widens the type once and every `ctx.schedule` in every plugin
+ * accepts it, checked at the call site.
+ */
+export interface JobOptions {}
+
+export interface BuiltinEnqueueOptions {
   /** Run no earlier than this many milliseconds from now. */
   delayMs?: number
   /**
@@ -59,6 +84,8 @@ export interface EnqueueOptions {
   key?: string
 }
 
+export type EnqueueOptions = BuiltinEnqueueOptions & JobOptions
+
 /**
  * Where jobs go. The application supplies this — BullMQ, SQS, a database table,
  * a `setTimeout` in tests — and the runtime never learns which.
@@ -75,15 +102,24 @@ export interface JobQueue {
 /**
  * Schedule an action to run later. Available on every action's context.
  *
- * Validated at the call site rather than in the worker: an input that cannot
- * satisfy the target action's schema is a bug worth hearing about now, not at
- * 3am in a process nobody is watching.
+ * Takes an Action object for the same reason `invoke` does: the action and its
+ * input are checked against each other at the call site. A scheduled call is
+ * the one that most needs it — an input that cannot satisfy the target's schema
+ * is a bug worth hearing about now, not at 3am in a process nobody is watching,
+ * and a misspelled action id would not fail until then either.
+ *
+ * The string form remains for the protocol boundary, where a name arrives from
+ * outside and has to be resolved at runtime regardless.
  */
-export type Schedule = (
-  actionId: string,
-  input?: unknown,
-  options?: EnqueueOptions,
-) => Promise<string>
+export interface Schedule {
+  <A extends Action<any, any, any, any>>(
+    action: A,
+    input: ActionInputOf<A>,
+    options?: EnqueueOptions,
+  ): Promise<string>
+
+  (actionId: string, input?: unknown, options?: EnqueueOptions): Promise<string>
+}
 
 /**
  * A queue that keeps jobs in memory and runs them on a timer.

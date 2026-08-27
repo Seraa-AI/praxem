@@ -2008,3 +2008,85 @@ describe('Message routing', () => {
     ).rejects.toThrow(/Not allowed to send/)
   })
 })
+
+describe('Scheduling by Action object', () => {
+  it('schedules the registered Action and validates its input at the call site', async () => {
+    const enqueued: Array<{ job: Job; options: unknown }> = []
+    const scheduling = definePlugin({
+      id: 'sched',
+      actions: (action) => {
+        const later = action({
+          input: z.object({ id: z.string() }),
+          execute: async (input) => input.id,
+        })
+
+        const plan = action({
+          input: z.object({ id: z.string() }),
+          execute: (input, ctx) => ctx.schedule(later, { id: input.id }, { delayMs: 5 }),
+        })
+
+        return { later, plan }
+      },
+    })
+
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [scheduling] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+      jobs: {
+        enqueue: async (job, options) => {
+          enqueued.push({ job, options })
+          return 'job_1'
+        },
+      },
+    })
+
+    await runtime.invoke('sched.plan', { id: 'n1' }, { principal })
+
+    // The id still crosses the queue as a string — a job payload is data, and
+    // an object reference does not survive the trip.
+    expect(enqueued).toHaveLength(1)
+    expect(enqueued[0]?.job).toMatchObject({ actionId: 'sched.later', input: { id: 'n1' } })
+  })
+
+  it('refuses an Action object from a different app even when its id matches', async () => {
+    const stranger = definePlugin({
+      id: 'sched',
+      actions: (action) => ({
+        later: action({
+          input: z.object({ id: z.string() }),
+          execute: async (input) => input.id,
+        }),
+      }),
+    })
+
+    const scheduling = definePlugin({
+      id: 'sched',
+      actions: (action) => ({
+        later: action({
+          input: z.object({ id: z.string() }),
+          execute: async (input) => input.id,
+        }),
+        plan: action({
+          input: z.object({ id: z.string() }),
+          // Same id, different instance: resolving this by name would run the
+          // wrong app's action and say nothing about it.
+          execute: (input, ctx) => ctx.schedule(stranger.actions.later, { id: input.id }),
+        }),
+      }),
+    })
+
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [scheduling] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+      jobs: { enqueue: async () => 'job_1' },
+    })
+
+    await expect(runtime.invoke('sched.plan', { id: 'n1' }, { principal })).rejects.toThrow(
+      /is not the Action instance registered in this Noda app/,
+    )
+  })
+})

@@ -140,7 +140,14 @@ export { createMemoryTransactionRunner, noTransactions } from './transaction'
 export type { TransactionHandle, TransactionRunner } from './transaction'
 
 export { createMemoryJobQueue } from './jobs'
-export type { EnqueueOptions, Job, JobQueue, Schedule } from './jobs'
+export type {
+  BuiltinEnqueueOptions,
+  EnqueueOptions,
+  Job,
+  JobOptions,
+  JobQueue,
+  Schedule,
+} from './jobs'
 
 export { actionIdOf, toolNameOf } from './tools'
 export type { ToolDescriptor, ToolsOptions } from './tools'

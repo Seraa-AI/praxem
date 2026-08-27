@@ -26,7 +26,7 @@ import {
 import { createMemoryOutbox, createProjectionWorker } from './outbox'
 import type { Outbox, ProjectionWorker } from './outbox'
 import type { IdempotencyStore } from './idempotency'
-import type { EnqueueOptions, Job, JobQueue } from './jobs'
+import type { EnqueueOptions, Job, JobQueue, Schedule } from './jobs'
 import { noTransactions } from './transaction'
 import type { TransactionHandle, TransactionRunner } from './transaction'
 import { defaultTopicScheme } from './topics'
@@ -963,19 +963,7 @@ export class Runtime {
         input: unknown,
         options: InvokeFromActionOptions | undefined,
       ) => {
-        const actionId = typeof actionOrId === 'string' ? actionOrId : actionOrId.id
-        if (!actionId) {
-          throw new RuntimeError(
-            'bad_request',
-            'Cannot invoke an Action before it has been registered in a Noda plugin.',
-          )
-        }
-        if (typeof actionOrId !== 'string' && this.app.actions[actionId] !== actionOrId) {
-          throw new RuntimeError(
-            'bad_request',
-            `Action "${actionId}" is not the Action instance registered in this Noda app.`,
-          )
-        }
+        const actionId = this.resolveActionId(actionOrId, 'invoke')
 
         const nested = {
           principal: call.principal,
@@ -998,15 +986,42 @@ export class Runtime {
         })
         return result.output
       }) as Invoke,
-      schedule: (actionId, input, options = {}) =>
-        this.schedule(actionId, input, options, {
+      schedule: ((actionOrId: string | Action, input: unknown, options: EnqueueOptions = {}) =>
+        this.schedule(this.resolveActionId(actionOrId, 'schedule'), input, options, {
           principal: call.principal,
           // Deliberately NOT inherited: the thread this action is narrating
           // into will be finished long before the job runs, and appending to a
           // closed conversation reads as work arriving from nowhere. A job that
           // should narrate opens its own thread.
-        }),
+        })) as Schedule,
     }
+  }
+
+  /**
+   * The id behind an Action object, or the string as given.
+   *
+   * Shared by `invoke` and `schedule` because both face the same two callers:
+   * plugin code holding the declared Action, and a transport holding a name
+   * that arrived from outside. An Action that is not this app's is refused
+   * rather than resolved by id — two apps can hold actions that share an id,
+   * and running the wrong one would be silent.
+   */
+  private resolveActionId(actionOrId: string | Action, verb: string): string {
+    if (typeof actionOrId === 'string') return actionOrId
+
+    if (!actionOrId.id) {
+      throw new RuntimeError(
+        'bad_request',
+        `Cannot ${verb} an Action before it has been registered in a Noda plugin.`,
+      )
+    }
+    if (this.app.actions[actionOrId.id] !== actionOrId) {
+      throw new RuntimeError(
+        'bad_request',
+        `Action "${actionOrId.id}" is not the Action instance registered in this Noda app.`,
+      )
+    }
+    return actionOrId.id
   }
 
   /**
