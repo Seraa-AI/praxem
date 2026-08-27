@@ -2551,3 +2551,107 @@ describe('Thread access', () => {
     ).resolves.toBe(false)
   })
 })
+
+describe('Provisional join boundary', () => {
+  /**
+   * The narrow window: a thread that does not exist when the join reads the
+   * store, but is written to while that join's replay is still running. The
+   * replay then carries the very events the subscription is holding live copies
+   * of, and the release has to drop them rather than send them twice.
+   */
+  it('releases held frames after the replay, without re-sending what it carried', async () => {
+    const open = { read: () => true, participate: () => true, stop: () => true }
+    const plugin = definePlugin({
+      id: 'window',
+      actions: (action) => ({
+        reply: action({
+          input: z.object({ text: z.string() }),
+          output: z.object({ ok: z.literal(true) }),
+          execute: async () => ({ ok: true as const }),
+        }),
+      }),
+      threads: (thread, self) => ({
+        conversation: thread({ messages: { action: self.actions.reply }, access: open }),
+      }),
+    })
+
+    const inner = createMemoryThreadStore()
+
+    // `get` lies once, exactly as reality would: the thread genuinely did not
+    // exist when the join looked. `readFrom` stalls, holding the replay open
+    // while the thread is written to.
+    let lied = false
+    let openGate!: () => void
+    const gate = new Promise<void>((resolve) => {
+      openGate = resolve
+    })
+
+    const racing: ThreadStore = {
+      ...inner,
+      get: async (threadId) => {
+        if (!lied) {
+          lied = true
+          return null
+        }
+        return inner.get(threadId)
+      },
+      // Parked here rather than on `readFrom`: this is what the replay consults
+      // first, and on a thread with no events yet it is where the replay would
+      // otherwise decide there is nothing to send.
+      describeResume: async (threadId, cursor) => {
+        await gate
+        return inner.describeResume(threadId, cursor)
+      },
+    }
+
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [plugin] }),
+      backplane: createMemoryBackplane(),
+      threads: racing,
+      onWarning: () => {},
+    })
+    const threads = createThreadRuntime(runtime)
+    const caller = { orgId: 'org_1', userId: 'someone' }
+
+    const frames: ServerFrame[] = []
+    const session = createSession({
+      runtime,
+      threads,
+      principal: caller,
+      send: (frame) => frames.push(frame),
+    })
+
+    // The join starts and parks inside its replay.
+    const joining = session.handle({
+      t: 'topic.join',
+      topic: runtime.topics.thread('thread_window'),
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    // A whole turn lands while the replay is parked: every event is published
+    // live (and held) AND written to the log the replay is about to read.
+    await threads.send({
+      threadId: 'thread_window',
+      principal: caller,
+      message: { parts: [{ type: 'text', text: 'during the join' }] },
+    })
+
+    openGate()
+    await joining
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    const kinds = frames.map((frame) => frame.t)
+    const ready = kinds.indexOf('topic.ready')
+    const events = frames.filter(
+      (frame): frame is Extract<ServerFrame, { t: 'thread.event' }> => frame.t === 'thread.event',
+    )
+    expect(ready).toBeGreaterThanOrEqual(0)
+    expect(events.length).toBeGreaterThan(0)
+
+    // Each event exactly once. The replay carried them, so the held live copies
+    // must be dropped — sending them again would move the boundary the ack
+    // claims to mark.
+    const cursors = events.map((frame) => frame.cursor).filter(Boolean)
+    expect(new Set(cursors).size).toBe(cursors.length)
+  })
+})
