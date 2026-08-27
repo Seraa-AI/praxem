@@ -111,6 +111,10 @@ export class Session {
    * done, then flushed with anything the replay already covered dropped.
    */
   private async performJoin(topic: Topic, cursor?: string): Promise<void> {
+    const threadId = this.options.runtime.topics.threadIdOf(topic)
+    const awaitingThread =
+      threadId !== undefined && (await this.options.runtime.threadStore.get(threadId)) === null
+
     // Asked before anything is subscribed or replayed. Subscribing first and
     // checking after would already have opened the tap: a frame published in
     // that window reaches a caller the policy refuses.
@@ -128,10 +132,31 @@ export class Session {
     // out. The handler closes over this rather than a flag so the two states
     // cannot disagree.
     let held: ServerFrame[] | undefined = []
+    let authorizing: Promise<void> | undefined
 
     const subscription = await this.options.runtime.subscribe(topic, (frame) => {
-      if (held) held.push(frame)
-      else this.options.send(frame)
+      if (!held) {
+        this.options.send(frame)
+        return
+      }
+
+      held.push(frame)
+
+      // An unknown thread is joinable so the normal subscribe-before-send flow
+      // still works, but that must not become a tap an attacker can open before
+      // somebody else creates the id. The first event means the thread now
+      // exists; keep every frame held until its real definition authorizes the
+      // principal, then release them in order or close the subscription.
+      if (awaitingThread && !authorizing) {
+        authorizing = this.authorizeCreatedThread(
+          topic,
+          subscription,
+          () => held,
+          (next) => {
+            held = next
+          },
+        )
+      }
     })
 
     // The socket can close while the subscribe is in flight, and a subscription
@@ -146,14 +171,16 @@ export class Session {
     if (this.closed) return
 
     const pending = held
-    held = undefined
+    if (!awaitingThread) held = undefined
 
-    for (const frame of pending) {
-      // Anything the replay already carried is a duplicate, not an update. The
-      // client would ignore it, but sending it means the ack no longer marks
-      // the boundary it claims to.
-      if (coveredBy(frame, replay.cursor)) continue
-      this.options.send(frame)
+    if (!awaitingThread) {
+      for (const frame of pending) {
+        // Anything the replay already carried is a duplicate, not an update. The
+        // client would ignore it, but sending it means the ack no longer marks
+        // the boundary it claims to.
+        if (coveredBy(frame, replay.cursor)) continue
+        this.options.send(frame)
+      }
     }
 
     this.options.send({
@@ -162,6 +189,40 @@ export class Session {
       ...(replay.cursor ? { cursor: replay.cursor } : {}),
       ...(replay.mode ? { resume: replay.mode } : {}),
     })
+  }
+
+  private async authorizeCreatedThread(
+    topic: Topic,
+    subscription: Subscription,
+    pending: () => ServerFrame[] | undefined,
+    release: (held: ServerFrame[] | undefined) => void,
+  ): Promise<void> {
+    // A policy that cannot answer denies. This runs from a subscription
+    // callback rather than the request/frame promise, so letting an exception
+    // escape would also become an unhandled rejection while the tap stayed
+    // open and buffered forever.
+    const allowed = await this.options.runtime
+      .canObserve(this.options.principal, topic)
+      .catch(() => false)
+
+    // The client may have left or disconnected while the policy was running.
+    if (this.closed || this.subscriptions.get(topic) !== subscription) return
+
+    if (!allowed) {
+      subscription.close()
+      this.subscriptions.delete(topic)
+      release(undefined)
+      this.options.send({
+        t: 'error',
+        code: 'forbidden',
+        message: `Not allowed to observe "${topic}"`,
+      })
+      return
+    }
+
+    const frames = pending() ?? []
+    release(undefined)
+    for (const frame of frames) this.options.send(frame)
   }
 
   /**

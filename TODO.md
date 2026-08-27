@@ -55,16 +55,14 @@ and consults its definition's `read` policy before anything is subscribed or
 replayed. `stop` and `create` are enforced too, and a refused create persists
 nothing.
 
-Two gaps remain. Resource and collection topics still admit anyone, because no
+One gap remains. Resource and collection topics still admit anyone, because no
 resource declares a read policy for `canObserve` to ask — that needs the
 per-resource `canRead` the auth note describes.
-
-And a caller may still join a thread id that does not exist yet, then receive
-events once somebody else creates it. Refusing unknown ids would break the
-ordinary flow, since clients invent thread ids and join before the first send.
-The real fix is server-owned thread creation — `runtime.startThread`, Phase 3 of
-the thread-definition migration — after which a client cannot name a thread it
-did not create.
+Unknown thread ids remain joinable for the ordinary subscribe-before-send flow,
+but their events are held until creation and released only after the resulting
+thread's `read` policy allows the subscriber. Server-owned thread creation —
+`runtime.startThread`, Phase 3 of the thread-definition migration — will
+eventually remove the need for provisional joins entirely.
 Topic names are routing keys, not capabilities, and knowing a `ResourceRef` or a
 thread id must never imply permission to observe it. The session has the
 principal; what it lacks is a question to ask — `runtime.canObserve(principal,

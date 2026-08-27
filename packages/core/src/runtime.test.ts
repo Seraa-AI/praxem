@@ -1300,9 +1300,9 @@ describe('Action-object nested invocation', () => {
       threads: createMemoryThreadStore(),
     })
 
-    await expect(runtime.invoke('nested.parent', { value: 21 }, { principal })).resolves.toMatchObject(
-      { output: { answer: 42 } },
-    )
+    await expect(
+      runtime.invoke('nested.parent', { value: 21 }, { principal }),
+    ).resolves.toMatchObject({ output: { answer: 42 } })
   })
 
   it('rejects an Action object that has not been registered', async () => {
@@ -1837,9 +1837,7 @@ describe('Message routing', () => {
       message: { parts: [{ type: 'text', text: 'what is left?' }] },
     })
 
-    const events = (await runtime.threadStore.readFrom('thread_words')).map(
-      ({ event }) => event,
-    )
+    const events = (await runtime.threadStore.readFrom('thread_words')).map(({ event }) => event)
 
     // The handler ran as an ordinary action — so the thread carries its
     // `action` part, running then completed, exactly as a command would.
@@ -2486,12 +2484,13 @@ describe('Thread access', () => {
     expect(frames.some((frame) => frame.t === 'error')).toBe(false)
   })
 
-  it('joins a thread that does not exist yet, since there is nothing to disclose', async () => {
+  it('does not disclose a thread to a caller who joined its id before creation', async () => {
     const runtime = guardedApp()
     const frames: ServerFrame[] = []
+    const threads = createThreadRuntime(runtime)
     const session = createSession({
       runtime,
-      threads: createThreadRuntime(runtime),
+      threads,
       principal: stranger,
       send: (frame) => frames.push(frame),
     })
@@ -2500,6 +2499,20 @@ describe('Thread access', () => {
     // the thread. Refusing here would break that for the legitimate creator.
     await session.handle({ t: 'topic.join', topic: runtime.topics.thread('thread_unborn') })
     expect(frames.some((frame) => frame.t === 'topic.ready')).toBe(true)
+
+    await threads.send({
+      threadId: 'thread_unborn',
+      principal: owner,
+      message: { parts: [{ type: 'text', text: 'not yours' }] },
+    })
+    await Promise.resolve()
+
+    expect(frames.filter((frame) => frame.t === 'thread.event')).toHaveLength(0)
+    expect(frames.at(-1)).toEqual({
+      t: 'error',
+      code: 'forbidden',
+      message: 'Not allowed to observe "thread/thread_unborn"',
+    })
   })
 
   it('refuses to stop work the policy will not let the caller stop', async () => {
@@ -2511,9 +2524,9 @@ describe('Thread access', () => {
       message: { parts: [{ type: 'text', text: 'go' }] },
     })
 
-    await expect(
-      threads.stop({ threadId: 'thread_running', principal: stranger }),
-    ).rejects.toThrow(/Not allowed to stop thread/)
+    await expect(threads.stop({ threadId: 'thread_running', principal: stranger })).rejects.toThrow(
+      /Not allowed to stop thread/,
+    )
   })
 
   it('refuses a stop before revealing whether there was anything running', async () => {
