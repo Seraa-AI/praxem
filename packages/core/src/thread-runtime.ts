@@ -1,5 +1,6 @@
 import type { OutboundMessage, OutboundPart } from '@noda/protocol'
 import type { Principal } from './context'
+import type { Thread } from './thread'
 import type { Runtime } from './runtime'
 import { RuntimeError } from './runtime'
 
@@ -140,21 +141,47 @@ export class ThreadRuntime {
     // later send cannot redefine what a thread is, which is the difference
     // between a declaration and a suggestion.
     const existing = await this.runtime.threadStore.get(threadId)
+    const definitionId = existing?.definitionId ?? this.resolveDefinition(input.definition)?.definitionId
+    const definition = definitionId ? this.runtime.app.threads[definitionId] : undefined
+
+    // Decided against the thread as it would be, BEFORE anything is written.
+    // Creating first and authorizing after lets a refused caller reserve an id
+    // and bind it to an org and a definition — after which the legitimate
+    // creator cannot make the thread they meant, and the refusal has caused
+    // exactly the harm it was meant to prevent.
+    const prospective: Thread = existing ?? {
+      id: threadId,
+      orgId: principal.orgId,
+      ...(definitionId ? { definitionId } : {}),
+      createdAt: new Date().toISOString(),
+    }
+
+    if (definition) {
+      const allowed = existing
+        ? await definition.access.participate({ thread: existing, principal })
+        : await (definition.access.create ?? definition.access.participate)({
+            thread: prospective,
+            principal,
+          })
+
+      if (!allowed) {
+        throw new RuntimeError(
+          'forbidden',
+          existing
+            ? `Not allowed to send to thread "${threadId}"`
+            : `Not allowed to start thread "${threadId}"`,
+        )
+      }
+    }
+
     const thread =
       existing ??
       (await this.runtime.threadStore.create({
         id: threadId,
         orgId: principal.orgId,
-        ...(this.resolveDefinition(input.definition) ?? {}),
+        ...(definitionId ? { definitionId } : {}),
       }))
-
-    const definition = thread.definitionId
-      ? this.runtime.app.threads[thread.definitionId]
-      : undefined
-
-    if (definition && !(await definition.access.participate({ thread, principal }))) {
-      throw new RuntimeError('forbidden', `Not allowed to send to thread "${threadId}"`)
-    }
+    void thread
 
     await this.writeUserMessage(threadId, message)
 
@@ -243,11 +270,22 @@ export class ThreadRuntime {
    *
    * Takes a principal for the same reason `send` does: stopping work someone
    * else started is an act on a thread, not a consequence of knowing its id.
-   * Nothing checks it yet — there is no session behind a principal to check
-   * against — but the argument is where the check goes, and an API that never
-   * asked would have to change every caller the day it does.
+   * Asynchronous because answering that properly means loading the durable
+   * thread and asking a policy that may itself be async — a synchronous stop
+   * could only ever have been an unchecked one.
    */
-  stop(input: { threadId: string; principal: Principal }): boolean {
+  async stop(input: { threadId: string; principal: Principal }): Promise<boolean> {
+    const thread = await this.runtime.threadStore.get(input.threadId)
+    const definition = thread?.definitionId
+      ? this.runtime.app.threads[thread.definitionId]
+      : undefined
+
+    // Authorized before the state is even consulted, so a refused caller
+    // cannot learn whether there was anything running to stop.
+    if (thread && definition && !(await definition.access.stop({ thread, principal: input.principal }))) {
+      throw new RuntimeError('forbidden', `Not allowed to stop thread "${input.threadId}"`)
+    }
+
     const state = this.turns.get(input.threadId)
     if (!state) return false
 

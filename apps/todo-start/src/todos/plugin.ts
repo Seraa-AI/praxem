@@ -501,18 +501,29 @@ export function createTodosPlugin({ inference, agent }: TodosPluginOptions) {
         parts: [plugin.parts.progress, plugin.parts.result],
         messages: { action: plugin.actions.reply },
         access: {
-          // The spike's principal is not verified by anything yet, so these
-          // read as placeholders — which is exactly why the type demands them:
-          // the day a real session exists, this is the file that has to change,
-          // and it is findable.
-          read: ({ thread, principal }) => thread.orgId === principal.orgId,
-          participate: ({ thread, principal }) =>
-            thread.orgId === principal.orgId && principal.userId !== undefined,
-          stop: ({ thread, principal }) => thread.orgId === principal.orgId,
+          // Same org AND a session, for all three — matching the app-wide
+          // `requireSession` rule that already covers every action. A weaker
+          // rule here would have been a real hole rather than a cosmetic
+          // inconsistency: an anonymous caller cannot invoke `todos.list`, so
+          // letting one read the transcript of somebody running it would hand
+          // over the results by another door.
+          //
+          // The spike's principal is still not verified by anything, so these
+          // are only as good as whatever produced it — which is exactly why the
+          // type demands them: the day a real session exists, this is the file
+          // that has to change, and it is findable.
+          read: ({ thread, principal }) => allowed(thread, principal),
+          participate: ({ thread, principal }) => allowed(thread, principal),
+          stop: ({ thread, principal }) => allowed(thread, principal),
         },
       }),
     }),
   })
+}
+
+/** Same organization, and signed in. */
+function allowed(thread: { orgId: string }, principal: { orgId: string; userId?: string }): boolean {
+  return thread.orgId === principal.orgId && principal.userId !== undefined
 }
 
 export type TodosPlugin = ReturnType<typeof createTodosPlugin>

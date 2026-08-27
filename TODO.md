@@ -49,11 +49,22 @@ and nothing verifies it. There is no session contract, no host binding, no
 `SessionPort`. Middleware can enforce rules against whatever principal arrives,
 which is only as good as the thing that produced it. → `docs/ideas/auth-ideas.md`
 
-**Topic joins authorize nothing.** `topic.join` subscribes anyone to any topic.
-Thread definitions now declare an access policy — `read`, `participate`, `stop` —
-and `participate` is enforced on send. `read` is declared and not yet consulted,
-which is exactly this gap: the policy has a home now, so closing this is wiring
-`topic.join` to ask it rather than inventing a rule.
+**Resource and collection topics authorize nothing.** Thread topics now do:
+`topic.join` asks `runtime.canObserve(principal, topic)`, which loads the thread
+and consults its definition's `read` policy before anything is subscribed or
+replayed. `stop` and `create` are enforced too, and a refused create persists
+nothing.
+
+Two gaps remain. Resource and collection topics still admit anyone, because no
+resource declares a read policy for `canObserve` to ask — that needs the
+per-resource `canRead` the auth note describes.
+
+And a caller may still join a thread id that does not exist yet, then receive
+events once somebody else creates it. Refusing unknown ids would break the
+ordinary flow, since clients invent thread ids and join before the first send.
+The real fix is server-owned thread creation — `runtime.startThread`, Phase 3 of
+the thread-definition migration — after which a client cannot name a thread it
+did not create.
 Topic names are routing keys, not capabilities, and knowing a `ResourceRef` or a
 thread id must never imply permission to observe it. The session has the
 principal; what it lacks is a question to ask — `runtime.canObserve(principal,

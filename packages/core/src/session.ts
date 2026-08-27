@@ -48,8 +48,12 @@ export class Session {
         // Symmetrical with `send`: stopping work is an act on a thread, not a
         // consequence of knowing its id, so it carries who is asking. The
         // authorization itself belongs in the thread runtime, next to the rest
-        // of the thread's rules.
-        this.options.threads.stop({ threadId: frame.threadId, principal: this.options.principal })
+        // of the thread's rules — and it is awaited, because a refusal that
+        // nobody waits for is a refusal nobody hears.
+        await this.options.threads.stop({
+          threadId: frame.threadId,
+          principal: this.options.principal,
+        })
         return
       default:
         this.options.send({ t: 'error', code: 'bad_request', message: 'Unknown frame' })
@@ -107,6 +111,19 @@ export class Session {
    * done, then flushed with anything the replay already covered dropped.
    */
   private async performJoin(topic: Topic, cursor?: string): Promise<void> {
+    // Asked before anything is subscribed or replayed. Subscribing first and
+    // checking after would already have opened the tap: a frame published in
+    // that window reaches a caller the policy refuses.
+    if (!(await this.options.runtime.canObserve(this.options.principal, topic))) {
+      this.options.send({
+        t: 'error',
+        code: 'forbidden',
+        // Deliberately says nothing about whether the topic exists.
+        message: `Not allowed to observe "${topic}"`,
+      })
+      return
+    }
+
     // Non-empty while the boundary is open; `undefined` once frames go straight
     // out. The handler closes over this rather than a flag so the two states
     // cannot disagree.

@@ -922,7 +922,7 @@ describe('stopping a thread', () => {
 
     // Keyed by thread alone, the finishing turn would clear whichever turn was
     // running by then, and this would report nothing to stop.
-    expect(threads.stop({ threadId: 'thread_stop', principal })).toBe(true)
+    await expect(threads.stop({ threadId: 'thread_stop', principal })).resolves.toBe(true)
 
     release()
     await first
@@ -2010,7 +2010,12 @@ describe('Message routing', () => {
         principal: { orgId: 'org_1', userId: 'stranger' },
         message: { parts: [{ type: 'text', text: 'let me in' }] },
       }),
-    ).rejects.toThrow(/Not allowed to send/)
+    ).rejects.toThrow(/Not allowed to start thread/)
+
+    // And nothing was written. A refusal that still persists the thread lets
+    // the refused caller reserve the id, bound to an org and a definition, so
+    // the legitimate creator can never make the thread they meant.
+    expect(await runtime.threadStore.get('thread_guarded')).toBeNull()
   })
 })
 
@@ -2388,5 +2393,148 @@ describe('textStream', () => {
         }),
       ),
     ).rejects.toThrow('model refused')
+  })
+})
+
+describe('Thread access', () => {
+  /** An app whose conversation only its creator may read, join, add to or stop. */
+  function guardedApp() {
+    const guarded = definePlugin({
+      id: 'guarded',
+      actions: (action) => ({
+        reply: action({
+          input: z.object({ text: z.string() }),
+          output: z.object({ answered: z.literal(true) }),
+          execute: async () => ({ answered: true as const }),
+        }),
+      }),
+      threads: (thread, plugin) => ({
+        conversation: thread({
+          messages: { action: plugin.actions.reply },
+          access: {
+            read: ({ principal }) => principal.userId === 'owner',
+            participate: ({ principal }) => principal.userId === 'owner',
+            stop: ({ principal }) => principal.userId === 'owner',
+          },
+        }),
+      }),
+    })
+
+    return createRuntime({
+      app: defineApp({ plugins: [guarded] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+  }
+
+  const owner = { orgId: 'org_1', userId: 'owner' }
+  const stranger = { orgId: 'org_1', userId: 'stranger' }
+
+  it('refuses to replay a thread the policy will not let the caller read', async () => {
+    const runtime = guardedApp()
+    const threads = createThreadRuntime(runtime)
+    await threads.send({
+      threadId: 'thread_private',
+      principal: owner,
+      message: { parts: [{ type: 'text', text: 'a secret' }] },
+    })
+
+    const frames: ServerFrame[] = []
+    const session = createSession({
+      runtime,
+      threads,
+      principal: stranger,
+      send: (frame) => frames.push(frame),
+    })
+
+    await session.handle({ t: 'topic.join', topic: runtime.topics.thread('thread_private') })
+
+    // Refused before anything is subscribed or replayed: no history, no
+    // `topic.ready`, and nothing that would arrive later either.
+    expect(frames).toEqual([
+      { t: 'error', code: 'forbidden', message: 'Not allowed to observe "thread/thread_private"' },
+    ])
+
+    await threads.send({
+      threadId: 'thread_private',
+      principal: owner,
+      message: { parts: [{ type: 'text', text: 'and another' }] },
+    })
+    expect(frames.filter((frame) => frame.t === 'thread.event')).toHaveLength(0)
+  })
+
+  it('lets the owner join the same thread', async () => {
+    const runtime = guardedApp()
+    const threads = createThreadRuntime(runtime)
+    await threads.send({
+      threadId: 'thread_mine',
+      principal: owner,
+      message: { parts: [{ type: 'text', text: 'hello' }] },
+    })
+
+    const frames: ServerFrame[] = []
+    const session = createSession({
+      runtime,
+      threads,
+      principal: owner,
+      send: (frame) => frames.push(frame),
+    })
+
+    await session.handle({ t: 'topic.join', topic: runtime.topics.thread('thread_mine') })
+    expect(frames.some((frame) => frame.t === 'topic.ready')).toBe(true)
+    expect(frames.some((frame) => frame.t === 'error')).toBe(false)
+  })
+
+  it('joins a thread that does not exist yet, since there is nothing to disclose', async () => {
+    const runtime = guardedApp()
+    const frames: ServerFrame[] = []
+    const session = createSession({
+      runtime,
+      threads: createThreadRuntime(runtime),
+      principal: stranger,
+      send: (frame) => frames.push(frame),
+    })
+
+    // The ordinary flow: a client joins the topic before its first send creates
+    // the thread. Refusing here would break that for the legitimate creator.
+    await session.handle({ t: 'topic.join', topic: runtime.topics.thread('thread_unborn') })
+    expect(frames.some((frame) => frame.t === 'topic.ready')).toBe(true)
+  })
+
+  it('refuses to stop work the policy will not let the caller stop', async () => {
+    const runtime = guardedApp()
+    const threads = createThreadRuntime(runtime)
+    await threads.send({
+      threadId: 'thread_running',
+      principal: owner,
+      message: { parts: [{ type: 'text', text: 'go' }] },
+    })
+
+    await expect(
+      threads.stop({ threadId: 'thread_running', principal: stranger }),
+    ).rejects.toThrow(/Not allowed to stop thread/)
+  })
+
+  it('refuses a stop before revealing whether there was anything running', async () => {
+    const runtime = guardedApp()
+    const threads = createThreadRuntime(runtime)
+    await threads.send({
+      threadId: 'thread_idle',
+      principal: owner,
+      message: { parts: [{ type: 'text', text: 'done already' }] },
+    })
+
+    // `false` would say "nothing to stop" — a fact about someone else's thread.
+    await expect(threads.stop({ threadId: 'thread_idle', principal: stranger })).rejects.toThrow(
+      /Not allowed to stop/,
+    )
+  })
+
+  it('leaves an unknown thread stoppable, since nothing exists to protect', async () => {
+    const runtime = guardedApp()
+    await expect(
+      createThreadRuntime(runtime).stop({ threadId: 'thread_nothing', principal: stranger }),
+    ).resolves.toBe(false)
   })
 })

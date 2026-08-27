@@ -42,6 +42,10 @@ export type MessageAction<A> = ThreadMessageInput extends ActionInputOf<A> ? A :
 
 /** The thread facts a policy decides against. Deliberately not the whole log. */
 export interface ThreadAccessContext {
+  /**
+   * For `create`, the thread as it WOULD be — nothing is persisted yet, and
+   * nothing will be if this returns false.
+   */
   thread: Thread
   principal: Principal
 }
@@ -62,6 +66,15 @@ export interface ThreadAccessPolicy {
   participate(context: ThreadAccessContext): boolean | Promise<boolean>
   /** Cancel the work in flight. */
   stop(context: ThreadAccessContext): boolean | Promise<boolean>
+  /**
+   * Bring this thread into existence. Falls back to `participate`, which is
+   * the right default: whoever may add to a thread may start one.
+   *
+   * Asked BEFORE the thread is persisted, against a prospective record — so a
+   * refused caller cannot reserve an id, bind it to a definition and an org,
+   * and leave the legitimate creator unable to make the thread they meant.
+   */
+  create?(context: ThreadAccessContext): boolean | Promise<boolean>
 }
 
 export interface ThreadDefinitionInput<Messages> {

@@ -290,6 +290,36 @@ export class Runtime {
   }
 
   /**
+   * May this principal observe this topic?
+   *
+   * The transport asks; it does not decide. A topic name is a routing key, not
+   * a capability, and knowing a thread id must never imply permission to watch
+   * it — but the rule that answers is per topic kind and lives with the thing
+   * being observed, so inventing one at the socket would put a security
+   * decision in the layer least able to make it.
+   */
+  async canObserve(principal: Principal, topic: Topic): Promise<boolean> {
+    const threadId = this.topics.threadIdOf(topic)
+
+    // Not a thread topic. Resource and collection topics have no declared read
+    // policy to consult yet — see TODO.md, "Topic joins authorize nothing",
+    // which this closes for threads only.
+    if (threadId === undefined) return true
+
+    const thread = await this.threadStore.get(threadId)
+
+    // Nothing exists under that id, so there is nothing to disclose. Refusing
+    // would break the ordinary flow, since a client joins the topic before the
+    // first send creates the thread.
+    if (!thread) return true
+
+    const definition = thread.definitionId ? this.app.threads[thread.definitionId] : undefined
+    if (!definition) return true
+
+    return definition.access.read({ thread, principal })
+  }
+
+  /**
    * What was actually said in a thread, folded out of the durable log.
    *
    * Read from the log rather than taken from the client, because the socket is
