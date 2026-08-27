@@ -289,6 +289,23 @@ export class Runtime {
   }
 
   /**
+   * Retry pending projections on an interval, for records a failed delivery or
+   * a crash left behind.
+   *
+   * Not started by the constructor: a runtime built for one test should not
+   * spawn a timer. The composition root starts it, because that is the thing
+   * that also knows to stop it.
+   */
+  startProjectionRetries(intervalMs?: number): void {
+    this.projections.start(intervalMs)
+  }
+
+  /** Release what this runtime started. */
+  async close(): Promise<void> {
+    this.projections.stop()
+  }
+
+  /**
    * Schedule an action to run later, as the principal scheduling it.
    *
    * The input is validated here rather than in the worker: a payload that

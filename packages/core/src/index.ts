@@ -130,6 +130,9 @@ export type {
   RuntimeOptions,
 } from './runtime'
 
+export { createNoda, memoryStorage } from './noda'
+export type { Noda, NodaOptions, Storage } from './noda'
+
 export { createHttpHandler, createRouteHandlers } from './http'
 export type { HttpHandlerOptions, RouteHandlers, RouteInput, WireChange } from './http'
 

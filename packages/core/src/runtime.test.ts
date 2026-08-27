@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import type { ServerFrame } from '@noda/protocol'
 import { defineAction } from './action'
@@ -13,6 +13,8 @@ import { definePart } from './part'
 import { defineApp, definePlugin } from './plugin'
 import { defineResource } from './resource'
 import { createHttpHandler } from './http'
+import { createNoda, memoryStorage, type Storage } from './noda'
+import { createMemoryOutbox } from './outbox'
 import { createRuntime, RuntimeError, type Runtime, type RuntimeOptions } from './runtime'
 import { resourceStore, type ResourceStore } from './store'
 import { createThreadRuntime } from './thread-runtime'
@@ -2088,5 +2090,164 @@ describe('Scheduling by Action object', () => {
     await expect(runtime.invoke('sched.plan', { id: 'n1' }, { principal })).rejects.toThrow(
       /is not the Action instance registered in this Noda app/,
     )
+  })
+})
+
+describe('createNoda', () => {
+  const anonymous = new Request('http://localhost/api/actions/notes.list', { method: 'POST' })
+
+  it('returns the same runtime for the same singleton key', () => {
+    const first = createNoda({ app: buildApp(), singleton: 'reuse', onWarning: () => {} })
+    const second = createNoda({ app: buildApp(), singleton: 'reuse', onWarning: () => {} })
+
+    expect(second).toBe(first)
+    return first.close()
+  })
+
+  it('builds a fresh runtime when the singleton is declined', async () => {
+    const first = createNoda({ app: buildApp(), singleton: false, onWarning: () => {} })
+    const second = createNoda({ app: buildApp(), singleton: false, onWarning: () => {} })
+
+    expect(second).not.toBe(first)
+    await first.close()
+    await second.close()
+  })
+
+  it('hands the job driver a runtime it can dispatch into', async () => {
+    const seen: Runtime[] = []
+    const noda = createNoda({
+      app: buildApp(),
+      singleton: false,
+      onWarning: () => {},
+      // The cycle: the queue needs the runtime, the runtime needs the queue.
+      jobs: (runtime) => {
+        seen.push(runtime)
+        return { enqueue: async () => 'job_1' }
+      },
+    })
+
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toBe(noda.runtime)
+
+    const created = await noda.runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { title: 'x' },
+      { principal },
+    )
+    await expect(
+      noda.runtime.schedule('notes.run', { id: created.output.note.id }, {}, { principal }),
+    ).resolves.toBe('job_1')
+
+    await noda.close()
+  })
+
+  it('uses one principal resolver for every way in', async () => {
+    const noda = createNoda({
+      app: buildApp(),
+      singleton: false,
+      onWarning: () => {},
+      principal: (request) =>
+        request.headers.get('x-anonymous') === '1'
+          ? { orgId: 'org_1' }
+          : { orgId: 'org_1', userId: 'demo' },
+    })
+
+    // The same resolver the HTTP surface uses is the one a socket session can
+    // ask — which is what stopped the two disagreeing about a header.
+    const request = new Request('http://localhost/api/actions/notes.list', {
+      method: 'POST',
+      headers: { 'x-anonymous': '1' },
+    })
+    await expect(noda.principal(request)).resolves.toEqual({ orgId: 'org_1' })
+    await expect(noda.principal(anonymous)).resolves.toEqual({ orgId: 'org_1', userId: 'demo' })
+
+    await noda.close()
+  })
+
+  it('serves actions over the mounted prefix', async () => {
+    const noda = createNoda({
+      app: buildApp(),
+      singleton: false,
+      onWarning: () => {},
+      prefix: '/noda',
+      principal: () => principal,
+    })
+
+    const response = await noda.routes.POST(
+      new Request('http://localhost/noda/actions/notes.create', {
+        method: 'POST',
+        body: JSON.stringify({ title: 'mounted' }),
+      }),
+    )
+
+    expect(response.status).toBe(200)
+    await noda.close()
+  })
+
+  it('says so once when storage and principal were not supplied', () => {
+    const warnings: string[] = []
+    const noda = createNoda({
+      app: buildApp(),
+      singleton: false,
+      onWarning: (message) => warnings.push(message),
+    })
+
+    expect(warnings.filter((message) => message.includes('No storage'))).toHaveLength(1)
+    expect(warnings.filter((message) => message.includes('No principal resolver'))).toHaveLength(1)
+    return noda.close()
+  })
+
+  it('retries a projection that failed to deliver, without a second invocation', async () => {
+    const outbox = createMemoryOutbox()
+    let failures = 2
+    const delivered: string[] = []
+
+    const storage: Storage = {
+      ...memoryStorage(),
+      outbox,
+      backplane: {
+        publish: async (topic: string) => {
+          if (failures-- > 0) throw new Error('backplane unavailable')
+          delivered.push(topic)
+        },
+        subscribe: async () => ({ close: async () => {} }),
+      },
+    }
+
+    const noda = createNoda({
+      app: buildApp(),
+      singleton: false,
+      storage,
+      onWarning: () => {},
+      projectionRetryMs: 5,
+    })
+
+    await noda.runtime.invoke('notes.create', { title: 'retried' }, { principal })
+
+    // Nothing else calls the runtime: the loop is what gets this delivered.
+    await vi.waitFor(() => expect(delivered.length).toBeGreaterThan(0), { timeout: 1000 })
+    await noda.close()
+  })
+
+  it('closes the queue and the storage it was given', async () => {
+    const closed: string[] = []
+    const storage: Storage = { ...memoryStorage(), close: async () => void closed.push('storage') }
+
+    const noda = createNoda({
+      app: buildApp(),
+      singleton: 'closing',
+      storage,
+      onWarning: () => {},
+      jobs: () => ({ enqueue: async () => 'job_1', close: async () => void closed.push('jobs') }),
+    })
+
+    await noda.close()
+    expect(closed).toEqual(['jobs', 'storage'])
+
+    // And the key is released, so the next call builds rather than handing back
+    // a runtime whose connections are gone.
+    const next = createNoda({ app: buildApp(), singleton: 'closing', onWarning: () => {} })
+    expect(next).not.toBe(noda)
+    await next.close()
   })
 })

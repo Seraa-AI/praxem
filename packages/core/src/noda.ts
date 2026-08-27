@@ -1,0 +1,238 @@
+import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
+import type { Backplane } from './backplane'
+import type { Principal } from './context'
+import { createRouteHandlers } from './http'
+import type { HttpHandlerOptions, RouteHandlers } from './http'
+import { createMemoryIdempotencyStore } from './idempotency'
+import type { IdempotencyStore } from './idempotency'
+import type { EnqueueOptions, Job, JobQueue } from './jobs'
+import { createMemoryOutbox } from './outbox'
+import type { Outbox } from './outbox'
+import type { App } from './plugin'
+import { createRuntime, Runtime } from './runtime'
+import type { RuntimeOptions } from './runtime'
+import type { ThreadStore } from './thread'
+import { createThreadRuntime, ThreadRuntime } from './thread-runtime'
+import type { ThreadRuntimeOptions } from './thread-runtime'
+import type { TransactionRunner } from './transaction'
+
+/**
+ * The durable side of the runtime, as one thing a host swaps.
+ *
+ * Four ports rather than one because they are genuinely different jobs, and
+ * one name because there is no sane application that makes half of them
+ * durable: a Redis thread log with an in-memory outbox loses exactly the
+ * deliveries the outbox exists to survive. Grouping them means the choice is
+ * made once, in the one place that can be reviewed.
+ */
+export interface Storage {
+  backplane: Backplane
+  threads: ThreadStore
+  outbox: Outbox
+  idempotency: IdempotencyStore
+  /**
+   * How this storage commits, when it knows. Left undefined lets the app's
+   * stores answer, which is where a database-backed runner already lives.
+   */
+  transactions?: TransactionRunner
+  /** Release connections this storage opened. Called by `Noda.close()`. */
+  close?(): Promise<void>
+}
+
+/**
+ * Everything in memory: enough to develop and test against, and honest about
+ * being neither durable nor shared. Nothing survives a restart and nothing
+ * reaches a second process.
+ */
+export function memoryStorage(): Storage {
+  return {
+    backplane: createMemoryBackplane(),
+    threads: createMemoryThreadStore(),
+    outbox: createMemoryOutbox(),
+    idempotency: createMemoryIdempotencyStore(),
+  }
+}
+
+export interface NodaOptions {
+  app: App<any>
+  /** Defaults to `memoryStorage()`, said out loud rather than discovered. */
+  storage?: Storage
+  /**
+   * Where scheduled work goes.
+   *
+   * A function when the driver needs the runtime it dispatches into — which is
+   * the usual case, and the cycle every host previously closed by hand with a
+   * mutable reference and a non-null assertion. The runtime is fully
+   * constructed before the factory is called.
+   */
+  jobs?: JobQueue | ((runtime: Runtime) => JobQueue)
+  /**
+   * Who is asking, resolved from the request.
+   *
+   * One resolver for every way in. Without it every caller is `orgId:
+   * 'default'` — one tenant, no user — which is a fine default for a test and
+   * a serious one everywhere else, so it warns.
+   */
+  principal?: (request: Request) => Principal | Promise<Principal>
+  /** Path prefix the HTTP surface is mounted under. Defaults to `/api`. */
+  prefix?: string
+  onError?: HttpHandlerOptions['onError']
+  onWarning?: RuntimeOptions['onWarning']
+  middleware?: RuntimeOptions['middleware']
+  topics?: RuntimeOptions['topics']
+  projection?: RuntimeOptions['projection']
+  newId?: RuntimeOptions['newId']
+  invocationLeaseMs?: RuntimeOptions['invocationLeaseMs']
+  maxQueuedTurns?: ThreadRuntimeOptions['maxQueuedTurns']
+  /**
+   * How often to retry projections a delivery failure left pending. Set `0` to
+   * drain only at invocation boundaries.
+   */
+  projectionRetryMs?: number
+  /**
+   * Key this runtime is cached under on `globalThis`, so a dev server's module
+   * reload does not orphan the in-memory backplane and thread log — leaving
+   * browsers subscribed to a runtime nothing publishes to any more.
+   *
+   * `false` builds a fresh one every call, which is what a test wants. Note
+   * that two live runtimes in one process share `memoryStore`'s module-level
+   * tables, so `false` is for isolation in tests rather than for running two
+   * applications side by side.
+   */
+  singleton?: string | false
+}
+
+/**
+ * An assembled runtime: the pieces a host mounts, and nothing about how.
+ *
+ * `routes` and `handler` are `Request` in, `Response` out, so mounting is a
+ * one-line route file in whatever framework the host uses. Sockets are not
+ * here because an upgrade is negotiated on a server object rather than a
+ * request — `@noda/node-ws` takes this object and does that part.
+ */
+export interface Noda {
+  readonly runtime: Runtime
+  readonly threads: ThreadRuntime
+  readonly routes: RouteHandlers
+  readonly handler: (request: Request) => Promise<Response>
+  /** The one principal resolver, for hosts that need it themselves. */
+  principal(request: Request): Promise<Principal>
+  close(): Promise<void>
+}
+
+const REGISTRY = '__noda_runtimes__'
+
+export function createNoda(options: NodaOptions): Noda {
+  const key = options.singleton ?? 'default'
+  const cache = cacheFor()
+
+  if (key !== false) {
+    const existing = cache.get(key)
+    if (existing) return existing
+  }
+
+  const warn = options.onWarning ?? defaultWarning
+  const storage = options.storage ?? memoryStorage()
+
+  if (!options.storage) {
+    warn(
+      'No storage: threads, projections and idempotency are in memory, so nothing survives a ' +
+        'restart and nothing reaches a second process. Pass `storage` to createNoda.',
+      {},
+    )
+  }
+  if (!options.principal) {
+    warn(
+      'No principal resolver: every caller is treated as orgId "default" with no user, so every ' +
+        'authorization rule sees the same identity. Pass `principal` to createNoda.',
+      {},
+    )
+  }
+
+  // The queue and the runtime each need the other. Rather than a mutable
+  // reference and a non-null assertion in every host, the runtime is given a
+  // queue that forwards to the real one, which is resolved the moment
+  // construction returns — before anything can enqueue, since enqueueing takes
+  // an invocation and there are none yet.
+  let queue: JobQueue | undefined
+  const deferred: JobQueue | undefined = options.jobs
+    ? {
+        enqueue: (job: Job, enqueueOptions: EnqueueOptions) => {
+          if (!queue) throw new Error('The job queue was used before it finished being built.')
+          return queue.enqueue(job, enqueueOptions)
+        },
+      }
+    : undefined
+
+  const runtime = createRuntime({
+    app: options.app,
+    backplane: storage.backplane,
+    threads: storage.threads,
+    outbox: storage.outbox,
+    idempotency: storage.idempotency,
+    ...(storage.transactions ? { transactions: storage.transactions } : {}),
+    ...(deferred ? { jobs: deferred } : {}),
+    ...(options.onWarning ? { onWarning: options.onWarning } : {}),
+    ...(options.middleware ? { middleware: options.middleware } : {}),
+    ...(options.topics ? { topics: options.topics } : {}),
+    ...(options.projection ? { projection: options.projection } : {}),
+    ...(options.newId ? { newId: options.newId } : {}),
+    ...(options.invocationLeaseMs !== undefined
+      ? { invocationLeaseMs: options.invocationLeaseMs }
+      : {}),
+  })
+
+  queue = typeof options.jobs === 'function' ? options.jobs(runtime) : options.jobs
+
+  // A delivery that failed would otherwise stay pending until some unrelated
+  // invocation happened past it. The retry loop is what makes the outbox a
+  // guarantee rather than an intention.
+  if (options.projectionRetryMs !== 0) runtime.startProjectionRetries(options.projectionRetryMs)
+
+  const resolvePrincipal = options.principal ?? (() => ({ orgId: 'default' }))
+
+  const routes = createRouteHandlers(runtime, {
+    principal: resolvePrincipal,
+    prefix: options.prefix ?? '/api',
+    ...(options.onError ? { onError: options.onError } : {}),
+  })
+
+  const noda: Noda = {
+    runtime,
+    threads: createThreadRuntime(runtime, {
+      ...(options.maxQueuedTurns !== undefined ? { maxQueuedTurns: options.maxQueuedTurns } : {}),
+    }),
+    routes,
+    handler: routes.handler,
+    principal: async (request) => resolvePrincipal(request),
+    async close() {
+      if (key !== false) cacheFor().delete(key)
+      await runtime.close()
+      await closeIfPossible(queue)
+      await storage.close?.()
+    },
+  }
+
+  if (key !== false) cache.set(key, noda)
+  return noda
+}
+
+/**
+ * `globalThis` rather than a module-level map, because a dev server reloads the
+ * module and a module-level map would be reloaded with it — which is the exact
+ * failure this exists to prevent.
+ */
+function cacheFor(): Map<string, Noda> {
+  const host = globalThis as typeof globalThis & { [REGISTRY]?: Map<string, Noda> }
+  return (host[REGISTRY] ??= new Map())
+}
+
+async function closeIfPossible(candidate: unknown): Promise<void> {
+  if (typeof candidate !== 'object' || candidate === null || !('close' in candidate)) return
+  const close = (candidate as { close?: unknown }).close
+  if (typeof close === 'function') await close.call(candidate)
+}
+
+function defaultWarning(message: string): void {
+  console.warn(`[noda] ${message}`)
+}
