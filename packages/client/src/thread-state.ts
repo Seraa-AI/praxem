@@ -1,3 +1,4 @@
+import { cursorAtOrBefore } from '@noda/protocol'
 import type { Cursor, MessagePartWire, ThreadEvent, ThreadRole } from '@noda/protocol'
 
 /**
@@ -78,7 +79,7 @@ export function applyThreadEvent(
   cursor?: Cursor,
 ): ThreadState {
   // Events at or before the current cursor were already applied.
-  if (cursor !== undefined && state.cursor && cursor <= state.cursor) return state
+  if (cursor !== undefined && state.cursor && cursorAtOrBefore(cursor, state.cursor)) return state
 
   const messages = [...state.messages]
   const indexOf = (messageId: string) => messages.findIndex((message) => message.id === messageId)

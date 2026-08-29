@@ -1,3 +1,4 @@
+import { cursorAtOrBefore } from '@noda/protocol'
 import type { ClientFrame, ResumeMode, ServerFrame, Topic } from '@noda/protocol'
 import { selectResume } from './resume'
 import type { Subscription } from './backplane'
@@ -317,5 +318,9 @@ function coveredBy(frame: ServerFrame, replayedThrough: string | undefined): boo
   // Only thread events carry a position, which is also the only kind a replay
   // produces. Everything else — a resource projection, a collection
   // invalidation — has no history to have been part of.
-  return frame.t === 'thread.event' && frame.cursor !== undefined && frame.cursor <= replayedThrough
+  return (
+    frame.t === 'thread.event' &&
+    frame.cursor !== undefined &&
+    cursorAtOrBefore(frame.cursor, replayedThrough)
+  )
 }

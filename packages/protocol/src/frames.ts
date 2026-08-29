@@ -8,7 +8,15 @@ export interface ResourceRefWire {
   id: string
 }
 
-/** Ordered position in a thread's event log — a Redis Stream id in the Redis backplane. */
+/**
+ * Ordered position in a thread's event log.
+ *
+ * A monotonic sequence token, opaque to everyone but the store that issued it.
+ * A store with native ids of its own keeps them internal and maps them to a
+ * sequence, because a client cannot be asked to understand a vendor's id
+ * format — and comparing one as a string is how a resume silently starts from
+ * the wrong place. Order it with `compareCursors`, never with `<` or `<=`.
+ */
 export type Cursor = string
 
 /**

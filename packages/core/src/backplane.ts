@@ -1,4 +1,5 @@
 import type { Cursor, ServerFrame, ThreadEvent, Topic } from '@noda/protocol'
+import { cursorAfter } from '@noda/protocol'
 import type { Thread, ThreadStore } from './thread'
 
 /**
@@ -70,7 +71,7 @@ export function createMemoryThreadStore(): ThreadStore {
     },
     async readFrom(threadId, cursor) {
       const log = logs.get(threadId) ?? []
-      return cursor ? log.filter((entry) => entry.cursor > cursor) : [...log]
+      return cursor ? log.filter((entry) => cursorAfter(entry.cursor, cursor)) : [...log]
     },
   }
 }
