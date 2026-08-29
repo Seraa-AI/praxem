@@ -215,6 +215,9 @@ export function createNoda(options: NodaOptions): Noda {
   })
 
   const lifecycle = new Lifecycle()
+  let closing = false
+  let closed = false
+  let closePromise: Promise<void> | undefined
 
   // The app's hooks wrap every plugin's, the same nesting its middleware
   // already has: the outer thing opens first and closes last.
@@ -238,20 +241,66 @@ export function createNoda(options: NodaOptions): Noda {
     get running() {
       return lifecycle.running
     },
-    start: () => lifecycle.start(runtime, hooks),
-    async close() {
+    async start() {
+      if (closing || closed) throw new Error('Cannot start a Noda runtime after close() has begun.')
+      try {
+        await lifecycle.start(runtime, hooks, (error, name) =>
+          warn(
+            `Rolling back "${name}" failed: ${error instanceof Error ? error.message : String(error)}`,
+            {},
+          ),
+        )
+      } catch (error) {
+        // Queue workers and projection retries are owned by Noda rather than a
+        // plugin hook. A failed boot is terminal and must release those too.
+        await noda
+          .close()
+          .catch((closeError) =>
+            warn(
+              `Cleanup after failed startup also failed: ${closeError instanceof Error ? closeError.message : String(closeError)}`,
+              {},
+            ),
+          )
+        throw error
+      }
+    },
+    close() {
+      if (closePromise) return closePromise
+      closing = true
       if (key !== false) cacheFor().delete(key)
-      // Plugins release what they hold before the ports they hold it through
-      // are closed, or a hook's last write goes to a connection already gone.
-      await lifecycle.stop(runtime, (error, name) =>
-        warn(
-          `Stopping "${name}" failed: ${error instanceof Error ? error.message : String(error)}`,
-          {},
-        ),
-      )
-      await runtime.close()
-      await closeIfPossible(queue)
-      await storage.close?.()
+
+      closePromise = (async () => {
+        // Plugins release what they hold before the ports they hold it through
+        // are closed, or a hook's last write goes to a connection already gone.
+        await lifecycle.stop(runtime, (error, name) =>
+          warn(
+            `Stopping "${name}" failed: ${error instanceof Error ? error.message : String(error)}`,
+            {},
+          ),
+        )
+
+        // Every owned resource gets its chance to close. A queue failure must
+        // not strand storage connections, just as one failed plugin stop does
+        // not prevent the remaining plugins from stopping.
+        const errors: unknown[] = []
+        for (const release of [
+          () => runtime.close(),
+          () => closeIfPossible(queue),
+          async () => storage.close?.(),
+        ]) {
+          try {
+            await release()
+          } catch (error) {
+            errors.push(error)
+          }
+        }
+
+        closed = true
+        closing = false
+        if (errors.length > 0)
+          throw new AggregateError(errors, 'One or more Noda resources failed to close')
+      })()
+      return closePromise
     },
   }
 

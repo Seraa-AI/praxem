@@ -49,9 +49,12 @@ export function attachNodeSockets(
   options: NodeWebSocketOptions = {},
 ): NodeWebSocketAdapter {
   const path = options.path ?? HANDSHAKE.path
-  const resolvePrincipal =
-    options.principal ?? ((request: Request) => noda.principal(request))
+  const resolvePrincipal = options.principal ?? ((request: Request) => noda.principal(request))
   const wss = new WebSocketServer({ noServer: true })
+  const attached = new Map<
+    HttpServer,
+    (request: IncomingMessage, socket: Duplex, head: Buffer) => void
+  >()
   const onError = options.onError ?? ((error: unknown) => console.error('[noda/node-ws]', error))
 
   wss.on('connection', (socket: WebSocket, request: IncomingMessage) => {
@@ -120,15 +123,24 @@ export function attachNodeSockets(
   return {
     path,
     attach(server) {
-      server.on('upgrade', (request, socket, head) => {
+      if (attached.has(server)) return
+      const upgrade = (request: IncomingMessage, socket: Duplex, head: Buffer) => {
         const url = new URL(request.url ?? '/', 'http://localhost')
         // Anything not addressed to us is left alone — Vite's HMR socket, for one.
         if (url.pathname !== path) return
-        handleUpgrade(request, socket, head as Buffer)
-      })
+        handleUpgrade(request, socket, head)
+      }
+      attached.set(server, upgrade)
+      server.on('upgrade', upgrade)
     },
     handleUpgrade,
     close() {
+      for (const [server, upgrade] of attached) server.off('upgrade', upgrade)
+      attached.clear()
+      // `WebSocketServer.close()` stops admission but deliberately leaves
+      // existing clients open in `noServer` mode. They are ours, so shutdown
+      // must release their upgraded sockets as well.
+      for (const client of wss.clients) client.terminate()
       wss.close()
     },
   }

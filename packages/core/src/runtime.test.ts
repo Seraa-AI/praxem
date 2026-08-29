@@ -4,7 +4,7 @@ import type { ServerFrame } from '@noda/protocol'
 import { defineAction } from './action'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import { createMemoryIdempotencyStore } from './idempotency'
-import type { Job } from './jobs'
+import type { Job, JobQueue } from './jobs'
 import { selectResume } from './resume'
 import { createSession } from './session'
 import { scope, type Middleware } from './middleware'
@@ -2728,6 +2728,129 @@ describe('Lifecycle', () => {
 
     expect(order).toEqual(['start:once'])
     await noda.close()
+  })
+
+  it('makes every concurrent starter wait for readiness', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [
+          definePlugin({
+            id: 'slow',
+            onStart: () => gate,
+          }),
+        ],
+      }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    const first = noda.start()
+    const second = noda.start()
+    let ready = false
+    void second.then(() => {
+      ready = true
+    })
+    await Promise.resolve()
+    expect(ready).toBe(false)
+
+    release()
+    await Promise.all([first, second])
+    expect(ready).toBe(true)
+    await noda.close()
+  })
+
+  it('waits for an in-flight start to unwind before close completes', async () => {
+    let release!: () => void
+    let entered!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const startedHook = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [
+          definePlugin({
+            id: 'slow-close',
+            onStart: () => {
+              entered()
+              return gate
+            },
+            onStop: () => void order.push('stop:slow-close'),
+          }),
+        ],
+      }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    const starting = noda.start()
+    await startedHook
+    const closing = noda.close()
+    let closed = false
+    void closing.then(() => {
+      closed = true
+    })
+    await Promise.resolve()
+    expect(closed).toBe(false)
+
+    release()
+    await expect(starting).rejects.toThrow(/operation was aborted/i)
+    await closing
+    expect(order).toContain('stop:slow-close')
+    expect(noda.running).toBe(false)
+  })
+
+  it('attempts every framework cleanup and makes concurrent closers wait', async () => {
+    const released: string[] = []
+    let releaseStorage!: () => void
+    let storageEntered!: () => void
+    const storageGate = new Promise<void>((resolve) => {
+      releaseStorage = resolve
+    })
+    const storageStarted = new Promise<void>((resolve) => {
+      storageEntered = resolve
+    })
+    const noda = createNoda({
+      app: defineApp({ plugins: [] }),
+      singleton: false,
+      onWarning: () => {},
+      storage: {
+        ...memoryStorage(),
+        close: async () => {
+          released.push('storage')
+          storageEntered()
+          await storageGate
+        },
+      },
+      jobs: {
+        enqueue: async () => 'job',
+        close: async () => {
+          released.push('jobs')
+          throw new Error('jobs would not close')
+        },
+      } as JobQueue,
+    })
+
+    const first = noda.close()
+    const second = noda.close()
+    let closed = false
+    void second.catch(() => {
+      closed = true
+    })
+    await storageStarted
+    expect(released).toEqual(['jobs', 'storage'])
+    expect(closed).toBe(false)
+
+    releaseStorage()
+    await expect(first).rejects.toThrow(/resources failed to close/)
+    await expect(second).rejects.toThrow(/resources failed to close/)
+    expect(closed).toBe(true)
   })
 
   it('keeps stopping after a stop hook throws', async () => {

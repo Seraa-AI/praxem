@@ -62,25 +62,46 @@ export class Lifecycle {
   private readonly started: Started[] = []
   private controller = new AbortController()
   private phase: 'idle' | 'starting' | 'started' | 'stopping' = 'idle'
+  private startPromise: Promise<void> | undefined
+  private stopPromise: Promise<void> | undefined
 
-  async start(runtime: Runtime, hooks: ReadonlyArray<{ name: string } & LifecycleHooks>) {
+  start(
+    runtime: Runtime,
+    hooks: ReadonlyArray<{ name: string } & LifecycleHooks>,
+    onError?: (error: unknown, name: string) => void,
+  ): Promise<void> {
     // Idempotent rather than an error: a host that starts twice — two entry
     // points importing the same module, a dev server reloading — meant one
     // running runtime, not a crash.
-    if (this.phase === 'started' || this.phase === 'starting') return
+    if (this.phase === 'started') return Promise.resolve()
+    if (this.startPromise) return this.startPromise
+    if (this.stopPromise) return this.stopPromise.then(() => this.start(runtime, hooks, onError))
+
     this.phase = 'starting'
     this.controller = new AbortController()
+    this.startPromise = this.runStart(runtime, hooks, onError).finally(() => {
+      this.startPromise = undefined
+    })
+    return this.startPromise
+  }
 
+  private async runStart(
+    runtime: Runtime,
+    hooks: ReadonlyArray<{ name: string } & LifecycleHooks>,
+    onError?: (error: unknown, name: string) => void,
+  ): Promise<void> {
     const context: LifecycleContext = { runtime, signal: this.controller.signal }
 
     for (const hook of hooks) {
       try {
         await hook.onStart?.(context)
         this.started.push({ name: hook.name, onStop: hook.onStop })
+        if (context.signal.aborted) throw context.signal.reason ?? new Error('Startup was stopped')
       } catch (error) {
         // Everything that did start is stopped before the failure is reported,
         // so a caught error leaves no half-open runtime behind.
-        await this.stop(runtime)
+        await this.stopStarted(runtime, onError)
+        this.phase = 'idle'
         throw new Error(
           `Starting "${hook.name}" failed, so nothing is running: ${
             error instanceof Error ? error.message : String(error)
@@ -93,13 +114,37 @@ export class Lifecycle {
     this.phase = 'started'
   }
 
-  async stop(runtime: Runtime, onError?: (error: unknown, name: string) => void) {
-    if (this.phase === 'idle' || this.phase === 'stopping') return
-    this.phase = 'stopping'
+  stop(runtime: Runtime, onError?: (error: unknown, name: string) => void): Promise<void> {
+    if (this.stopPromise) return this.stopPromise
+    if (this.phase === 'idle' && !this.startPromise) return Promise.resolve()
 
     // Signalled before any hook runs, so anything watching it begins unwinding
     // while the hooks are still being awaited rather than after.
     this.controller.abort()
+    this.stopPromise = (async () => {
+      // A start hook may still be unwinding in response to the abort. It owns
+      // the rollback until its promise settles; only then is shutdown complete.
+      if (this.startPromise) {
+        try {
+          await this.startPromise
+        } catch {
+          return
+        }
+      }
+
+      this.phase = 'stopping'
+      await this.stopStarted(runtime, onError)
+      this.phase = 'idle'
+    })().finally(() => {
+      this.stopPromise = undefined
+    })
+    return this.stopPromise
+  }
+
+  private async stopStarted(
+    runtime: Runtime,
+    onError?: (error: unknown, name: string) => void,
+  ): Promise<void> {
     const context: LifecycleContext = { runtime, signal: this.controller.signal }
 
     // Reverse order: a plugin started after another may depend on it.
@@ -115,7 +160,6 @@ export class Lifecycle {
     }
 
     this.started.length = 0
-    this.phase = 'idle'
   }
 
   get running(): boolean {

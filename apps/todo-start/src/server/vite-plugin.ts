@@ -12,6 +12,17 @@ import { noda } from './runtime'
  * does only that.
  */
 export function nodaServer(): Plugin {
+  let sockets: ReturnType<typeof attachNodeSockets> | undefined
+  let shutdown: Promise<void> | undefined
+
+  const close = () => {
+    if (shutdown) return shutdown
+    sockets?.close()
+    sockets = undefined
+    shutdown = noda.close()
+    return shutdown
+  }
+
   return {
     name: 'noda-websocket',
     async configureServer(server) {
@@ -20,18 +31,25 @@ export function nodaServer(): Plugin {
       // thing that knows when the process is coming up and going down, so it
       // is the thing that says so.
       await noda.start()
-      server.httpServer?.on('close', () => void noda.close())
+      server.httpServer?.once('close', () => void close().catch(console.error))
 
       // The runtime resolves the principal, so the socket and the HTTP surface
       // agree about who is asking — they did not when this passed its own.
-      const sockets = attachNodeSockets(noda)
+      const adapter = attachNodeSockets(noda)
+      sockets = adapter
 
       server.httpServer?.on('upgrade', (request, socket, head) => {
         const url = new URL(request.url ?? '/', 'http://localhost')
         // Leave Vite's HMR socket alone.
-        if (url.pathname !== sockets.path) return
-        sockets.handleUpgrade(request, socket, head)
+        if (url.pathname !== adapter.path) return
+        adapter.handleUpgrade(request, socket, head)
       })
+    },
+    // Vite invokes the bundler close hook during dev-server shutdown. Closing
+    // here matters because waiting for the HTTP server's `close` event can be a
+    // cycle: upgraded WebSocket sockets may themselves keep that event away.
+    async closeBundle() {
+      await close()
     },
   }
 }
