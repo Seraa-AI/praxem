@@ -53,16 +53,24 @@ export const background = defineRunner({
   stop: (queue) => queue.close(),
 })
 
+// todos/plugin.ts — the plugin declares what it needs, in the place it uses it
+store: (services: { db: Service<PrismaClient> }) => createTodoStore(services.db),
+
 // todos/store.ts — data access, and the only place holding a client
-export function createTodoStore({ db }: { db: Service<PrismaClient> }): StoreFactory<TodoStores> {
+export function createTodoStore(client: Service<PrismaClient>): StoreFactory<TodoStores> {
+  // Read at use rather than captured at composition: the service may not have
+  // started when this factory was built, and `client()` says so.
   return ({ principal }) => ({
-    todos: prismaTodos({ client: db(), principal, serves: TodoSchema }),
+    todos: resourceStore('todo', prismaTodos(client(), principal.orgId), {
+      serves: TodoSchema,
+      collections: (todo) => ['todos.list', ...],
+    }),
   })
 }
 
 // app.ts — what this application is
 export const app = defineApp({
-  plugins: [sessionPlugin, createTodosPlugin({ store: createTodoStore({ db }), inference, agent })],
+  plugins: [sessionPlugin, createTodosPlugin({ inference, agent })],
   services: { db, documents },
   runners: { background, durable: temporal },
   defaultRunner: 'background',
@@ -239,7 +247,15 @@ Not removed: a transaction runner that spans an inference call. That is item 6.
 - `start()` / `run()` / `work()` / `startCombined()` / `mount()`, and `noda.role`
   reporting which one opened it. A runtime refuses a second entry point asking
   it to change role or runner set, rather than silently keeping the first.
-- `serves` on a store, and the compile-time guarantee that follows from it.
+- `serves` on `resourceStore`, and the compile-time guarantee that follows from
+  it. It began on `memoryStore`; when that was deleted it moved down to the
+  primitive every store uses, which is where it should have been.
+- A plugin's `store` as a function of the services it needs, and `defineApp`
+  refusing an app that does not open them. A plugin that imported its own
+  database client decided where the connection came from, which is how two
+  plugins end up holding two pools the application never declared and the
+  runtime cannot close. The annotation on the store's parameter *is* the
+  declaration, so it cannot drift from the use.
 
 ---
 

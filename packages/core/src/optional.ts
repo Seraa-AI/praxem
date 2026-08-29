@@ -45,3 +45,27 @@ export function definedEntries<T extends object>(
   }
   return out as { [K in keyof T]?: NonNullable<T[K]> }
 }
+
+/**
+ * Keeps the entries that were actually supplied, and treats `null` as one.
+ *
+ * The distinction from `definedEntries` is the whole reason both exist, and it
+ * is not a stylistic one. `definedEntries` drops `null` because a null usually
+ * arrived from JSON or from a store with no way to say "missing". Here a null
+ * is an answer: an ORM reads a present `null` as "set this column to NULL" and
+ * an absent key as "do not touch this column", so dropping it would turn
+ * "clear the parent" into "leave the parent alone" — a patch that silently does
+ * nothing, which is the worst shape a write bug takes.
+ *
+ * Reach for this when building a partial update. Reach for `definedEntries`
+ * when assembling a value where absent and null mean the same thing.
+ */
+export function suppliedEntries<T extends object>(
+  source: T,
+): { [K in keyof T]?: Exclude<T[K], undefined> } {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(source)) {
+    if (value !== undefined) out[key] = value
+  }
+  return out as { [K in keyof T]?: Exclude<T[K], undefined> }
+}

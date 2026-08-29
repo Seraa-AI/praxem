@@ -50,9 +50,29 @@ export interface PluginDefinition<
   Topics extends TopicRecord,
   Actions extends ActionRecord,
   Threads extends ThreadRecord,
+  Requires extends object,
 > extends LifecycleHooks {
   id: Id
-  store?: StoreFactory<Stores>
+  /**
+   * How this plugin reaches its data, given the services the application opened.
+   *
+   * A function of services rather than a factory built at module scope, because
+   * a store that imports its own database client decides where the connection
+   * comes from — and then two plugins can hold two pools the application never
+   * declared and the runtime cannot close. Annotating the parameter is how a
+   * plugin states what it needs:
+   *
+   * ```ts
+   * store: (services: { db: Service<PrismaClient> }) => createTodoStore(services.db)
+   * ```
+   *
+   * `defineApp` reads that annotation off every plugin and refuses an app whose
+   * `services` cannot satisfy it, so a missing or wrong-typed dependency is a
+   * compile error at the composition root rather than a crash on first use.
+   *
+   * A plugin needing nothing takes nothing: `store: () => createNoteStore`.
+   */
+  store?: (services: Requires) => StoreFactory<Stores>
   /**
    * Either a plain record, or a function given a factory that already knows
    * this plugin's stores — needed when a resource implements `list`/`resolve`.
@@ -130,10 +150,11 @@ export interface Plugin<
   Topics extends TopicRecord = TopicRecord,
   Actions extends ActionRecord = ActionRecord,
   Threads extends ThreadRecord = ThreadRecord,
+  Requires extends object = object,
 > {
   readonly kind: 'plugin'
   readonly id: Id
-  readonly store: StoreFactory<Stores> | undefined
+  readonly store: ((services: Requires) => StoreFactory<Stores>) | undefined
   readonly resources: Resources
   readonly parts: Parts
   readonly topics: Topics
@@ -157,9 +178,10 @@ export function definePlugin<
   Topics extends TopicRecord = Record<never, never>,
   Actions extends ActionRecord = Record<never, never>,
   Threads extends ThreadRecord = Record<never, never>,
+  Requires extends object = Record<never, never>,
 >(
-  definition: PluginDefinition<Id, Stores, Resources, Parts, Topics, Actions, Threads>,
-): Plugin<Id, Stores, Resources, Parts, Topics, Actions, Threads> {
+  definition: PluginDefinition<Id, Stores, Resources, Parts, Topics, Actions, Threads, Requires>,
+): Plugin<Id, Stores, Resources, Parts, Topics, Actions, Threads, Requires> {
   const resources = (
     typeof definition.resources === 'function'
       ? definition.resources(createResourceFactory<{ store: Stores }>())
@@ -232,7 +254,7 @@ function assign(target: object, field: string, value: string): void {
   Object.defineProperty(target, field, { value, enumerable: true, writable: false })
 }
 
-export type AnyPlugin = Plugin<string, any, any, any, any, any, any>
+export type AnyPlugin = Plugin<string, any, any, any, any, any, any, any>
 
 // ---------------------------------------------------------------------------
 // App — the type the client infers everything from (brief §18, §19)
@@ -318,6 +340,52 @@ export interface AppDefinition<
    */
   middleware?: readonly Middleware<any>[]
 }
+
+/**
+ * Every service this app's plugins say they need, as one shape.
+ *
+ * Read off each plugin's `store` parameter annotation, so a plugin declares its
+ * dependency in the place it uses it rather than in a manifest that can drift.
+ * `defineApp` intersects this with the app's own `services`, which makes a
+ * missing or wrong-typed service an error at the composition root.
+ *
+ * Asked here rather than at `definePlugin` for the reason recorded in
+ * `store-contract.test-d.ts`: there the two halves come from two different
+ * properties and inference is not reliable about it. Here both are values whose
+ * types are already resolved.
+ */
+type IsAny<T> = 0 extends 1 & T ? true : false
+
+/**
+ * What the app must open, with `any` read as "nothing required".
+ *
+ * A plugin whose type has widened — passed through a helper, held in a loosely
+ * typed variable — carries `any` in its `Requires` slot, and `keyof any` is not
+ * `never`. Without this guard every such app would be told to open services no
+ * plugin actually asked for, which is a false positive on the composition root
+ * and the fastest way to make people stop reading the error.
+ */
+export type RequiredServices<Plugins extends readonly AnyPlugin[]> =
+  IsAny<ServicesRequiredBy<Plugins>> extends true
+    ? Record<never, never>
+    : ServicesRequiredBy<Plugins>
+
+export type ServicesRequiredBy<Plugins extends readonly AnyPlugin[]> = UnionToIntersection<
+  {
+    [I in keyof Plugins]: Plugins[I] extends Plugin<
+      any,
+      any,
+      any,
+      any,
+      any,
+      any,
+      any,
+      infer Requires
+    >
+      ? Requires
+      : never
+  }[number]
+>
 
 /** `${pluginId}.${actionKey}` -> action, flattened across every plugin. */
 export type AppActions<Plugins extends readonly AnyPlugin[]> = UnionToIntersection<
@@ -420,7 +488,18 @@ export function defineApp<
   const Plugins extends readonly AnyPlugin[],
   const Services extends ServiceRecord = Record<never, never>,
 >(
-  definition: AppDefinition<Plugins, Services>,
+  /**
+   * Intersected with what the plugins need, so an app that installs a plugin
+   * whose store wants a `db` must open one — and open one of the right kind.
+   *
+   * Required rather than optional once anything needs a service, because
+   * `services?:` would let an app satisfy the constraint by omitting the
+   * property entirely, which is exactly the app that crashes on first use.
+   */
+  definition: AppDefinition<Plugins, Services> &
+    ([keyof RequiredServices<Plugins>] extends [never]
+      ? { services?: Services }
+      : { services: Services & RequiredServices<Plugins> }),
 ): App<Plugins, Services> {
   const actions: Record<string, Action<any, any, any, any>> = {}
   const resources: Record<string, Resource<any, any, any>> = {}

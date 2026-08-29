@@ -57,11 +57,34 @@ state where half of it is durable.
 
 ```bash
 pnpm install
+
+# The reference app stores Todos in Postgres and has no in-memory fallback.
+pnpm --filter docker dev            # Postgres on 34532, Redis on 6381
+pnpm --filter todo-start db:push    # create the tables
+
 pnpm dev        # packages in watch mode + todo-start on :3010
 pnpm build
 pnpm test
 pnpm typecheck
 ```
+
+`apps/todo-start/.env` needs `DATABASE_URL` and, for the multi-process split,
+`REDIS_URL`:
+
+```
+DATABASE_URL=postgres://noda:noda@127.0.0.1:34532/noda
+REDIS_URL=redis://127.0.0.1:6381
+```
+
+Requiring infrastructure is deliberate. A store that fell back to memory when
+`DATABASE_URL` was absent would mean two implementations to keep in step, and
+the one that quietly diverged would be the one nobody runs — the same defect the
+`redis(url ?? null)` switch exists to refuse. Without `DATABASE_URL` the app
+fails at boot and says what to start.
+
+With `REDIS_URL` set, `pnpm --filter todo-start worker:dev` runs a second
+process that consumes jobs. Same app graph, same storage, one verb of
+difference.
 
 ## What a plugin looks like
 

@@ -61,7 +61,7 @@ function createNoteStore() {
     },
   }
 
-  return { notes: resourceStore('note', impl) }
+  return { notes: resourceStore('note', impl, { serves: NoteSchema }) }
 }
 
 /** What each turn was given as history, recorded by the fixture's reply. */
@@ -85,7 +85,7 @@ const inference = createContextProvider(() => ({
 function buildApp(runner?: Runner) {
   const plugin = definePlugin({
     id: 'notes',
-    store: createNoteStore,
+    store: () => createNoteStore,
     resources: (resource) => ({
       note: resource({
         schema: NoteSchema,
@@ -711,7 +711,7 @@ describe('middleware', () => {
           sessions,
           definePlugin({
             id: 'notes',
-            store: createNoteStore,
+            store: () => createNoteStore,
             resources: (resource) => ({
               note: resource({
                 schema: NoteSchema,
@@ -775,7 +775,7 @@ describe('middleware', () => {
 
     const plugin = definePlugin({
       id: 'owned',
-      store: createNoteStore,
+      store: () => createNoteStore,
       middleware: [mustExist],
       actions: (action) => ({
         touch: action({

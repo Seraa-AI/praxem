@@ -12,6 +12,7 @@ Working architectural and product ideas. These are design inputs, not frozen spe
 - [First migration](./noda-first-migration.md) — the legal collaboration app: coexistence with GraphQL, the content/metadata boundary, and resource envelopes in action output.
 - [Action runtime merge](./noda-action-runtime-merge.md) — what merges from the legal app's own action-runtime design, what Noda's version supersedes, and the order it lands in.
 - [Action-object invocation migration](./noda-action-object-invocation-migration.md) — moves plugin code from string IDs to typed Action references while retaining IDs at protocol and persistence boundaries.
+- [A collaborative blog](./noda-blog-app-design.md) — two authors and a model on one draft: block-grained documents against a whole-resource cache, two execution classes, and an approval that waits days.
 
 ## Runtime design
 

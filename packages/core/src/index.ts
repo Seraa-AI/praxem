@@ -162,9 +162,6 @@ export type {
 export { createHttpHandler, createRouteHandlers } from './http'
 export type { HttpHandlerOptions, RouteHandlers, RouteInput, WireChange } from './http'
 
-export { memoryStore, memoryTransactions } from './memory-store'
-export type { MemoryStoreOptions, StoreFactoryWithTransactions } from './memory-store'
-
 export { createMemoryTransactionRunner, noTransactions } from './transaction'
 export type { TransactionHandle, TransactionRunner } from './transaction'
 
@@ -189,7 +186,7 @@ export type { ResumeMode, ResumeRequest, ResumeResolution } from './resume'
 export { Session, createSession } from './session'
 export type { SessionOptions } from './session'
 
-export { definedEntries, spreadIf } from './optional'
+export { definedEntries, spreadIf, suppliedEntries } from './optional'
 
 // Validation
 export { ValidationError, validate } from './schema'

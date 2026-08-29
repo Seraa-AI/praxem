@@ -5,7 +5,7 @@ import type { Resource, ResourceListInput, ResourceListResult } from './resource
 import { chainMiddleware } from './middleware'
 import type { InvocationMeta, Middleware, MiddlewareContext } from './middleware'
 import type { Backplane, BackplaneMessage, Subscription } from './backplane'
-import type { App, AnyPlugin } from './plugin'
+import type { App, AnyPlugin, StoreFactory } from './plugin'
 import type { PartRecord } from './part'
 import { baseContext } from './context'
 import type { Invoke, InvokeFromActionOptions, Principal, RuntimeEnv, TraceMeta } from './context'
@@ -189,6 +189,7 @@ export class Runtime {
   private readonly newId: (prefix: string) => string
   private readonly projections: ProjectionWorker
   private readonly transactions: TransactionRunner
+  private readonly storeFactories = new Map<string, StoreFactory<StoreRecord>>()
 
   constructor(options: RuntimeOptions) {
     this.options = options
@@ -1060,6 +1061,25 @@ export class Runtime {
     return this.newId(prefix)
   }
 
+  /**
+   * A plugin's store factory, bound once to the services the app opened.
+   *
+   * Resolved lazily and cached rather than at construction, because a store
+   * function may read a service eagerly and the services are not open until
+   * `start()`. Cached because binding is per plugin, not per invocation — the
+   * factory it returns is what varies with the principal.
+   */
+  private storeFactoryFor(plugin: AnyPlugin): StoreFactory<StoreRecord> | undefined {
+    if (!plugin.store) return undefined
+
+    const cached = this.storeFactories.get(plugin.id)
+    if (cached) return cached
+
+    const factory = plugin.store(this.app.services) as StoreFactory<StoreRecord>
+    this.storeFactories.set(plugin.id, factory)
+    return factory
+  }
+
   private envFor(
     plugin: AnyPlugin,
     changeSet: ChangeSet,
@@ -1083,7 +1103,8 @@ export class Runtime {
   ): RuntimeEnv {
     const stores = () =>
       trackStores(
-        (plugin.store?.({ principal: call.principal, tx: call.tx }) ?? {}) as StoreRecord,
+        (this.storeFactoryFor(plugin)?.({ principal: call.principal, tx: call.tx }) ??
+          {}) as StoreRecord,
         changeSet,
         (type, entity) => this.app.resources[type]?.versionOf(entity),
       )

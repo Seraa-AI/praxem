@@ -1,4 +1,5 @@
 import type { ResourceRef } from './resource'
+import type { InferOut, StandardSchemaV1 } from './schema'
 
 /**
  * The store contract for the spike. Plugins write normal domain code against it;
@@ -35,10 +36,34 @@ export interface BoundStore {
   impl: ResourceStore<any, any, any, any>
 }
 
-export function resourceStore<T, Query, Create, Patch>(
+export function resourceStore<
+  S extends StandardSchemaV1,
+  // Constrained rather than merely compared: a store that cannot produce every
+  // field the schema promises is rejected here, where the mistake is, rather
+  // than on a client that can only name the type that failed validation.
+  T extends InferOut<S>,
+  Query = unknown,
+  Create = T,
+  Patch = Partial<T>,
+>(
   resourceType: string,
   impl: ResourceStore<T, Query, Create, Patch>,
   options: {
+    /**
+     * The resource schema this store must be total over.
+     *
+     * The relationship nothing used to enforce. Stores and resources were
+     * independent type parameters, so a store returning eight fields against a
+     * schema declaring ten compiled, shipped, and failed on the client at
+     * validation — naming a type rather than the store that produced it.
+     *
+     * The direction is the whole point, and only one way round is a bug. A row
+     * is *meant* to be wider than its resource: embeddings, provider ids, lock
+     * tokens, soft-delete flags, the column somebody added last week. The store
+     * narrows, always. What must hold is that it can always produce every field
+     * the schema promises a client.
+     */
+    serves: S
     collection?: string
     key?: string
     /**
@@ -48,7 +73,7 @@ export function resourceStore<T, Query, Create, Patch>(
      * or reparent invalidates exactly the lists that changed and nothing else.
      */
     collections?: (entity: T) => readonly string[]
-  } = {},
+  },
 ): ResourceStore<T, Query, Create, Patch> & { readonly [BOUND]: BoundStore } {
   const collection = options.collection ?? `${resourceType}.list`
   const bound: BoundStore = {

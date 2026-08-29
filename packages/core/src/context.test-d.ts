@@ -19,6 +19,8 @@ import { composeActionContext, createContextProvider } from './context'
 import { definePlugin } from './plugin'
 import { resourceStore, type ResourceStore } from './store'
 
+const NoteSchema = z.object({ id: z.string(), title: z.string() })
+
 interface Note {
   id: string
   title: string
@@ -32,7 +34,9 @@ const notes: ResourceStore<Note, unknown, { title: string }, Partial<Note>> = {
   delete: async () => {},
 }
 
-const createStore = () => ({ notes: resourceStore('note', notes) })
+const createStore = () => ({ notes: resourceStore('note', notes, { serves: NoteSchema }) })
+/** Needs no services, so it takes none. */
+const storeFor = () => createStore
 
 const alpha = createContextProvider(() => ({ alpha: 'a' }))
 const beta = createContextProvider(() => ({ beta: 1 }))
@@ -90,7 +94,7 @@ actionsWith(composeActionContext(alpha, beta, gamma, delta, zeta, eta))({
 
 definePlugin({
   id: 'typed',
-  store: createStore,
+  store: storeFor,
   actions: (action) => ({
     // Store with nothing composed.
     plain: action({
@@ -137,7 +141,7 @@ definePlugin({
 
 definePlugin({
   id: 'nested',
-  store: createStore,
+  store: storeFor,
   actions: (action) => {
     const read = action({
       input: z.object({ id: z.string() }),
@@ -181,7 +185,7 @@ declare module './jobs' {
 
 definePlugin({
   id: 'scheduling',
-  store: createStore,
+  store: storeFor,
   actions: (action) => {
     const later = action({
       input: z.object({ id: z.string() }),

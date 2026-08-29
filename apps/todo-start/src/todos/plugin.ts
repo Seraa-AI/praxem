@@ -1,4 +1,5 @@
-import { definePlugin, errors, threadContext, type ContextProvider } from '@noda/core'
+import { definePlugin, errors, threadContext, type ContextProvider, type Service } from '@noda/core'
+import type { PrismaClient } from '../generated/prisma/client'
 import { z } from 'zod'
 import { todoParts } from './parts'
 import { resourceRef, TodoSchema, TodoStatusSchema, type Todo } from './schema'
@@ -27,9 +28,16 @@ export function createTodosPlugin({ inference, agent }: TodosPluginOptions) {
   return definePlugin({
     id: 'todos',
 
-    // The factory carries its own transaction runner, so nothing here or in
-    // `createRuntime` mentions one.
-    store: createTodoStore,
+    // What this plugin needs, declared where it is used. The annotation is the
+    // declaration: `defineApp` reads it and refuses an app that does not open a
+    // matching `db`, so nothing here reaches for a module-level client.
+    //
+    // No transaction runner travels with it. `todos.execute` waits about twenty
+    // seconds on a model, and a runner spanning the invocation would hold a
+    // Postgres connection for all of it. This plugin compensates instead —
+    // `todos.start` and `todos.fail` are separate invocations for exactly that
+    // reason.
+    store: (services: { db: Service<PrismaClient> }) => createTodoStore(services.db),
 
     // `resource` knows this plugin's stores too, which is what lets a resource
     // implement its own search without an action wrapping it.

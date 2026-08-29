@@ -22,25 +22,6 @@ server still returns raw internal exception text to clients, though a
 is bounded — replay buffers live frames without a ceiling, `node-ws` ignores socket
 backpressure, and the client's outbound queue can grow without limit.
 
-**The application's own data is in memory.** Runtime durability is done —
-`@noda/redis` implements all four ports, and `storage: redis(REDIS_URL ?? null)`
-switches the whole of it in one place. What has not moved is the _Todo store_,
-which is still `memoryStore`.
-
-That is now the *only* thing stopping the multi-process proof from finishing.
-The worker has a production entry — `vite.worker.config.ts` emits
-`dist/worker/worker.js`, and `pnpm worker` runs the artifact rather than `tsx`
-over source — so a container can run it. It consumes and runs the invocation
-with full middleware, and then `todos.execute` fails with "No todo with id
-todo_1" because the row only ever existed in the web process's heap. It is the
-app's boundary rather than Noda's, and it is roughly sixty lines against the
-existing `ResourceStore` interface.
-
-`defineService` now gives the pool somewhere to open, and `serves` will hold the
-Postgres store to `TodoSchema` the same way it holds the memory one. `apps/docker`
-has a compose file with Postgres on 34532.
-→ `docs/ideas/noda-services-and-roles.md`
-
 **Authorization has no session behind it.** `Principal` is resolved by the host
 and nothing verifies it. There is no session contract, no host binding, no
 `SessionPort`. Middleware can enforce rules against whatever principal arrives,
