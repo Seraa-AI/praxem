@@ -11,6 +11,7 @@ import { createMemoryOutbox } from './outbox'
 import type { Outbox } from './outbox'
 import type { AnyPlugin, App } from './plugin'
 import { Lifecycle } from './lifecycle'
+import type { LifecycleHooks } from './lifecycle'
 import { createRuntime, Runtime } from './runtime'
 import type { RuntimeOptions } from './runtime'
 import type { ThreadStore } from './thread'
@@ -146,7 +147,7 @@ export interface Noda {
    * A failed start leaves nothing running: whatever had already started is
    * stopped before the error is thrown.
    */
-  start(): Promise<void>
+  start(hooks?: LifecycleHooks): Promise<void>
   /**
    * Start, then stay running until something asks the process to stop.
    *
@@ -162,7 +163,7 @@ export interface Noda {
    * Resolves once shutdown is complete, so the process can exit on its own
    * rather than being killed while still releasing things.
    */
-  run(options?: RunOptions): Promise<void>
+  run(options?: RunOptions & LifecycleHooks): Promise<void>
   /** Stop everything `start()` opened, then release the runtime's own ports. */
   close(): Promise<void>
   /** Whether `start()` has completed. */
@@ -286,7 +287,7 @@ export function createNoda(options: NodaOptions): Noda {
 
   // The app's hooks wrap every plugin's, the same nesting its middleware
   // already has: the outer thing opens first and closes last.
-  const hooks = [
+  const appHooks = [
     { name: `app`, onStart: options.app.onStart, onStop: options.app.onStop },
     ...options.app.plugins.map((plugin: AnyPlugin) => ({
       name: plugin.id,
@@ -309,7 +310,7 @@ export function createNoda(options: NodaOptions): Noda {
     get running() {
       return lifecycle.running
     },
-    async run(runOptions: RunOptions = {}) {
+    async run(runOptions: RunOptions & LifecycleHooks = {}) {
       // Structural rather than `NodeJS.Process`: this package has no Node types
       // and should not acquire them for two method signatures.
       const host = globalThis as {
@@ -345,7 +346,7 @@ export function createNoda(options: NodaOptions): Noda {
       else runOptions.signal?.addEventListener('abort', stop, { once: true })
 
       try {
-        const started = noda.start()
+        const started = noda.start(runOptions)
         // A shutdown during startup resolves the race, and `close()` below is
         // what unwinds the half-started runtime. Without this the failure would
         // also surface as an unhandled rejection nobody is waiting for.
@@ -367,7 +368,7 @@ export function createNoda(options: NodaOptions): Noda {
         }
       }
     },
-    start() {
+    start(hooks: LifecycleHooks = {}) {
       if (closing || closed)
         return Promise.reject(new Error('Cannot start a Noda runtime after close() has begun.'))
       if (startPromise) return startPromise
@@ -387,7 +388,12 @@ export function createNoda(options: NodaOptions): Noda {
           if (options.projectionRetryMs !== 0)
             runtime.startProjectionRetries(options.projectionRetryMs)
 
-          await lifecycle.start(runtime, hooks, (error, name) =>
+          // The host's own hooks run outside the app's, the same nesting host
+          // middleware already has: whatever this process is — a worker
+          // consuming a queue, a metrics endpoint, a cron — opens first and
+          // closes last, around an application that does not know which
+          // process it is running in.
+          await lifecycle.start(runtime, [{ name: 'host', ...hooks }, ...appHooks], (error, name) =>
             warn(
               `Rolling back "${name}" failed: ${error instanceof Error ? error.message : String(error)}`,
               {},

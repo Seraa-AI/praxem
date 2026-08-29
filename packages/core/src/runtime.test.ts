@@ -3656,3 +3656,113 @@ describe('Noda.run shutdown sources', () => {
     }
   })
 })
+
+describe('Host lifecycle hooks', () => {
+  it('starts outside the app and stops after it', async () => {
+    const order: string[] = []
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [
+          definePlugin({
+            id: 'inner',
+            onStart: () => void order.push('plugin start'),
+            onStop: () => void order.push('plugin stop'),
+          }),
+        ],
+        onStart: () => void order.push('app start'),
+        onStop: () => void order.push('app stop'),
+      }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    // Whatever this process is — a worker consuming a queue, a metrics
+    // endpoint, a cron — opens first and closes last, around an application
+    // that does not know which process it is running in.
+    await noda.start({
+      onStart: () => void order.push('host start'),
+      onStop: () => void order.push('host stop'),
+    })
+    await noda.close()
+
+    expect(order).toEqual([
+      'host start',
+      'app start',
+      'plugin start',
+      'plugin stop',
+      'app stop',
+      'host stop',
+    ])
+  })
+
+  it('gives a host hook the runtime and a shutdown signal', async () => {
+    let seen: { hasRuntime: boolean; aborted: boolean } | undefined
+    const noda = createNoda({
+      app: defineApp({ plugins: [] }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    await noda.start({
+      onStart: ({ runtime, signal }) => {
+        seen = { hasRuntime: Boolean(runtime), aborted: signal.aborted }
+        // What a queue consumer needs: something to dispatch into, and
+        // something that tells it when to stop.
+        signal.addEventListener('abort', () => {
+          seen = { ...seen!, aborted: true }
+        })
+      },
+    })
+
+    expect(seen).toEqual({ hasRuntime: true, aborted: false })
+    await noda.close()
+    expect(seen?.aborted).toBe(true)
+  })
+
+  it('carries host hooks through run()', async () => {
+    const order: string[] = []
+    const noda = createNoda({
+      app: defineApp({ plugins: [] }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    const controller = new AbortController()
+    const running = noda.run({
+      signal: controller.signal,
+      signals: [],
+      onStart: () => void order.push('consuming'),
+      onStop: () => void order.push('stopped consuming'),
+    })
+
+    await vi.waitFor(() => expect(order).toEqual(['consuming']))
+    controller.abort()
+    await running
+
+    expect(order).toEqual(['consuming', 'stopped consuming'])
+  })
+
+  it('leaves nothing running when the host hook fails to start', async () => {
+    const order: string[] = []
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [definePlugin({ id: 'never', onStart: () => void order.push('plugin') })],
+      }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    // The host opens first, so a host that cannot open means the application
+    // never starts at all.
+    await expect(
+      noda.start({
+        onStart: () => {
+          throw new Error('queue unreachable')
+        },
+      }),
+    ).rejects.toThrow(/queue unreachable/)
+
+    expect(order).toEqual([])
+    expect(noda.running).toBe(false)
+  })
+})
