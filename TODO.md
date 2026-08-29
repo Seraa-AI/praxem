@@ -49,31 +49,23 @@ and nothing verifies it. There is no session contract, no host binding, no
 `SessionPort`. Middleware can enforce rules against whatever principal arrives,
 which is only as good as the thing that produced it. → `docs/ideas/auth-ideas.md`
 
-**Resource and collection topics authorize nothing.** Thread topics now do:
-`topic.join` asks `runtime.canObserve(principal, topic)`, which loads the thread
-and consults its definition's `read` policy before anything is subscribed or
-replayed. `stop` and `create` are enforced too, and a refused create persists
-nothing.
+**Resource and collection topics authorize nothing.** Topic names are routing
+keys, not capabilities: knowing a `ResourceRef` must never imply permission to
+observe it.
 
-One gap remains. Resource and collection topics still admit anyone, because no
-resource declares a read policy for `canObserve` to ask — that needs the
-per-resource `canRead` the auth note describes.
-Unknown thread ids remain joinable for the ordinary subscribe-before-send flow,
-but their events are held until creation and released only after the resulting
-thread's `read` policy allows the subscriber. Server-owned thread creation —
-`runtime.startThread`, Phase 3 of the thread-definition migration — will
-eventually remove the need for provisional joins entirely.
-Topic names are routing keys, not capabilities, and knowing a `ResourceRef` or a
-thread id must never imply permission to observe it. The session has the
-principal; what it lacks is a question to ask — `runtime.canObserve(principal,
-topic)`, resolved semantically per topic kind (thread → `canViewThread`, resource
-→ the resource's `canRead`, collection → its read policy). The transport must not
-invent authorization rules; it asks the runtime. This is the one that costs a
-client rather than a rebuild.
+Threads are done. `topic.join` asks `runtime.canObserve(principal, topic)`,
+which loads the thread and consults its definition's `read` policy before
+anything is subscribed or replayed; `participate` gates a send, `stop` gates a
+cancellation, and a refused create persists nothing. A provisionally joined
+thread id holds its frames until the thread exists, then releases or refuses
+them against the real definition. The transport asks; it does not decide.
+
+Resources and collections still admit anyone, because no resource declares a
+read policy for `canObserve` to ask. That needs the per-resource `canRead` the
+auth note describes, plus a read policy on a collection — and it is the same
+shape as the thread answer, so it is filling in a branch rather than designing
+one. This is the one that costs a client rather than a rebuild.
 → `docs/ideas/auth-ideas.md`, `noda-architecture-notes.md` §7
-
-`thread.stop` now carries a principal for the same reason, and nothing checks it
-yet — the argument is where the check goes.
 
 **Schema versioning.** A suspended thread plus a deploy produces a log whose parts
 no longer validate — failing during replay, in a worker, possibly after an
@@ -159,6 +151,12 @@ adapter — even a bad one — proves the message model isn't shaped by the firs
 **Approval as an `interaction` part.** The `PartCategory: 'interaction'` exists
 and nothing uses it. This is where HITL lands, and where a human approving a
 mutation a _cron_ proposed is the same shape — which no vendor protocol covers.
+
+Where the waiting state lives is now an open design question with a proposed
+answer: an approval is an **invocation that is paused**, and the part in the
+thread is a view of it — so a reload reads execution state rather than a
+transcript, and the cron case works with no thread in sight.
+→ `docs/ideas/noda-execution-journal.md`
 
 **A thread definition's remaining half.** `threads:` exists on a plugin now, with
 parts, an access policy and the action that answers a message. Still missing from
