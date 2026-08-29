@@ -153,3 +153,55 @@ describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis thread store', () => 
     expect(await threads.cancellationVersion('thread_cancel')).toBe(20)
   })
 })
+
+describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis turn lease', () => {
+  const store = () => createRedisThreadStore(client, { key: keyspace('test') })
+
+  it('gives the turn to exactly one of many racing processes', async () => {
+    const threads = store()
+    const taken = await Promise.all(
+      Array.from({ length: 25 }, (_, i) =>
+        threads.acquireTurn('thread_race', { holder: `worker_${i}`, leaseMs: 5_000 }),
+      ),
+    )
+
+    // Read-then-write here is the double-execution bug: two workers both see
+    // no lease, both take one, and one thread runs two turns.
+    expect(taken.filter(Boolean)).toHaveLength(1)
+  })
+
+  it('lets a holder extend its own lease and nobody else theirs', async () => {
+    const threads = store()
+    await threads.acquireTurn('thread_hold', { holder: 'mine', leaseMs: 5_000 })
+
+    expect(await threads.renewTurn('thread_hold', { holder: 'mine', leaseMs: 5_000 })).toBe(true)
+    expect(await threads.renewTurn('thread_hold', { holder: 'theirs', leaseMs: 5_000 })).toBe(false)
+  })
+
+  it('frees a lease whose holder stopped renewing', async () => {
+    const threads = store()
+    await threads.acquireTurn('thread_lapsed', { holder: 'gone', leaseMs: 60 })
+    expect(await threads.acquireTurn('thread_lapsed', { holder: 'next', leaseMs: 60 })).toBe(false)
+
+    // Expiry is the key's own lifetime, so a process that dies releases the
+    // thread without anyone having to decide that it died.
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(await threads.acquireTurn('thread_lapsed', { holder: 'next', leaseMs: 5_000 })).toBe(
+      true,
+    )
+  })
+
+  it('refuses to release a lease that was taken over', async () => {
+    const threads = store()
+    await threads.acquireTurn('thread_fenced', { holder: 'first', leaseMs: 60 })
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    await threads.acquireTurn('thread_fenced', { holder: 'second', leaseMs: 5_000 })
+
+    // The first may still be alive and slow. Releasing here would hand the
+    // thread away while its successor is running a turn in it.
+    await threads.releaseTurn('thread_fenced', 'first')
+    expect(await threads.acquireTurn('thread_fenced', { holder: 'third', leaseMs: 5_000 })).toBe(
+      false,
+    )
+  })
+})

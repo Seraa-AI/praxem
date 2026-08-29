@@ -36,6 +36,16 @@ export interface ThreadRuntimeOptions {
   maxQueuedTurns?: number
   /** Reconcile durable cancellation state when a Pub/Sub notification is lost. */
   cancellationPollMs?: number
+  /**
+   * How long a turn's lease survives without a heartbeat.
+   *
+   * Long enough that a slow turn is not overtaken while it is still working,
+   * short enough that a process dying mid-turn does not hold the thread shut
+   * for the rest of the day. Defaults to fifteen seconds.
+   */
+  turnLeaseMs?: number
+  /** How long to wait for a turn running in another process. Defaults to 30s. */
+  turnWaitMs?: number
 }
 
 export class ThreadRuntime {
@@ -284,6 +294,11 @@ export class ThreadRuntime {
     const state = this.stateFor(threadId)
     let cancellation: { close(): void } | undefined
 
+    // The in-process queue orders turns in this process; the lease orders them
+    // in the thread. Without it two workers each believe they are next and the
+    // transcript interleaves two conversations nobody had.
+    const lease = await this.takeTurnLease(threadId, controller)
+
     try {
       // Identified by the message it is producing rather than by its thread, so
       // clearing it later cannot clear somebody else's.
@@ -361,6 +376,7 @@ export class ThreadRuntime {
       // `stop` has nothing to cancel and the work runs on regardless.
       if (state.active?.invocationId === assistantMessageId) state.active = undefined
       cancellation?.close()
+      await lease.release()
       await this.publishStatus(threadId)
     }
 
@@ -491,6 +507,76 @@ export class ThreadRuntime {
         closed = true
         if (timer) clearTimeout(timer)
         control.close()
+      },
+    }
+  }
+
+  /**
+   * Hold the right to run a turn in this thread until it finishes.
+   *
+   * Waits rather than refuses, because a second message on a busy thread is
+   * normal use and the in-process queue already treats it that way — the lease
+   * only extends that to threads whose turn is running somewhere else.
+   *
+   * The heartbeat is what makes the lease safe to expire. A holder that stops
+   * renewing is presumed dead and its lease is taken over; a holder that finds
+   * its own renewal refused has *been* taken over, and must abort — otherwise
+   * two processes run one thread, each believing it is the one, which is the
+   * failure the lease exists to prevent.
+   */
+  private async takeTurnLease(
+    threadId: string,
+    controller: AbortController,
+  ): Promise<{ release(): Promise<void> }> {
+    const signal = controller.signal
+    const leaseMs = this.options.turnLeaseMs ?? 15_000
+    const waitMs = this.options.turnWaitMs ?? 30_000
+    const holder = this.runtime.id('turn')
+    const store = this.runtime.threadStore
+
+    const deadline = Date.now() + waitMs
+    while (!(await store.acquireTurn(threadId, { holder, leaseMs }))) {
+      if (Date.now() >= deadline) {
+        throw new RuntimeError(
+          'conflict',
+          `Thread "${threadId}" is running a turn elsewhere and did not finish in time.`,
+        )
+      }
+      if (signal.aborted) throw signal.reason ?? new Error('Stopped before this turn started')
+      // Polled rather than notified: a lease released by a process that then
+      // crashed would leave a waiter listening for an event nobody will send.
+      await new Promise((resolve) => setTimeout(resolve, Math.min(100, leaseMs / 4)))
+    }
+
+    // Renewed at a third of the lease, so two heartbeats can be lost to a slow
+    // network before anything is presumed dead.
+    const timer = setInterval(
+      () => {
+        void store
+          .renewTurn(threadId, { holder, leaseMs })
+          .then((held) => {
+            if (held) return
+            // Somebody else is running this thread now. Stopping is the only
+            // honest response: continuing would write into a transcript another
+            // process believes it owns, and both would be half right.
+            clearInterval(timer)
+            controller.abort(
+              new Error(`Lost the turn lease on thread "${threadId}" — another process took it`),
+            )
+          })
+          .catch(() => {
+            // A transient failure is not a lost lease. The next beat decides, and
+            // the lease outlives three of them.
+          })
+      },
+      Math.max(1, Math.floor(leaseMs / 3)),
+    )
+    unrefIfPossible(timer)
+
+    return {
+      async release() {
+        clearInterval(timer)
+        await store.releaseTurn(threadId, holder)
       },
     }
   }

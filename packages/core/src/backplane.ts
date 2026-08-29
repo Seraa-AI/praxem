@@ -63,6 +63,7 @@ export function createMemoryThreadStore(): ThreadStore {
   const threads = new Map<string, Thread>()
   const logs = new Map<string, Array<{ cursor: Cursor; event: ThreadEvent }>>()
   const cancellations = new Map<string, number>()
+  const leases = new Map<string, { holder: string; until: number }>()
   let sequence = 0
 
   return {
@@ -100,6 +101,31 @@ export function createMemoryThreadStore(): ThreadStore {
       const version = (cancellations.get(threadId) ?? 0) + 1
       cancellations.set(threadId, version)
       return version
+    },
+
+    async acquireTurn(threadId, { holder, leaseMs }) {
+      const held = leases.get(threadId)
+      // A lapsed lease is taken over rather than waited on: its holder is
+      // presumed dead, and the alternative is a thread nobody can ever use
+      // again because the process that had it never came back.
+      if (held && held.until > Date.now() && held.holder !== holder) return false
+
+      leases.set(threadId, { holder, until: Date.now() + leaseMs })
+      return true
+    },
+
+    async renewTurn(threadId, { holder, leaseMs }) {
+      const held = leases.get(threadId)
+      if (!held || held.holder !== holder || held.until <= Date.now()) return false
+
+      leases.set(threadId, { holder, until: Date.now() + leaseMs })
+      return true
+    },
+
+    async releaseTurn(threadId, holder) {
+      // Only ours. A holder whose lease lapsed and was taken over must not
+      // release the lease its successor is now running under.
+      if (leases.get(threadId)?.holder === holder) leases.delete(threadId)
     },
   }
 }

@@ -82,7 +82,10 @@ it('cleans up every waiter when the shared Redis subscription fails', async () =
     rejectSubscribe = reject
   })
   const fakeSubscriber = Object.assign(new EventEmitter(), {
-    subscribe: vi.fn().mockImplementationOnce(() => failed).mockResolvedValue(1),
+    subscribe: vi
+      .fn()
+      .mockImplementationOnce(() => failed)
+      .mockResolvedValue(1),
     unsubscribe: vi.fn(async () => 0),
   }) as unknown as RedisClient
   const fakePublisher = { publish: vi.fn(async () => 1) } as unknown as RedisClient

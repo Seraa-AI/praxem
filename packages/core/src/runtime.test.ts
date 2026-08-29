@@ -1153,6 +1153,9 @@ describe('joining a live topic', () => {
       describeResume: inner.describeResume.bind(inner),
       cancellationVersion: inner.cancellationVersion.bind(inner),
       requestCancellation: inner.requestCancellation.bind(inner),
+      acquireTurn: inner.acquireTurn.bind(inner),
+      renewTurn: inner.renewTurn.bind(inner),
+      releaseTurn: inner.releaseTurn.bind(inner),
       async readFrom(threadId, after) {
         if (firstRead) {
           firstRead = false
@@ -3307,5 +3310,144 @@ describe('Cancellation across processes', () => {
         message: 'Not allowed to observe "control/thread/thread_control"',
       },
     ])
+  })
+})
+
+describe('Turn lease', () => {
+  /** Two runtimes over one store and backplane: a web instance and a worker. */
+  function twoProcesses(options?: { turnLeaseMs?: number; turnWaitMs?: number }) {
+    const backplane = createMemoryBackplane()
+    const store = createMemoryThreadStore()
+    const build = () =>
+      createRuntime({ app: buildApp(), backplane, threads: store, onWarning: () => {} })
+
+    const a = build()
+    const b = build()
+    return {
+      store,
+      a: { runtime: a, threads: createThreadRuntime(a, options ?? {}) },
+      b: { runtime: b, threads: createThreadRuntime(b, options ?? {}) },
+    }
+  }
+
+  it('will not let two processes run one thread at once', async () => {
+    const { a, b } = twoProcesses({ turnWaitMs: 200 })
+
+    const first = a.threads.send({
+      threadId: 'thread_leased',
+      principal,
+      message: { parts: [{ type: 'command', action: 'notes.forever', input: {} }] },
+    })
+    await vi.waitFor(async () => {
+      const events = await a.runtime.threadStore.readFrom('thread_leased')
+      expect(events.some(({ event }) => event.type === 'message.part')).toBe(true)
+    })
+
+    // The other process holds no local queue for this thread, so nothing in
+    // memory stops it. The lease does — and it waits rather than refusing,
+    // because a second message on a busy thread is ordinary use.
+    await expect(
+      b.threads.send({
+        threadId: 'thread_leased',
+        principal,
+        message: { parts: [{ type: 'text', text: 'me too' }] },
+      }),
+    ).rejects.toThrow(/running a turn elsewhere/)
+
+    await a.threads.stop({ threadId: 'thread_leased', principal })
+    await first
+  })
+
+  it('runs the waiting turn once the lease is released', async () => {
+    const { a, b } = twoProcesses({ turnWaitMs: 5_000 })
+
+    const first = a.threads.send({
+      threadId: 'thread_handover',
+      principal,
+      message: { parts: [{ type: 'command', action: 'notes.forever', input: {} }] },
+    })
+    await vi.waitFor(async () => {
+      const events = await a.runtime.threadStore.readFrom('thread_handover')
+      expect(events.some(({ event }) => event.type === 'message.part')).toBe(true)
+    })
+
+    const waiting = b.threads.send({
+      threadId: 'thread_handover',
+      principal,
+      message: { parts: [{ type: 'text', text: 'after you' }] },
+    })
+
+    await a.threads.stop({ threadId: 'thread_handover', principal })
+    await first
+    await waiting
+
+    // Both turns ran, in order, in different processes.
+    const events = await a.runtime.threadStore.readFrom('thread_handover')
+    const roles = events.flatMap(({ event }) =>
+      event.type === 'message.started' ? [event.role] : [],
+    )
+    expect(roles.filter((role) => role === 'assistant')).toHaveLength(2)
+  })
+
+  it('takes over a lease whose holder stopped renewing it', async () => {
+    const { store } = twoProcesses()
+
+    // A process that died mid-turn: it holds the lease and will never renew.
+    await store.acquireTurn('thread_dead', { holder: 'dead_process', leaseMs: 40 })
+    expect(await store.acquireTurn('thread_dead', { holder: 'live', leaseMs: 1000 })).toBe(false)
+
+    await new Promise((resolve) => setTimeout(resolve, 60))
+
+    // A thread nobody can ever run again is worse than a turn that ran twice.
+    expect(await store.acquireTurn('thread_dead', { holder: 'live', leaseMs: 1000 })).toBe(true)
+  })
+
+  it('refuses to renew or release a lease that was taken over', async () => {
+    const { store } = twoProcesses()
+
+    await store.acquireTurn('thread_fenced', { holder: 'first', leaseMs: 30 })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(await store.acquireTurn('thread_fenced', { holder: 'second', leaseMs: 1000 })).toBe(true)
+
+    // The original may still be alive and slow. Renewing would extend somebody
+    // else's lease; releasing would hand the thread away while they run it.
+    expect(await store.renewTurn('thread_fenced', { holder: 'first', leaseMs: 1000 })).toBe(false)
+    await store.releaseTurn('thread_fenced', 'first')
+    expect(await store.acquireTurn('thread_fenced', { holder: 'third', leaseMs: 1000 })).toBe(false)
+  })
+
+  it('stops a turn whose lease was taken from under it', async () => {
+    const inner = createMemoryThreadStore()
+    let renewals = 0
+    const losesTheLease: ThreadStore = {
+      ...inner,
+      async renewTurn(threadId, options) {
+        renewals += 1
+        // The heartbeat is refused, which is what a holder sees after its lease
+        // lapsed and somebody else took it.
+        if (renewals > 1) return false
+        return inner.renewTurn(threadId, options)
+      },
+    }
+
+    const runtime = createRuntime({
+      app: buildApp(),
+      backplane: createMemoryBackplane(),
+      threads: losesTheLease,
+      onWarning: () => {},
+    })
+    const threads = createThreadRuntime(runtime, { turnLeaseMs: 30 })
+
+    // A refused renewal means another process is running this thread now.
+    // Continuing would write into a transcript that process believes it owns,
+    // and both would be half right.
+    await threads.send({
+      threadId: 'thread_stolen',
+      principal,
+      message: { parts: [{ type: 'command', action: 'notes.forever', input: {} }] },
+    })
+
+    const events = await runtime.threadStore.readFrom('thread_stolen')
+    expect(events.some(({ event }) => event.type === 'message.failed')).toBe(true)
   })
 })

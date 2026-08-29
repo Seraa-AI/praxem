@@ -61,6 +61,38 @@ export interface ThreadStore {
   cancellationVersion(threadId: string): Promise<number>
   /** Atomically advance and return the durable cancellation generation. */
   requestCancellation(threadId: string): Promise<number>
+
+  /**
+   * Take the right to run a turn in this thread, if nobody holds it.
+   *
+   * A thread is a conversation, so two turns must not run at once — and an
+   * in-process queue only orders the turns in *one* process. Two workers have
+   * two queues and neither can see the other, which interleaves a transcript
+   * nobody said. The lease is what makes the ordering a property of the thread
+   * rather than of the process that happens to be serving it.
+   *
+   * Returns false when somebody else holds it. Expiry is the store's business:
+   * a holder that dies must not block the thread forever.
+   */
+  acquireTurn(threadId: string, options: TurnLeaseOptions): Promise<boolean>
+  /**
+   * Extend the lease, but only if this holder still has it.
+   *
+   * False means it lapsed and somebody else may now be running this thread —
+   * at which point the holder has to stop, or the double execution the lease
+   * exists to prevent happens anyway, with two processes believing they are
+   * the one.
+   */
+  renewTurn(threadId: string, options: TurnLeaseOptions): Promise<boolean>
+  /** Give it up, but only if it is still ours to give. */
+  releaseTurn(threadId: string, holder: string): Promise<void>
+}
+
+export interface TurnLeaseOptions {
+  /** Identifies this attempt. A new one each acquisition, so it can be fenced. */
+  holder: string
+  /** How long the lease survives without a heartbeat. */
+  leaseMs: number
 }
 
 export interface ResumeFacts {

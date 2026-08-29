@@ -40,6 +40,26 @@ const APPEND = `
   return seq
 `
 
+/**
+ * Renew only if we still hold it, and release only if we still hold it.
+ *
+ * Compare-and-set rather than read-then-write, for the reason the idempotency
+ * store gives: reading "the lease is mine" and then extending it lets a holder
+ * whose lease lapsed in between overwrite the successor that legitimately took
+ * it, and then two processes run one thread each believing it is the one.
+ */
+const RENEW = `
+  if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+  redis.call('PEXPIRE', KEYS[1], ARGV[2])
+  return 1
+`
+
+const RELEASE = `
+  if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+  redis.call('DEL', KEYS[1])
+  return 1
+`
+
 export interface RedisThreadStoreOptions {
   key: (...parts: string[]) => string
   /**
@@ -62,6 +82,7 @@ export function createRedisThreadStore(
   const meta = (threadId: string) => key('thread', threadId)
   const seq = (threadId: string) => key('thread', threadId, 'seq')
   const log = (threadId: string) => key('thread', threadId, 'log')
+  const turn = (threadId: string) => key('thread', threadId, 'turn')
 
   return {
     async create(thread) {
@@ -126,6 +147,26 @@ export function createRedisThreadStore(
       // is separate from `readFrom`.
       const found = await client.xrange(log(threadId), `${cursor}-0`, `${cursor}-0`, 'COUNT', 1)
       return { hasEvents: length > 0, cursorFound: found.length > 0 }
+    },
+
+    async acquireTurn(threadId, { holder, leaseMs }) {
+      // `NX` is the whole acquisition: exactly one caller creates the key, and
+      // `PX` means a holder that dies releases it without anyone deciding it
+      // died. The lease is the key's own lifetime, as it is for idempotency.
+      const taken = await client.set(turn(threadId), holder, 'PX', leaseMs, 'NX')
+      if (taken === 'OK') return true
+
+      // Ours already — a re-acquire from the same attempt extends rather than
+      // refuses, so a retry inside one turn is not a deadlock against itself.
+      return (await client.eval(RENEW, 1, turn(threadId), holder, String(leaseMs))) === 1
+    },
+
+    async renewTurn(threadId, { holder, leaseMs }) {
+      return (await client.eval(RENEW, 1, turn(threadId), holder, String(leaseMs))) === 1
+    },
+
+    async releaseTurn(threadId, holder) {
+      await client.eval(RELEASE, 1, turn(threadId), holder)
     },
 
     async cancellationVersion(threadId) {
