@@ -10,6 +10,7 @@ import type { StoreRecord } from './store'
 import type { Middleware } from './middleware'
 import { scopedPlugins } from './middleware'
 import type { TopicBuilder, TopicRecord } from './topics'
+import type { LifecycleHooks } from './lifecycle'
 import { defineThread } from './thread-definition'
 import type { ThreadDefinition, ThreadFactory, ThreadRecord } from './thread-definition'
 
@@ -47,7 +48,7 @@ export interface PluginDefinition<
   Topics extends TopicRecord,
   Actions extends ActionRecord,
   Threads extends ThreadRecord,
-> {
+> extends LifecycleHooks {
   id: Id
   store?: StoreFactory<Stores>
   /**
@@ -89,7 +90,12 @@ export interface PluginDefinition<
    * Built last on purpose — resources, then parts, then actions, then threads —
    * so the references are real objects rather than a circular initialisation.
    */
-  threads?: Threads | ((thread: ThreadFactory, plugin: PluginShape<Stores, Resources, Parts, Topics, Actions>) => Threads)
+  threads?:
+    | Threads
+    | ((
+        thread: ThreadFactory,
+        plugin: PluginShape<Stores, Resources, Parts, Topics, Actions>,
+      ) => Threads)
   /**
    * Middleware for everything this plugin exposes — every action and every
    * discovery read. Typed with the plugin's stores, so an ownership check can
@@ -132,6 +138,8 @@ export interface Plugin<
   readonly actions: Actions
   readonly threads: Threads
   readonly middleware: readonly Middleware<{ store: Stores }>[]
+  readonly onStart: LifecycleHooks['onStart']
+  readonly onStop: LifecycleHooks['onStop']
 }
 
 /**
@@ -208,6 +216,8 @@ export function definePlugin<
     topics,
     actions,
     threads,
+    onStart: definition.onStart,
+    onStop: definition.onStop,
   }
 }
 
@@ -226,7 +236,7 @@ export type AnyPlugin = Plugin<string, any, any, any, any, any, any>
 // App — the type the client infers everything from (brief §18, §19)
 // ---------------------------------------------------------------------------
 
-export interface AppDefinition<Plugins extends readonly AnyPlugin[]> {
+export interface AppDefinition<Plugins extends readonly AnyPlugin[]> extends LifecycleHooks {
   plugins: Plugins
   /**
    * Middleware for every invocation in the app, running outside every plugin's.
@@ -302,6 +312,12 @@ export interface App<Plugins extends readonly AnyPlugin[] = readonly AnyPlugin[]
   /** Which plugin declared each thread definition. */
   readonly pluginOfThread: Record<string, AnyPlugin>
   readonly middleware: readonly Middleware<any>[]
+  /**
+   * Starts before every plugin's and stops after, the same nesting the app's
+   * middleware already has: the outer thing opens first and closes last.
+   */
+  readonly onStart: LifecycleHooks['onStart']
+  readonly onStop: LifecycleHooks['onStop']
   /**
    * How this app commits, discovered from its stores rather than declared.
    *
@@ -406,6 +422,8 @@ export function defineApp<const Plugins extends readonly AnyPlugin[]>(
     pluginOfResource,
     pluginOfThread,
     middleware: definition.middleware ?? [],
+    onStart: definition.onStart,
+    onStop: definition.onStop,
     transactions: transactionsOf(definition.plugins),
   } as App<Plugins>
 }

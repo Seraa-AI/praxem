@@ -1,13 +1,33 @@
 import type { Cursor, ServerFrame, ThreadEvent, Topic } from '@noda/protocol'
-import type { Thread, ThreadStore } from './thread'
+import { cursorAfter } from '@noda/protocol'
+import type { Thread, ThreadStore, TurnLease } from './thread'
 
 /**
  * Distribution for live projections. One process uses the in-memory
  * implementation; multiple processes use a Redis-backed one (brief §14).
  */
+/**
+ * What a control topic carries: one process asking another to act on a thread
+ * it is running. Never sent to a client, and never written to a log.
+ */
+export type ControlMessage = {
+  t: 'thread.cancel'
+  threadId: string
+  /** Durable generation written before this notification was published. */
+  version: number
+  reason?: string
+}
+
+/**
+ * The backplane distributes to other processes, and what needs distributing is
+ * not only what a client sees. A cancellation has to reach the process holding
+ * the turn, which is exactly the same problem as reaching a browser.
+ */
+export type BackplaneMessage = ServerFrame | ControlMessage
+
 export interface Backplane {
-  publish(topic: Topic, frame: ServerFrame): Promise<void>
-  subscribe(topic: Topic, handler: (frame: ServerFrame) => void): Promise<Subscription>
+  publish(topic: Topic, message: BackplaneMessage): Promise<void>
+  subscribe(topic: Topic, handler: (message: BackplaneMessage) => void): Promise<Subscription>
 }
 
 export interface Subscription {
@@ -15,7 +35,7 @@ export interface Subscription {
 }
 
 export function createMemoryBackplane(): Backplane {
-  const handlers = new Map<Topic, Set<(frame: ServerFrame) => void>>()
+  const handlers = new Map<Topic, Set<(message: BackplaneMessage) => void>>()
 
   return {
     async publish(topic, frame) {
@@ -42,6 +62,9 @@ export function createMemoryBackplane(): Backplane {
 export function createMemoryThreadStore(): ThreadStore {
   const threads = new Map<string, Thread>()
   const logs = new Map<string, Array<{ cursor: Cursor; event: ThreadEvent }>>()
+  const cancellations = new Map<string, number>()
+  const leases = new Map<string, TurnLease & { until: number }>()
+  const fences = new Map<string, number>()
   let sequence = 0
 
   return {
@@ -54,7 +77,10 @@ export function createMemoryThreadStore(): ThreadStore {
     async get(threadId) {
       return threads.get(threadId) ?? null
     },
-    async append(threadId, event) {
+    async append(threadId, event, lease) {
+      if (lease && !owns(leases.get(threadId), lease)) {
+        throw new Error(`Turn lease ${lease.fence} no longer owns thread "${threadId}"`)
+      }
       const log = logs.get(threadId) ?? []
       const cursor = String(++sequence).padStart(12, '0')
       log.push({ cursor, event })
@@ -70,7 +96,50 @@ export function createMemoryThreadStore(): ThreadStore {
     },
     async readFrom(threadId, cursor) {
       const log = logs.get(threadId) ?? []
-      return cursor ? log.filter((entry) => entry.cursor > cursor) : [...log]
+      return cursor ? log.filter((entry) => cursorAfter(entry.cursor, cursor)) : [...log]
+    },
+    async cancellationVersion(threadId) {
+      return cancellations.get(threadId) ?? 0
+    },
+    async requestCancellation(threadId) {
+      const version = (cancellations.get(threadId) ?? 0) + 1
+      cancellations.set(threadId, version)
+      return version
+    },
+
+    async acquireTurn(threadId, { holder, leaseMs }) {
+      const held = leases.get(threadId)
+      // A lapsed lease is taken over rather than waited on: its holder is
+      // presumed dead, and the alternative is a thread nobody can ever use
+      // again because the process that had it never came back.
+      if (held && held.until > Date.now()) {
+        if (held.holder !== holder) return undefined
+        leases.set(threadId, { ...held, until: Date.now() + leaseMs })
+        return { holder: held.holder, fence: held.fence }
+      }
+
+      const lease = { holder, fence: (fences.get(threadId) ?? 0) + 1 }
+      fences.set(threadId, lease.fence)
+      leases.set(threadId, { ...lease, until: Date.now() + leaseMs })
+      return lease
+    },
+
+    async renewTurn(threadId, lease, leaseMs) {
+      const held = leases.get(threadId)
+      if (!held || !owns(held, lease) || held.until <= Date.now()) return false
+
+      leases.set(threadId, { ...lease, until: Date.now() + leaseMs })
+      return true
+    },
+
+    async releaseTurn(threadId, lease) {
+      // Only ours. A holder whose lease lapsed and was taken over must not
+      // release the lease its successor is now running under.
+      if (owns(leases.get(threadId), lease)) leases.delete(threadId)
     },
   }
+}
+
+function owns(current: TurnLease | undefined, expected: TurnLease): boolean {
+  return current?.holder === expected.holder && current.fence === expected.fence
 }

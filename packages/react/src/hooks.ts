@@ -232,11 +232,18 @@ export function useConnection(): RealtimeStatus {
   )
 }
 
-export type ThreadStatus = 'idle' | 'running' | 'error'
+/**
+ * `queued` is the one worth having: a turn accepted and waiting behind another.
+ * Without it a client shows nothing and the sender assumes their message was
+ * lost — which is what a twenty-second wait behind a long turn looked like.
+ */
+export type ThreadStatus = 'idle' | 'queued' | 'running' | 'error'
 
 export interface UseThreadResult {
   messages: ReturnType<ThreadHandle['state']>['messages']
   status: ThreadStatus
+  /** How many turns are waiting, including this client's. */
+  queued: number
   error: Error | undefined
   send: (message: OutboundMessage) => void
   stop: () => void
@@ -262,12 +269,23 @@ export function useThread(input: { id: string | undefined }): UseThreadResult {
   )
 
   const last = state.messages.at(-1)
+
+  // Read from what the server said, not guessed from the last message. A thread
+  // whose last message is complete looks idle while the server is mid-turn on
+  // one this client has not been shown, and a message queued behind a long turn
+  // is otherwise indistinguishable from one that was dropped.
   const status: ThreadStatus =
-    last?.status === 'streaming' ? 'running' : last?.status === 'failed' ? 'error' : 'idle'
+    last?.status === 'failed'
+      ? 'error'
+      : state.turn.running
+        ? 'running'
+        : state.turn.queued > 0
+          ? 'queued'
+          : 'idle'
   const error = last?.error ? new Error(last.error.message) : undefined
 
   const send = useCallback((message: OutboundMessage) => handle?.send(message), [handle])
   const stop = useCallback(() => handle?.stop(), [handle])
 
-  return { messages: state.messages, status, error, send, stop }
+  return { messages: state.messages, status, queued: state.turn.queued, error, send, stop }
 }

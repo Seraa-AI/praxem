@@ -1,4 +1,16 @@
 import { memoryStorage, type Storage } from '@noda/core'
+import { spreadIf } from '@noda/core'
+import { connect, keyspace, type ConnectionOptions, type RedisClient } from './client'
+import { createRedisBackplane } from './backplane'
+import { createRedisIdempotencyStore } from './idempotency'
+import { createRedisOutbox } from './outbox'
+import { createRedisThreadStore } from './thread-store'
+export { connect, keyspace } from './client'
+export type { Connection, ConnectionOptions, RedisClient } from './client'
+export { createRedisThreadStore } from './thread-store'
+export type { RedisThreadStoreOptions } from './thread-store'
+export { createRedisBackplane } from './backplane'
+export type { RedisBackplaneOptions } from './backplane'
 
 /**
  * Redis-backed storage, and the one switch between developing and deploying.
@@ -14,38 +26,112 @@ import { memoryStorage, type Storage } from '@noda/core'
  * than as plumbing.
  */
 
-/** The narrow surface used here — any ioredis-compatible client satisfies it. */
-export interface RedisClient {
-  quit?(): Promise<unknown>
-  disconnect?(): void
-}
-
-export interface RedisStorageOptions {
-  /**
-   * Close the client when `Noda.close()` is called.
-   *
-   * Defaults to true for a URL — the storage made that client, so it owns it —
-   * and false for a client you passed in, because closing something the
-   * application still holds is the kind of help nobody asked for.
-   */
-  owns?: boolean
+export interface RedisStorageOptions extends ConnectionOptions {
+  /** How long a thread log lives after its last write. Omitted means forever. */
+  threadTtlSeconds?: number
+  /** How long a completed idempotency result is remembered. */
+  idempotencyTtlMs?: number
 }
 
 export function redis(
   source: string | RedisClient | null | undefined,
   options: RedisStorageOptions = {},
 ): Storage {
+  // The one deliberate choice a host makes about how durable it is. Memory is
+  // a real answer — it is what a test and a first `pnpm dev` want — but it is
+  // an answer, not a fallback, which is why it has to be asked for.
   if (source === null || source === undefined) return memoryStorage()
 
-  void options
-  // Deliberately a refusal rather than a fallback. Silently returning memory
-  // storage would give a deployment that asked for Redis a runtime that keeps
-  // nothing across a restart and reaches no second process — durable-looking,
-  // and wrong in exactly the situations durability was wanted for. Failing at
-  // boot is recoverable; discovering it from a customer is not.
-  throw new Error(
-    'Redis-backed storage is not implemented yet: the thread log (Streams), backplane (pub/sub), ' +
-      'outbox and idempotency store are still in-memory only. Pass `null` to run in memory ' +
-      'deliberately, or track the follow-up in TODO.md ("Durability is in-memory").',
-  )
+  const key = keyspace(options.namespace)
+  const primary = connect(source, options)
+
+  // Pub/sub needs its own connection: a client in subscriber mode may only
+  // issue subscribe commands. Duplicating rather than asking for a second one
+  // means a caller who supplied a configured client — TLS, sentinel, cluster —
+  // does not have to configure it twice.
+  const subscriber = primary.owned
+    ? connect(source, options)
+    : {
+        client: primary.client.duplicate({ lazyConnect: true }),
+        owned: true,
+        ready: () => Promise.resolve(),
+      }
+
+  return {
+    backplane: createRedisBackplane(primary.client, subscriber.client, { key }),
+    threads: createRedisThreadStore(primary.client, {
+      key,
+      ...spreadIf('ttlSeconds', options.threadTtlSeconds),
+    }),
+    outbox: createRedisOutbox(primary.client, { key }),
+    idempotency: createRedisIdempotencyStore(primary.client, {
+      key,
+      ...spreadIf('ttlMs', options.idempotencyTtlMs),
+    }),
+
+    // Nothing runs before both connections are up, so an unreachable Redis
+    // fails the boot rather than the first request that happens to need it.
+    async start(signal?: AbortSignal) {
+      await Promise.all([primary.ready(signal), waitFor(subscriber.client, signal)])
+    },
+
+    async close() {
+      // Only what this storage opened. Closing a client the application still
+      // holds is the kind of help nobody asked for.
+      const closing: Array<Promise<unknown>> = []
+      if (primary.owned) closing.push(closeClient(primary.client))
+      if (subscriber.owned) closing.push(closeClient(subscriber.client))
+      const settled = await Promise.allSettled(closing)
+      const errors = settled.flatMap((result) =>
+        result.status === 'rejected' ? [result.reason] : [],
+      )
+      if (errors.length > 0)
+        throw new AggregateError(errors, 'One or more Redis connections failed to close')
+    },
+  }
+}
+
+async function closeClient(client: RedisClient): Promise<void> {
+  if (client.status === 'ready') {
+    await client.quit()
+    return
+  }
+
+  // There is no server to acknowledge QUIT while startup is pending or has
+  // failed. `disconnect()` is the ioredis operation that cancels reconnects
+  // and releases the socket immediately in that state.
+  client.disconnect()
+}
+
+/** A duplicated client connects lazily, so readiness is asked for the same way. */
+async function waitFor(client: RedisClient, signal?: AbortSignal): Promise<void> {
+  const status = (): string => client.status
+  if (status() === 'ready') return
+  if (signal?.aborted) throw signal.reason
+  await new Promise<void>((resolve, reject) => {
+    let settled = false
+    const settle = (error?: unknown) => {
+      if (settled) return
+      settled = true
+      client.off('ready', onReady)
+      client.off('error', onError)
+      client.off('end', onEnd)
+      signal?.removeEventListener('abort', onAbort)
+      if (error) reject(error)
+      else resolve()
+    }
+    const onReady = () => settle()
+    const onError = (error: unknown) => settle(error)
+    const onEnd = () => settle(new Error('Redis subscriber ended before becoming ready'))
+    const onAbort = () => settle(signal?.reason ?? new Error('Redis startup was aborted'))
+    client.once('ready', onReady)
+    client.once('error', onError)
+    client.once('end', onEnd)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    // `duplicate()` is lazy so construction stays side-effect free. Attach the
+    // error listener before connect; otherwise ioredis reports the expected
+    // boot failure as an unhandled EventEmitter error as well as rejecting it.
+    if (status() === 'end' || status() === 'wait') void client.connect().catch(settle)
+    if (status() === 'ready') settle()
+  })
 }

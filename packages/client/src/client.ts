@@ -10,6 +10,7 @@ import type {
   StandardSchemaV1,
   TopicScheme,
 } from '@noda/core'
+import { spreadIf } from '@noda/core'
 import { defaultTopicScheme, validate } from '@noda/core'
 import { ActionCallError } from './transport'
 import type {
@@ -26,6 +27,7 @@ import { NormalizedCache } from './cache'
 import {
   addPendingMessage,
   applyThreadEvent,
+  applyThreadStatus,
   emptyThreadState,
   type ThreadState,
 } from './thread-state'
@@ -327,7 +329,7 @@ export class Client<A extends App<any>> {
       this.applyResources(result.resources)
       return {
         items: result.items as ResourceEntity<ResourcesOf<A>[Type]>[],
-        ...(result.nextCursor !== undefined ? { nextCursor: result.nextCursor } : {}),
+        ...spreadIf('nextCursor', result.nextCursor),
       }
     },
 
@@ -560,6 +562,15 @@ export class Client<A extends App<any>> {
         break
       case 'thread.event': {
         void this.applyThreadFrame(frame.threadId, frame.event, frame.cursor)
+        return
+      }
+      case 'thread.status': {
+        // Live state, never logged — so it is applied without touching the
+        // cursor a reconnect resumes from.
+        this.setThreadState(
+          frame.threadId,
+          applyThreadStatus(this.threads.get(frame.threadId) ?? emptyThreadState(), frame.status),
+        )
         break
       }
       case 'topic.ready': {

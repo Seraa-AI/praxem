@@ -20,6 +20,17 @@ export interface TopicScheme {
    * system ever parses a topic string — replay asks the scheme instead.
    */
   threadIdOf(topic: Topic): string | undefined
+  /**
+   * Where processes talk to each other about a thread, rather than to clients.
+   *
+   * A separate scope because cancellation is not a projection: it is addressed
+   * to whichever process is running the work, and a browser has no business
+   * receiving it. `Session` refuses to join anything under this prefix, so the
+   * separation is enforced rather than assumed.
+   */
+  control(threadId: string): Topic
+  /** Whether a topic belongs to the control plane. */
+  isControl(topic: Topic): boolean
 }
 
 /**
@@ -34,6 +45,8 @@ export const defaultTopicScheme: TopicScheme = {
     const [head, id, ...rest] = topic.split('/')
     return head === 'thread' && id && rest.length === 0 ? id : undefined
   },
+  control: (threadId) => `control/thread/${threadId}`,
+  isControl: (topic) => topic.startsWith('control/'),
 }
 
 // ---------------------------------------------------------------------------

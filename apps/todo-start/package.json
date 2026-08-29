@@ -10,7 +10,8 @@
     "build": "vite build --configLoader bundle",
     "start": "node .output/server/index.mjs",
     "typecheck": "tsc --noEmit",
-    "clean": "rm -rf .output .nitro .tanstack dist .turbo"
+    "clean": "rm -rf .output .nitro .tanstack dist .turbo",
+    "worker": "tsx src/server/worker.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.41",
@@ -34,6 +35,7 @@
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^6.0.1",
+    "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vite": "^8.0.0"
   }

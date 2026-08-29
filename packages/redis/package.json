@@ -26,7 +26,9 @@
     "clean": "rm -rf dist .turbo"
   },
   "dependencies": {
-    "@noda/core": "workspace:*"
+    "@noda/core": "workspace:*",
+    "@noda/protocol": "workspace:*",
+    "ioredis": "^5.4.1"
   },
   "devDependencies": {
     "tsup": "^8.5.0",

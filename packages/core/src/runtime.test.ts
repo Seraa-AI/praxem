@@ -3,8 +3,9 @@ import { z } from 'zod'
 import type { ServerFrame } from '@noda/protocol'
 import { defineAction } from './action'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
+import type { Backplane } from './backplane'
 import { createMemoryIdempotencyStore } from './idempotency'
-import type { Job } from './jobs'
+import type { Job, JobQueue } from './jobs'
 import { selectResume } from './resume'
 import { createSession } from './session'
 import { scope, type Middleware } from './middleware'
@@ -61,6 +62,9 @@ function createNoteStore() {
 
   return { notes: resourceStore('note', impl) }
 }
+
+/** What each turn was given as history, recorded by the fixture's reply. */
+const historySeen: Array<{ question: string; history: string[] }> = []
 
 /** Every operation permitted. Real policies are the point of the type. */
 const allowAll = {
@@ -156,12 +160,31 @@ function buildApp() {
           throw new Error('nope')
         },
       }),
+      // Runs until the invocation's signal is aborted — how a turn that is
+      // still in flight is held still long enough to be cancelled.
+      forever: action.with(threadContext(parts))({
+        execute: async (_input, ctx) => {
+          await ctx.thread.write(parts.progress({ step: 1 }))
+          await new Promise((_resolve, reject) => {
+            if (ctx.signal.aborted) {
+              reject(ctx.signal.reason)
+              return
+            }
+            ctx.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+          })
+          return { done: true }
+        },
+      }),
       // What answers a message carrying no command. An ordinary action, which
       // is the whole point: it is validated, wrapped and committed like any
       // other.
       reply: action.with(threadContext(parts))({
         input: z.object({ text: z.string() }),
         execute: async (input, ctx) => {
+          historySeen.push({
+            question: input.text,
+            history: (await ctx.transcript()).map((message) => message.text),
+          })
           await ctx.thread.text(`heard: ${input.text}`)
           return { answered: true }
         },
@@ -233,6 +256,7 @@ describe('actions', () => {
       { id: 'notes.boom', describe: undefined, effect: 'mutate' },
       { id: 'notes.peek', describe: undefined, effect: 'read' },
       { id: 'notes.markThenFail', describe: undefined, effect: 'mutate' },
+      { id: 'notes.forever', describe: undefined, effect: 'mutate' },
       { id: 'notes.reply', describe: undefined, effect: 'mutate' },
     ])
   })
@@ -857,15 +881,88 @@ describe('thread turns', () => {
         : [],
     )
 
-    // A thread is a conversation, so its turns are ordered. Interleaved turns
-    // produce a transcript nobody said.
+    // A thread is a conversation, so its turns are answered in order.
     expect(order).toEqual(['first', 'second'])
 
     const roles = events.flatMap(({ event }) =>
       event.type === 'message.started' ? [event.role] : [],
     )
-    // user, assistant, user, assistant — not user, user, assistant, assistant.
-    expect(roles).toEqual(['user', 'assistant', 'user', 'assistant'])
+
+    // Both messages are recorded when they were said, so a second line typed
+    // before the first is answered appears immediately rather than twenty
+    // seconds later. Somebody who typed twice did say two things in a row;
+    // holding the second back to make the transcript alternate meant a thread
+    // that showed nothing at all while it waited.
+    expect(roles).toEqual(['user', 'user', 'assistant', 'assistant'])
+  })
+
+  it('answers the first message without having read the second', async () => {
+    const { runtime } = setup()
+    const threads = createThreadRuntime(runtime)
+    historySeen.length = 0
+
+    // Both typed before either is answered, so both are recorded immediately.
+    await Promise.all([
+      threads.send({
+        threadId: 'thread_context',
+        principal,
+        message: { parts: [{ type: 'text', text: 'first question' }] },
+      }),
+      threads.send({
+        threadId: 'thread_context',
+        principal,
+        message: { parts: [{ type: 'text', text: 'second question' }] },
+      }),
+    ])
+
+    expect(historySeen.map((turn) => turn.question)).toEqual(['first question', 'second question'])
+
+    // The first turn's history stops at the question it answers. Recording the
+    // second message the moment it arrived must not mean answering the first as
+    // though the second had already been read.
+    expect(historySeen[0]?.history).toEqual([])
+
+    // The second turn opened later, so everything before it is legitimately
+    // its history — including the first exchange.
+    expect(historySeen[1]?.history).toEqual(['first question', 'heard: first question'])
+  })
+
+  it('creates a new thread only once when its first messages arrive together', async () => {
+    const base = createMemoryThreadStore()
+    let releaseCreate!: () => void
+    const creating = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    let creates = 0
+    const store: ThreadStore = {
+      ...base,
+      async create(thread) {
+        creates += 1
+        await creating
+        return base.create(thread)
+      },
+    }
+    const { runtime } = setup({ threads: store })
+    const threads = createThreadRuntime(runtime)
+
+    const first = threads.send({
+      threadId: 'thread_first_race',
+      principal,
+      message: { parts: [{ type: 'text', text: 'first' }] },
+    })
+    const second = threads.send({
+      threadId: 'thread_first_race',
+      principal,
+      message: { parts: [{ type: 'text', text: 'second' }] },
+    })
+
+    await vi.waitFor(() => expect(creates).toBe(1))
+    releaseCreate()
+    await Promise.all([first, second])
+
+    expect(creates).toBe(1)
+    const events = await store.readFrom('thread_first_race')
+    expect(events.filter(({ event }) => event.type === 'message.started')).toHaveLength(4)
   })
 })
 
@@ -1054,6 +1151,11 @@ describe('joining a live topic', () => {
       get: inner.get.bind(inner),
       append: inner.append.bind(inner),
       describeResume: inner.describeResume.bind(inner),
+      cancellationVersion: inner.cancellationVersion.bind(inner),
+      requestCancellation: inner.requestCancellation.bind(inner),
+      acquireTurn: inner.acquireTurn.bind(inner),
+      renewTurn: inner.renewTurn.bind(inner),
+      releaseTurn: inner.releaseTurn.bind(inner),
       async readFrom(threadId, after) {
         if (firstRead) {
           firstRead = false
@@ -1426,9 +1528,9 @@ describe('commit-safe delivery', () => {
       app: buildApp(),
       threads: createMemoryThreadStore(),
       backplane: {
-        publish: async (_topic, frame) => {
+        publish: async (_topic, message) => {
           if (broken) throw new Error('backplane down')
-          delivered.push(frame)
+          if (message.t !== 'thread.cancel') delivered.push(message)
         },
         subscribe: createMemoryBackplane().subscribe,
       },
@@ -2132,6 +2234,8 @@ describe('createNoda', () => {
       },
     })
 
+    expect(seen).toHaveLength(0)
+    await noda.start()
     expect(seen).toHaveLength(1)
     expect(seen[0]).toBe(noda.runtime)
 
@@ -2228,6 +2332,7 @@ describe('createNoda', () => {
       projectionRetryMs: 5,
     })
 
+    await noda.start()
     await noda.runtime.invoke('notes.create', { title: 'retried' }, { principal })
 
     // Nothing else calls the runtime: the loop is what gets this delivered.
@@ -2247,6 +2352,7 @@ describe('createNoda', () => {
       jobs: () => ({ enqueue: async () => 'job_1', close: async () => void closed.push('jobs') }),
     })
 
+    await noda.start()
     await noda.close()
     expect(closed).toEqual(['jobs', 'storage'])
 
@@ -2653,5 +2759,1010 @@ describe('Provisional join boundary', () => {
     // claims to mark.
     const cursors = events.map((frame) => frame.cursor).filter(Boolean)
     expect(new Set(cursors).size).toBe(cursors.length)
+  })
+})
+
+describe('Lifecycle', () => {
+  const order: string[] = []
+
+  function plugin(id: string, hooks: { fail?: boolean } = {}) {
+    return definePlugin({
+      id,
+      actions: (action) => ({ noop: action({ effect: 'read', execute: async () => true }) }),
+      onStart: async () => {
+        if (hooks.fail) throw new Error(`${id} could not open`)
+        order.push(`start:${id}`)
+      },
+      onStop: async () => void order.push(`stop:${id}`),
+    })
+  }
+
+  beforeEach(() => {
+    order.length = 0
+  })
+
+  it('starts the app before its plugins and stops it after', async () => {
+    const app = defineApp({
+      plugins: [plugin('one'), plugin('two')],
+      onStart: async () => void order.push('start:app'),
+      onStop: async () => void order.push('stop:app'),
+    })
+
+    const noda = createNoda({ app, singleton: false, onWarning: () => {} })
+    expect(noda.running).toBe(false)
+
+    await noda.start()
+    expect(noda.running).toBe(true)
+    await noda.close()
+
+    // Outer opens first and closes last, the same nesting the app's middleware
+    // already has.
+    expect(order).toEqual([
+      'start:app',
+      'start:one',
+      'start:two',
+      'stop:two',
+      'stop:one',
+      'stop:app',
+    ])
+    expect(noda.running).toBe(false)
+  })
+
+  it('leaves nothing running when a start hook fails', async () => {
+    const app = defineApp({
+      plugins: [plugin('one'), plugin('broken', { fail: true }), plugin('three')],
+    })
+    const noda = createNoda({ app, singleton: false, onWarning: () => {} })
+
+    await expect(noda.start()).rejects.toThrow(/Starting "broken" failed, so nothing is running/)
+
+    // The one that did start was stopped; the one after never started.
+    expect(order).toEqual(['start:one', 'stop:one'])
+    expect(noda.running).toBe(false)
+    await noda.close()
+  })
+
+  it('starts once when the host starts twice', async () => {
+    const noda = createNoda({
+      app: defineApp({ plugins: [plugin('once')] }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    await Promise.all([noda.start(), noda.start()])
+    await noda.start()
+
+    expect(order).toEqual(['start:once'])
+    await noda.close()
+  })
+
+  it('makes every concurrent starter wait for readiness', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [
+          definePlugin({
+            id: 'slow',
+            onStart: () => gate,
+          }),
+        ],
+      }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    const first = noda.start()
+    const second = noda.start()
+    let ready = false
+    void second.then(() => {
+      ready = true
+    })
+    await Promise.resolve()
+    expect(ready).toBe(false)
+
+    release()
+    await Promise.all([first, second])
+    expect(ready).toBe(true)
+    await noda.close()
+  })
+
+  it('starts storage once and includes it in the shared readiness barrier', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let starts = 0
+    const storage: Storage = {
+      ...memoryStorage(),
+      start: async () => {
+        starts += 1
+        await gate
+      },
+    }
+    const noda = createNoda({
+      app: defineApp({ plugins: [] }),
+      storage,
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    const first = noda.start()
+    const second = noda.start()
+    expect(starts).toBe(1)
+    release()
+    await Promise.all([first, second])
+    expect(starts).toBe(1)
+    await noda.close()
+  })
+
+  it('aborts storage startup and never enters plugin hooks when close races it', async () => {
+    const events: string[] = []
+    const storage: Storage = {
+      ...memoryStorage(),
+      start: (signal) =>
+        new Promise<void>((_resolve, reject) => {
+          signal?.addEventListener(
+            'abort',
+            () => {
+              events.push('storage:aborted')
+              reject(signal.reason)
+            },
+            { once: true },
+          )
+        }),
+      close: async () => void events.push('storage:closed'),
+    }
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [
+          definePlugin({
+            id: 'must-not-start',
+            onStart: () => void events.push('plugin:started'),
+          }),
+        ],
+      }),
+      storage,
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    const starting = noda.start()
+    const closing = noda.close()
+    await expect(starting).rejects.toThrow(/closing/i)
+    await closing
+    expect(events).toEqual(['storage:aborted', 'storage:closed'])
+    expect(noda.running).toBe(false)
+  })
+
+  it('waits for an in-flight start to unwind before close completes', async () => {
+    let release!: () => void
+    let entered!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const startedHook = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [
+          definePlugin({
+            id: 'slow-close',
+            onStart: () => {
+              entered()
+              return gate
+            },
+            onStop: () => void order.push('stop:slow-close'),
+          }),
+        ],
+      }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    const starting = noda.start()
+    await startedHook
+    const closing = noda.close()
+    let closed = false
+    void closing.then(() => {
+      closed = true
+    })
+    await Promise.resolve()
+    expect(closed).toBe(false)
+
+    release()
+    await expect(starting).rejects.toThrow(/operation was aborted/i)
+    await closing
+    expect(order).toContain('stop:slow-close')
+    expect(noda.running).toBe(false)
+  })
+
+  it('attempts every framework cleanup and makes concurrent closers wait', async () => {
+    const released: string[] = []
+    let releaseStorage!: () => void
+    let storageEntered!: () => void
+    const storageGate = new Promise<void>((resolve) => {
+      releaseStorage = resolve
+    })
+    const storageStarted = new Promise<void>((resolve) => {
+      storageEntered = resolve
+    })
+    const noda = createNoda({
+      app: defineApp({ plugins: [] }),
+      singleton: false,
+      onWarning: () => {},
+      storage: {
+        ...memoryStorage(),
+        close: async () => {
+          released.push('storage')
+          storageEntered()
+          await storageGate
+        },
+      },
+      jobs: {
+        enqueue: async () => 'job',
+        close: async () => {
+          released.push('jobs')
+          throw new Error('jobs would not close')
+        },
+      } as JobQueue,
+    })
+
+    await noda.start()
+    const first = noda.close()
+    const second = noda.close()
+    let closed = false
+    void second.catch(() => {
+      closed = true
+    })
+    await storageStarted
+    expect(released).toEqual(['jobs', 'storage'])
+    expect(closed).toBe(false)
+
+    releaseStorage()
+    await expect(first).rejects.toThrow(/resources failed to close/)
+    await expect(second).rejects.toThrow(/resources failed to close/)
+    expect(closed).toBe(true)
+  })
+
+  it('keeps stopping after a stop hook throws', async () => {
+    const noisy = definePlugin({
+      id: 'noisy',
+      actions: (action) => ({ noop: action({ effect: 'read', execute: async () => true }) }),
+      onStop: async () => {
+        throw new Error('release failed')
+      },
+    })
+
+    const warnings: string[] = []
+    const noda = createNoda({
+      app: defineApp({ plugins: [plugin('first'), noisy] }),
+      singleton: false,
+      onWarning: (message) => warnings.push(message),
+    })
+
+    await noda.start()
+    await noda.close()
+
+    // One plugin failing to release must not strand the rest, or the process
+    // never exits.
+    expect(order).toEqual(['start:first', 'stop:first'])
+    expect(warnings.some((message) => message.includes('Stopping "noisy" failed'))).toBe(true)
+  })
+
+  it('aborts the shutdown signal so long-lived work can unwind', async () => {
+    let signalled = false
+    const watching = definePlugin({
+      id: 'watching',
+      actions: (action) => ({ noop: action({ effect: 'read', execute: async () => true }) }),
+      onStart: ({ signal }) => {
+        signal.addEventListener('abort', () => {
+          signalled = true
+        })
+      },
+    })
+
+    const noda = createNoda({
+      app: defineApp({ plugins: [watching] }),
+      singleton: false,
+      onWarning: () => {},
+    })
+    await noda.start()
+    expect(signalled).toBe(false)
+
+    await noda.close()
+    expect(signalled).toBe(true)
+  })
+
+  it('hands a hook the runtime, and no ambient identity', async () => {
+    let seen: unknown
+    const seeding = definePlugin({
+      id: 'seeding',
+      actions: (action) => ({ noop: action({ effect: 'read', execute: async () => 'ran' }) }),
+      onStart: async ({ runtime }) => {
+        // A hook doing domain work names who it runs as. Nothing supplies one.
+        seen = await runtime.invoke('seeding.noop', undefined, {
+          principal: { orgId: 'system' },
+        })
+      },
+    })
+
+    const noda = createNoda({
+      app: defineApp({ plugins: [seeding] }),
+      singleton: false,
+      onWarning: () => {},
+    })
+    await noda.start()
+
+    expect(seen).toMatchObject({ output: 'ran' })
+    await noda.close()
+  })
+})
+
+describe('Storage lifecycle', () => {
+  it('opens storage before any plugin hook runs', async () => {
+    const order: string[] = []
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [
+          definePlugin({
+            id: 'needs-storage',
+            onStart: () => void order.push('plugin'),
+          }),
+        ],
+      }),
+      singleton: false,
+      onWarning: () => {},
+      storage: { ...memoryStorage(), start: async () => void order.push('storage') },
+    })
+
+    await noda.start()
+    // A plugin reaching for a store must not find an unconnected one.
+    expect(order).toEqual(['storage', 'plugin'])
+    await noda.close()
+  })
+
+  it('fails the boot when storage cannot be opened', async () => {
+    const noda = createNoda({
+      app: defineApp({ plugins: [] }),
+      singleton: false,
+      onWarning: () => {},
+      storage: {
+        ...memoryStorage(),
+        start: async () => {
+          throw new Error('redis unreachable')
+        },
+      },
+    })
+
+    // Better than coming up and failing the first request: a deploy that does
+    // not start is visible, one that starts broken is not.
+    await expect(noda.start()).rejects.toThrow(/redis unreachable/)
+    expect(noda.running).toBe(false)
+  })
+})
+
+describe('Cancellation across processes', () => {
+  /**
+   * Two runtimes over one backplane and one thread store — a web instance and a
+   * worker. The stop arrives at the instance that is *not* running the turn,
+   * which is the arrangement from the moment a worker leaves the web process.
+   */
+  function twoProcesses() {
+    const backplane = createMemoryBackplane()
+    const threads = createMemoryThreadStore()
+    const build = () => createRuntime({ app: buildApp(), backplane, threads, onWarning: () => {} })
+
+    const worker = build()
+    const web = build()
+    return {
+      worker: { runtime: worker, threads: createThreadRuntime(worker) },
+      web: { runtime: web, threads: createThreadRuntime(web) },
+    }
+  }
+
+  const started = async (runtime: Runtime, threadId: string) =>
+    vi.waitFor(async () => {
+      const events = await runtime.threadStore.readFrom(threadId)
+      expect(events.some(({ event }) => event.type === 'message.part')).toBe(true)
+    })
+
+  it('stops a turn running in another process', async () => {
+    const { worker, web } = twoProcesses()
+
+    const running = worker.threads.send({
+      threadId: 'thread_remote',
+      principal,
+      message: { parts: [{ type: 'command', action: 'notes.forever', input: {} }] },
+    })
+    await started(worker.runtime, 'thread_remote')
+
+    // The web instance holds no turn for this thread in its own map. Before
+    // cancellation crossed the backplane this stopped nothing, silently.
+    await expect(web.threads.stop({ threadId: 'thread_remote', principal })).resolves.toBe(true)
+    await running
+
+    const events = await web.runtime.threadStore.readFrom('thread_remote')
+    const statuses = events.flatMap(({ event }) =>
+      event.type === 'message.part' && event.part.name === 'action'
+        ? [(event.part.data as { status: string }).status]
+        : [],
+    )
+    expect(statuses.at(-1)).toBe('failed')
+  })
+
+  it('reaches only the thread it names', async () => {
+    const { worker, web } = twoProcesses()
+
+    const running = worker.threads.send({
+      threadId: 'thread_untouched',
+      principal,
+      message: { parts: [{ type: 'command', action: 'notes.forever', input: {} }] },
+    })
+    await started(worker.runtime, 'thread_untouched')
+
+    await web.threads.stop({ threadId: 'thread_elsewhere', principal })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    const events = await web.runtime.threadStore.readFrom('thread_untouched')
+    expect(events.some(({ event }) => event.type === 'message.failed')).toBe(false)
+
+    await web.threads.stop({ threadId: 'thread_untouched', principal })
+    await running
+  })
+
+  it('reconciles a cancellation whose notification was lost', async () => {
+    const live = createMemoryBackplane()
+    const store = createMemoryThreadStore()
+    const withoutControlNotifications: Backplane = {
+      subscribe: live.subscribe,
+      async publish(topic, message) {
+        if (message.t !== 'thread.cancel') await live.publish(topic, message)
+      },
+    }
+    const workerRuntime = createRuntime({
+      app: buildApp(),
+      backplane: withoutControlNotifications,
+      threads: store,
+      onWarning: () => {},
+    })
+    const webRuntime = createRuntime({
+      app: buildApp(),
+      backplane: withoutControlNotifications,
+      threads: store,
+      onWarning: () => {},
+    })
+    const worker = createThreadRuntime(workerRuntime, { cancellationPollMs: 5 })
+    const web = createThreadRuntime(webRuntime)
+
+    const running = worker.send({
+      threadId: 'thread_lost_notification',
+      principal,
+      message: { parts: [{ type: 'command', action: 'notes.forever', input: {} }] },
+    })
+    await started(workerRuntime, 'thread_lost_notification')
+
+    await expect(web.stop({ threadId: 'thread_lost_notification', principal })).resolves.toBe(true)
+    await running
+
+    const events = await store.readFrom('thread_lost_notification')
+    expect(events.some(({ event }) => event.type === 'message.failed')).toBe(true)
+  })
+
+  it('cleans up a turn when its control subscription cannot be acquired', async () => {
+    const live = createMemoryBackplane()
+    const frames: ServerFrame[] = []
+    const backplane: Backplane = {
+      async publish(topic, message) {
+        if (message.t !== 'thread.cancel') frames.push(message)
+        await live.publish(topic, message)
+      },
+      subscribe(topic, handler) {
+        if (topic.startsWith('control/')) return Promise.reject(new Error('control unavailable'))
+        return live.subscribe(topic, handler)
+      },
+    }
+    const runtime = createRuntime({
+      app: buildApp(),
+      backplane,
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+
+    await createThreadRuntime(runtime).send({
+      threadId: 'thread_subscription_failure',
+      principal,
+      message: { parts: [{ type: 'command', action: 'notes.forever', input: {} }] },
+    })
+
+    const statuses = frames.flatMap((frame) =>
+      frame.t === 'thread.status' ? [frame.status.running] : [],
+    )
+    expect(statuses.at(-1)).toBe(false)
+    const events = await runtime.threadStore.readFrom('thread_subscription_failure')
+    expect(events.some(({ event }) => event.type === 'message.failed')).toBe(true)
+  })
+
+  it('never lets a client observe the control plane', async () => {
+    const { web } = twoProcesses()
+    const frames: ServerFrame[] = []
+    const session = createSession({
+      runtime: web.runtime,
+      threads: web.threads,
+      principal,
+      send: (frame) => frames.push(frame),
+    })
+
+    // Not a policy decision: a control topic carries instructions between
+    // processes, and joining it would reveal when work is cancelled and by whom.
+    await session.handle({
+      t: 'topic.join',
+      topic: web.runtime.topics.control('thread_control'),
+    })
+
+    expect(frames).toEqual([
+      {
+        t: 'error',
+        code: 'forbidden',
+        message: 'Not allowed to observe "control/thread/thread_control"',
+      },
+    ])
+  })
+})
+
+describe('Turn lease', () => {
+  /** Two runtimes over one store and backplane: a web instance and a worker. */
+  function twoProcesses(options?: { turnLeaseMs?: number; turnWaitMs?: number }) {
+    const backplane = createMemoryBackplane()
+    const store = createMemoryThreadStore()
+    const build = () =>
+      createRuntime({ app: buildApp(), backplane, threads: store, onWarning: () => {} })
+
+    const a = build()
+    const b = build()
+    return {
+      store,
+      a: { runtime: a, threads: createThreadRuntime(a, options ?? {}) },
+      b: { runtime: b, threads: createThreadRuntime(b, options ?? {}) },
+    }
+  }
+
+  it('will not let two processes run one thread at once', async () => {
+    const { a, b } = twoProcesses({ turnWaitMs: 200 })
+
+    const first = a.threads.send({
+      threadId: 'thread_leased',
+      principal,
+      message: { parts: [{ type: 'command', action: 'notes.forever', input: {} }] },
+    })
+    await vi.waitFor(async () => {
+      const events = await a.runtime.threadStore.readFrom('thread_leased')
+      expect(events.some(({ event }) => event.type === 'message.part')).toBe(true)
+    })
+
+    // The other process holds no local queue for this thread, so nothing in
+    // memory stops it. The lease does — and it waits rather than refusing,
+    // because a second message on a busy thread is ordinary use.
+    await expect(
+      b.threads.send({
+        threadId: 'thread_leased',
+        principal,
+        message: { parts: [{ type: 'text', text: 'me too' }] },
+      }),
+    ).rejects.toThrow(/running a turn elsewhere/)
+
+    const whileFirstRuns = await a.runtime.threadStore.readFrom('thread_leased')
+    expect(
+      whileFirstRuns.filter(
+        ({ event }) => event.type === 'message.started' && event.role === 'assistant',
+      ),
+    ).toHaveLength(1)
+
+    await a.threads.stop({ threadId: 'thread_leased', principal })
+    await first
+  })
+
+  it('runs the waiting turn once the lease is released', async () => {
+    const { a, b } = twoProcesses({ turnWaitMs: 5_000 })
+
+    const first = a.threads.send({
+      threadId: 'thread_handover',
+      principal,
+      message: { parts: [{ type: 'command', action: 'notes.forever', input: {} }] },
+    })
+    await vi.waitFor(async () => {
+      const events = await a.runtime.threadStore.readFrom('thread_handover')
+      expect(events.some(({ event }) => event.type === 'message.part')).toBe(true)
+    })
+
+    const waiting = b.threads.send({
+      threadId: 'thread_handover',
+      principal,
+      message: { parts: [{ type: 'text', text: 'after you' }] },
+    })
+
+    await a.threads.stop({ threadId: 'thread_handover', principal })
+    await first
+    await waiting
+
+    // Both turns ran, in order, in different processes.
+    const events = await a.runtime.threadStore.readFrom('thread_handover')
+    const roles = events.flatMap(({ event }) =>
+      event.type === 'message.started' ? [event.role] : [],
+    )
+    expect(roles.filter((role) => role === 'assistant')).toHaveLength(2)
+  })
+
+  it('takes over a lease whose holder stopped renewing it', async () => {
+    const { store } = twoProcesses()
+
+    // A process that died mid-turn: it holds the lease and will never renew.
+    await store.acquireTurn('thread_dead', { holder: 'dead_process', leaseMs: 40 })
+    expect(
+      await store.acquireTurn('thread_dead', { holder: 'live', leaseMs: 1000 }),
+    ).toBeUndefined()
+
+    await new Promise((resolve) => setTimeout(resolve, 60))
+
+    // A thread nobody can ever run again is worse than a turn that ran twice.
+    expect(await store.acquireTurn('thread_dead', { holder: 'live', leaseMs: 1000 })).toMatchObject(
+      {
+        holder: 'live',
+      },
+    )
+  })
+
+  it('refuses to renew or release a lease that was taken over', async () => {
+    const { store } = twoProcesses()
+
+    const first = await store.acquireTurn('thread_fenced', { holder: 'first', leaseMs: 30 })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(first).toBeDefined()
+    expect(
+      await store.acquireTurn('thread_fenced', { holder: 'second', leaseMs: 1000 }),
+    ).toMatchObject({ holder: 'second' })
+
+    // The original may still be alive and slow. Renewing would extend somebody
+    // else's lease; releasing would hand the thread away while they run it.
+    expect(await store.renewTurn('thread_fenced', first!, 1000)).toBe(false)
+    await store.releaseTurn('thread_fenced', first!)
+    expect(
+      await store.acquireTurn('thread_fenced', { holder: 'third', leaseMs: 1000 }),
+    ).toBeUndefined()
+  })
+
+  it('stops a turn whose lease was taken from under it', async () => {
+    const inner = createMemoryThreadStore()
+    let renewals = 0
+    const losesTheLease: ThreadStore = {
+      ...inner,
+      async renewTurn(threadId, lease, leaseMs) {
+        renewals += 1
+        // The heartbeat is refused, which is what a holder sees after its lease
+        // lapsed and somebody else took it.
+        if (renewals > 1) return false
+        return inner.renewTurn(threadId, lease, leaseMs)
+      },
+    }
+
+    const runtime = createRuntime({
+      app: buildApp(),
+      backplane: createMemoryBackplane(),
+      threads: losesTheLease,
+      onWarning: () => {},
+    })
+    const threads = createThreadRuntime(runtime, { turnLeaseMs: 30 })
+
+    // A refused renewal means another process is running this thread now.
+    // Continuing would write into a transcript that process believes it owns,
+    // and both would be half right.
+    await threads.send({
+      threadId: 'thread_stolen',
+      principal,
+      message: { parts: [{ type: 'command', action: 'notes.forever', input: {} }] },
+    })
+
+    const events = await runtime.threadStore.readFrom('thread_stolen')
+    expect(events.some(({ event }) => event.type === 'message.failed')).toBe(true)
+  })
+})
+
+describe('Noda.run', () => {
+  it('starts, waits, and closes when its signal aborts', async () => {
+    const order: string[] = []
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [
+          definePlugin({
+            id: 'served',
+            onStart: () => void order.push('start'),
+            onStop: () => void order.push('stop'),
+          }),
+        ],
+      }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    const controller = new AbortController()
+    const running = noda.run({ signal: controller.signal, signals: [] })
+
+    await vi.waitFor(() => expect(noda.running).toBe(true))
+    expect(order).toEqual(['start'])
+
+    controller.abort()
+    await running
+
+    // Resolves only once shutdown is complete, so a caller that exits when this
+    // returns exits after the connections are released rather than during.
+    expect(order).toEqual(['start', 'stop'])
+    expect(noda.running).toBe(false)
+  })
+
+  it('returns immediately when its signal has already aborted', async () => {
+    const noda = createNoda({
+      app: defineApp({ plugins: [] }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    await noda.run({ signal: AbortSignal.abort(), signals: [] })
+    expect(noda.running).toBe(false)
+  })
+
+  it('shuts down once when told to stop twice', async () => {
+    let stops = 0
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [definePlugin({ id: 'twice', onStop: () => void (stops += 1) })],
+      }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    const controller = new AbortController()
+    const running = noda.run({ signal: controller.signal, signals: [] })
+    await vi.waitFor(() => expect(noda.running).toBe(true))
+
+    // An impatient second Ctrl-C must not start a second shutdown.
+    controller.abort()
+    controller.abort()
+    await running
+
+    expect(stops).toBe(1)
+  })
+})
+
+describe('Noda.run shutdown sources', () => {
+  it('resolves when close() is called from somewhere else', async () => {
+    const noda = createNoda({
+      app: defineApp({ plugins: [definePlugin({ id: 'external' })] }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    const running = noda.run({ signal: new AbortController().signal, signals: [] })
+    await vi.waitFor(() => expect(noda.running).toBe(true))
+
+    // An HTTP server, a test harness or a failing subsystem can start the
+    // shutdown. `run()` has to notice, or the worker waits forever with its
+    // listeners still attached to a runtime that is already closed.
+    await noda.close()
+    await running
+    expect(noda.running).toBe(false)
+  })
+
+  it('refuses a run that nothing could ever stop', async () => {
+    const noda = createNoda({
+      app: defineApp({ plugins: [] }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    // Feature detection turns a configuration mistake into an invisible hang:
+    // everything starts, and then the process sits waiting for an event that
+    // cannot arrive.
+    await expect(noda.run({ signals: [] })).rejects.toThrow(/no way to be stopped/)
+  })
+
+  it('unwinds a startup that was interrupted before it finished', async () => {
+    const order: string[] = []
+    let release!: () => void
+    const slow = new Promise<void>((resolve) => {
+      release = resolve
+    })
+
+    const controller = new AbortController()
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [
+          definePlugin({
+            id: 'slow-boot',
+            onStart: async () => {
+              order.push('starting')
+              // The shutdown arrives while this is still opening.
+              controller.abort()
+              await slow
+              order.push('started')
+            },
+            onStop: () => void order.push('stopped'),
+          }),
+        ],
+      }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    const running = noda.run({ signal: controller.signal, signals: [] })
+    await vi.waitFor(() => expect(order).toContain('starting'))
+    release()
+    await running
+
+    // A signal during startup must not kill the process where it stands: what
+    // had started is stopped, and only then does the run resolve.
+    expect(order).toEqual(['starting', 'started', 'stopped'])
+    expect(noda.running).toBe(false)
+  })
+
+  it('keeps listening while it cleans up, so a second signal cannot kill it', async () => {
+    const handlers = new Map<string, Set<() => void>>()
+    const host = globalThis as { process?: unknown }
+    const original = host.process
+    let releaseStop!: () => void
+    const slowStop = new Promise<void>((resolve) => {
+      releaseStop = resolve
+    })
+
+    host.process = {
+      on: (signal: string, handler: () => void) => {
+        const set = handlers.get(signal) ?? new Set()
+        set.add(handler)
+        handlers.set(signal, set)
+      },
+      off: (signal: string, handler: () => void) => handlers.get(signal)?.delete(handler),
+    }
+
+    try {
+      const noda = createNoda({
+        app: defineApp({
+          plugins: [definePlugin({ id: 'slow-stop', onStop: () => slowStop })],
+        }),
+        singleton: false,
+        onWarning: () => {},
+      })
+
+      const running = noda.run()
+      await vi.waitFor(() => expect(noda.running).toBe(true))
+      expect(handlers.get('SIGTERM')?.size).toBe(1)
+
+      for (const handler of handlers.get('SIGTERM') ?? []) handler()
+
+      // Still listening while close() runs. Removing the handler here would
+      // hand the next signal back to Node's default, which terminates the
+      // process — killing the very cleanup the first signal asked for.
+      expect(handlers.get('SIGTERM')?.size).toBe(1)
+      for (const handler of [...(handlers.get('SIGTERM') ?? [])]) handler()
+
+      releaseStop()
+      await running
+
+      // Only released once shutdown is finished.
+      expect(handlers.get('SIGTERM')?.size).toBe(0)
+    } finally {
+      host.process = original
+    }
+  })
+})
+
+describe('Host lifecycle hooks', () => {
+  it('starts outside the app and stops after it', async () => {
+    const order: string[] = []
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [
+          definePlugin({
+            id: 'inner',
+            onStart: () => void order.push('plugin start'),
+            onStop: () => void order.push('plugin stop'),
+          }),
+        ],
+        onStart: () => void order.push('app start'),
+        onStop: () => void order.push('app stop'),
+      }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    // Whatever this process is — a worker consuming a queue, a metrics
+    // endpoint, a cron — opens first and closes last, around an application
+    // that does not know which process it is running in.
+    await noda.start({
+      onStart: () => void order.push('host start'),
+      onStop: () => void order.push('host stop'),
+    })
+    await noda.close()
+
+    expect(order).toEqual([
+      'host start',
+      'app start',
+      'plugin start',
+      'plugin stop',
+      'app stop',
+      'host stop',
+    ])
+  })
+
+  it('gives a host hook the runtime and a shutdown signal', async () => {
+    let seen: { hasRuntime: boolean; aborted: boolean } | undefined
+    const noda = createNoda({
+      app: defineApp({ plugins: [] }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    await noda.start({
+      onStart: ({ runtime, signal }) => {
+        seen = { hasRuntime: Boolean(runtime), aborted: signal.aborted }
+        // What a queue consumer needs: something to dispatch into, and
+        // something that tells it when to stop.
+        signal.addEventListener('abort', () => {
+          seen = { ...seen!, aborted: true }
+        })
+      },
+    })
+
+    expect(seen).toEqual({ hasRuntime: true, aborted: false })
+    await noda.close()
+    expect(seen?.aborted).toBe(true)
+  })
+
+  it('carries host hooks through run()', async () => {
+    const order: string[] = []
+    const noda = createNoda({
+      app: defineApp({ plugins: [] }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    const controller = new AbortController()
+    const running = noda.run({
+      signal: controller.signal,
+      signals: [],
+      onStart: () => void order.push('consuming'),
+      onStop: () => void order.push('stopped consuming'),
+    })
+
+    await vi.waitFor(() => expect(order).toEqual(['consuming']))
+    controller.abort()
+    await running
+
+    expect(order).toEqual(['consuming', 'stopped consuming'])
+  })
+
+  it('leaves nothing running when the host hook fails to start', async () => {
+    const order: string[] = []
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [definePlugin({ id: 'never', onStart: () => void order.push('plugin') })],
+      }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    // The host opens first, so a host that cannot open means the application
+    // never starts at all.
+    await expect(
+      noda.start({
+        onStart: () => {
+          throw new Error('queue unreachable')
+        },
+      }),
+    ).rejects.toThrow(/queue unreachable/)
+
+    expect(order).toEqual([])
+    expect(noda.running).toBe(false)
   })
 })

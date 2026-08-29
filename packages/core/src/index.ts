@@ -96,9 +96,12 @@ export type { BoundStore, Change, ResourceStore, StoreRecord, StoreRegistry } fr
 // Threads (brief §6)
 export { nullThreadWriter } from './thread'
 export type {
+  ResumeFacts,
   Thread,
   ThreadMessage,
   ThreadStore,
+  TurnLease,
+  TurnLeaseOptions,
   ThreadWrite,
   ThreadWriter,
   TranscriptMessage,
@@ -127,7 +130,7 @@ export type { IdempotencyOutcome, IdempotencyStore, MemoryIdempotencyOptions } f
 
 // Distribution (brief §8, §14)
 export { createMemoryBackplane, createMemoryThreadStore } from './backplane'
-export type { Backplane, Subscription } from './backplane'
+export type { Backplane, BackplaneMessage, ControlMessage, Subscription } from './backplane'
 
 // Runtime and hosts (brief §11, §12, §15)
 export { Runtime, RuntimeError, createRuntime, errors } from './runtime'
@@ -140,7 +143,8 @@ export type {
 } from './runtime'
 
 export { createNoda, memoryStorage } from './noda'
-export type { Noda, NodaOptions, Storage } from './noda'
+export type { LifecycleContext, LifecycleHooks } from './lifecycle'
+export type { Noda, NodaOptions, RunOptions, Storage } from './noda'
 
 export { createHttpHandler, createRouteHandlers } from './http'
 export type { HttpHandlerOptions, RouteHandlers, RouteInput, WireChange } from './http'
@@ -169,6 +173,8 @@ export type { ResumeMode, ResumeRequest, ResumeResolution } from './resume'
 
 export { Session, createSession } from './session'
 export type { SessionOptions } from './session'
+
+export { definedEntries, spreadIf } from './optional'
 
 // Validation
 export { ValidationError, validate } from './schema'

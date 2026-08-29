@@ -1,4 +1,5 @@
 import type { ResourceEnvelope, WireChange } from '@noda/core'
+import { spreadIf } from '@noda/core'
 import type { ClientFrame, ServerFrame, Topic, WireError } from '@noda/protocol'
 import { decodeServerFrame, encodeFrame } from '@noda/protocol'
 
@@ -47,7 +48,7 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...headers() },
         body: JSON.stringify(input ?? null),
-        ...(callOptions.signal ? { signal: callOptions.signal } : {}),
+        ...spreadIf('signal', callOptions.signal),
       })
       const body = (await response.json()) as {
         data?: unknown
@@ -59,8 +60,8 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
       if (!response.ok) throw new ActionCallError('internal', `Request failed (${response.status})`)
       return {
         data: body.data,
-        ...(body.changes ? { changes: body.changes } : {}),
-        ...(body.resources ? { resources: body.resources } : {}),
+        ...spreadIf('changes', body.changes),
+        ...spreadIf('resources', body.resources),
       }
     },
 
@@ -71,7 +72,7 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
           method: 'POST',
           headers: { 'content-type': 'application/json', ...headers() },
           body: JSON.stringify(body ?? {}),
-          ...(callOptions.signal ? { signal: callOptions.signal } : {}),
+          ...spreadIf('signal', callOptions.signal),
         },
       )
       const result = (await response.json()) as DiscoveryResponse & {

@@ -1,20 +1,15 @@
 import type { ErrorCode, ServerFrame, ThreadEvent, Topic } from '@noda/protocol'
+import { spreadIf } from './optional'
 import type { Action, ActionEffect } from './action'
 import type { Resource, ResourceListInput, ResourceListResult } from './resource'
 import { chainMiddleware } from './middleware'
 import type { InvocationMeta, Middleware, MiddlewareContext } from './middleware'
-import type { Backplane, Subscription } from './backplane'
+import type { Backplane, BackplaneMessage, Subscription } from './backplane'
 import type { App, AnyPlugin } from './plugin'
 import type { PartRecord } from './part'
 import { baseContext } from './context'
-import type {
-  Invoke,
-  InvokeFromActionOptions,
-  Principal,
-  RuntimeEnv,
-  TraceMeta,
-} from './context'
-import type { ThreadStore, ThreadWrite, ThreadWriter } from './thread'
+import type { Invoke, InvokeFromActionOptions, Principal, RuntimeEnv, TraceMeta } from './context'
+import type { ThreadStore, ThreadWrite, ThreadWriter, TurnLease } from './thread'
 import type { TopicScheme } from './topics'
 import {
   ChangeSet,
@@ -157,7 +152,7 @@ export interface InvokeOptions {
   requestKey?: string
   signal?: AbortSignal
   /** Set when the invocation belongs to a thread's assistant message. */
-  thread?: { threadId: string; messageId: string }
+  thread?: { threadId: string; messageId: string; answering?: string; lease?: TurnLease }
   trace?: Partial<TraceMeta>
 }
 
@@ -282,7 +277,7 @@ export class Runtime {
         call: async (input: unknown) => {
           const { output } = await this.invoke(descriptor.id, input, {
             principal: options.principal,
-            ...(options.thread ? { thread: options.thread } : {}),
+            ...spreadIf('thread', options.thread),
           })
           return output
         },
@@ -332,14 +327,26 @@ export class Runtime {
    */
   async transcript(
     threadId: string,
-    options: { exclude?: string; limit?: number } = {},
+    options: { exclude?: string; before?: string; limit?: number } = {},
   ): Promise<TranscriptMessage[]> {
     const entries = await this.threadStore.readFrom(threadId)
     const messages = new Map<string, TranscriptMessage>()
 
+    // History is what this turn could legitimately have read.
+    //
+    // `before` names the question being answered, and every question from it
+    // onwards is one nobody has answered yet — feeding those in would have the
+    // model reply to all of them at once. Answers are kept regardless of where
+    // they sit in the log, because recording a message when it was said means
+    // the reply to an earlier question lands *after* a later question: cutting
+    // by position alone would hide the very exchange this turn follows.
+    let unanswered = false
+
     for (const { event } of entries) {
       if (event.type === 'message.started') {
-        if (event.messageId === options.exclude) continue
+        const question = event.role === 'user'
+        if (question && event.messageId === options.before) unanswered = true
+        if (event.messageId === options.exclude || (question && unanswered)) continue
         messages.set(event.messageId, {
           messageId: event.messageId,
           role: event.role === 'user' ? 'user' : 'assistant',
@@ -765,7 +772,7 @@ export class Runtime {
     )) as ResourceListResult<unknown>
     return {
       items: result.items,
-      ...(result.nextCursor !== undefined ? { nextCursor: result.nextCursor } : {}),
+      ...spreadIf('nextCursor', result.nextCursor),
       resources: this.envelopesOf(type, result.items),
     }
   }
@@ -946,7 +953,7 @@ export class Runtime {
           t: 'resource.updated',
           resource: change.ref,
           data: change.data,
-          ...(change.version !== undefined ? { version: change.version } : {}),
+          ...spreadIf('version', change.version),
         },
       }
     }
@@ -956,7 +963,7 @@ export class Runtime {
         frame: {
           t: 'resource.deleted',
           resource: change.ref,
-          ...(change.version !== undefined ? { version: change.version } : {}),
+          ...spreadIf('version', change.version),
         },
       }
     }
@@ -965,7 +972,7 @@ export class Runtime {
       frame: {
         t: 'collection.invalidated',
         collection: change.collection,
-        ...(change.key ? { key: change.key } : {}),
+        ...spreadIf('key', change.key),
       },
     }
   }
@@ -975,11 +982,11 @@ export class Runtime {
     return this.projections.drain()
   }
 
-  publish(topic: Topic, frame: ServerFrame): Promise<void> {
-    return this.options.backplane.publish(topic, frame)
+  publish(topic: Topic, message: BackplaneMessage): Promise<void> {
+    return this.options.backplane.publish(topic, message)
   }
 
-  subscribe(topic: Topic, handler: (frame: ServerFrame) => void): Promise<Subscription> {
+  subscribe(topic: Topic, handler: (message: BackplaneMessage) => void): Promise<Subscription> {
     return this.options.backplane.subscribe(topic, handler)
   }
 
@@ -996,7 +1003,7 @@ export class Runtime {
   async emitThreadEvent(
     threadId: string,
     event: ThreadEvent,
-    options: { transient?: boolean } = {},
+    options: { transient?: boolean; lease?: TurnLease } = {},
   ): Promise<void> {
     if (options.transient) {
       await this.publish(this.topics.thread(threadId), {
@@ -1008,7 +1015,7 @@ export class Runtime {
       return
     }
 
-    const cursor = await this.options.threads.append(threadId, event)
+    const cursor = await this.options.threads.append(threadId, event, options.lease)
     await this.publish(this.topics.thread(threadId), { t: 'thread.event', threadId, cursor, event })
   }
 
@@ -1023,7 +1030,14 @@ export class Runtime {
       principal: Principal
       signal: AbortSignal
       trace: TraceMeta
-      thread?: { threadId: string; messageId: string } | undefined
+      thread?:
+        | {
+            threadId: string
+            messageId: string
+            answering?: string
+            lease?: TurnLease
+          }
+        | undefined
       /** Names the invocation in warnings — e.g. a write discarded outside a thread. */
       actionId?: string
       /** Scopes this invocation's writes to one transaction. */
@@ -1043,7 +1057,7 @@ export class Runtime {
       trace: call.trace,
       stores: { forCurrentPlugin: stores },
       thread: call.thread
-        ? this.threadWriter(call.thread.threadId, call.thread.messageId)
+        ? this.threadWriter(call.thread.threadId, call.thread.messageId, call.thread.lease)
         : nullThreadWriter((message) =>
             (this.options.onWarning ?? defaultWarning)(
               call.actionId ? `${call.actionId}: ${message}` : message,
@@ -1074,7 +1088,7 @@ export class Runtime {
 
         const result = await this.invoke(actionId, input, {
           ...nested,
-          ...(call.thread ? { thread: call.thread } : {}),
+          ...spreadIf('thread', call.thread),
         })
         return result.output
       }) as Invoke,
@@ -1093,7 +1107,7 @@ export class Runtime {
       tools: (options = {}) =>
         this.tools({
           principal: call.principal,
-          ...(call.thread ? { thread: call.thread } : {}),
+          ...spreadIf('thread', call.thread),
           ...options,
         }),
 
@@ -1103,6 +1117,9 @@ export class Runtime {
           // The message being built is the one being answered; feeding it back
           // as history would show the model its own empty turn.
           exclude: call.thread.messageId,
+          // And the question itself is the input, not the history — everything
+          // from it onwards belongs to a turn that has not run yet.
+          ...spreadIf('before', call.thread.answering),
           ...options,
         })
       },
@@ -1145,7 +1162,7 @@ export class Runtime {
    *  - text deltas accumulate server-side, so each event carries a full snapshot
    *    of the part and replay after reconnect stays trivial (brief §9).
    */
-  threadWriter(threadId: string, messageId: string): ThreadWriter<PartRecord> {
+  threadWriter(threadId: string, messageId: string, lease?: TurnLease): ThreadWriter<PartRecord> {
     const emit = async (
       id: string,
       name: string,
@@ -1157,7 +1174,7 @@ export class Runtime {
       await this.emitThreadEvent(
         threadId,
         { type: 'message.part', messageId, part: { id, name, data: payload } },
-        { transient: transient ?? part?.transient ?? false },
+        { transient: transient ?? part?.transient ?? false, ...(lease ? { lease } : {}) },
       )
       return id
     }
@@ -1176,12 +1193,11 @@ export class Runtime {
         // reducer refuses anything at or before its cursor, so ordering is
         // already guaranteed — re-sending the whole accumulation per token
         // would pay quadratic bandwidth for a guarantee that already exists.
-        await this.emitThreadEvent(threadId, {
-          type: 'message.part.delta',
-          messageId,
-          partId: id,
-          delta,
-        })
+        await this.emitThreadEvent(
+          threadId,
+          { type: 'message.part.delta', messageId, partId: id, delta },
+          lease ? { lease } : {},
+        )
         return id
       },
       async pipe(source) {

@@ -1,0 +1,160 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import type { ProjectionRecord } from '@noda/core'
+import { connect, keyspace, type RedisClient } from './client'
+import { createRedisIdempotencyStore } from './idempotency'
+import { createRedisOutbox } from './outbox'
+
+const url = process.env.NODA_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379'
+let client: RedisClient
+
+beforeAll(async () => {
+  const connection = connect(url)
+  client = connection.client
+  await connection.ready()
+})
+
+afterEach(async () => {
+  const keys = await client.keys('noda:test_durability:*')
+  if (keys.length > 0) await client.del(...keys)
+})
+
+afterAll(async () => {
+  await client.quit().catch(() => {})
+})
+
+const key = keyspace('test_durability')
+const record = (id: string): ProjectionRecord => ({
+  id,
+  topic: `todo/${id}`,
+  frame: { t: 'resource.updated', resource: { type: 'todo', id }, data: { id } },
+  invocationId: `inv_${id}`,
+  createdAt: new Date().toISOString(),
+})
+
+describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis outbox', () => {
+  const outbox = () => createRedisOutbox(client, { key })
+
+  it('returns what is pending, oldest first, and forgets it once delivered', async () => {
+    const box = outbox()
+    await box.append([record('a'), record('b')])
+    await box.append([record('c')])
+
+    const pending = await box.pending()
+    expect(pending.map((entry) => entry.id)).toEqual(['a', 'b', 'c'])
+
+    await box.markDelivered(['a', 'b'])
+    expect((await box.pending()).map((entry) => entry.id)).toEqual(['c'])
+
+    await box.markDelivered(['c'])
+    expect(await box.pending()).toEqual([])
+  })
+
+  it('survives the process that recorded it', async () => {
+    // Written by one store instance, read by another — which is the whole
+    // reason the outbox exists rather than publishing straight to the
+    // backplane.
+    await outbox().append([record('durable')])
+    expect((await outbox().pending()).map((entry) => entry.id)).toEqual(['durable'])
+  })
+
+  it('honours a limit', async () => {
+    const box = outbox()
+    await box.append([record('1'), record('2'), record('3')])
+    expect(await box.pending(2)).toHaveLength(2)
+  })
+
+  it('drops an id whose record another drainer already delivered', async () => {
+    const box = outbox()
+    await box.append([record('gone'), record('kept')])
+
+    // The window between `pending` and `markDelivered` in another process.
+    await client.hdel(key('outbox', 'records'), 'gone')
+
+    const pending = await box.pending()
+    expect(pending.map((entry) => entry.id)).toEqual(['kept'])
+    // And the dangling index entry is cleaned up rather than returned forever.
+    expect(await client.zcard(key('outbox'))).toBe(1)
+  })
+})
+
+describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis idempotency', () => {
+  const store = () => createRedisIdempotencyStore(client, { key })
+  const begin = (idem: ReturnType<typeof store>, k: string, leaseMs = 60_000) =>
+    idem.begin(k, { fingerprint: 'fp', leaseMs })
+
+  it('lets one attempt claim and reports the rest in flight', async () => {
+    const idem = store()
+    const first = await begin(idem, 'k1')
+    expect(first.status).toBe('fresh')
+    expect(await begin(idem, 'k1')).toEqual({ status: 'in_flight' })
+  })
+
+  it('replays a stored result instead of executing again', async () => {
+    const idem = store()
+    const claim = await begin(idem, 'k2')
+    if (claim.status !== 'fresh') throw new Error('expected a fresh claim')
+
+    await idem.complete('k2', { token: claim.token, result: { output: 42 } })
+    expect(await begin(idem, 'k2')).toEqual({ status: 'done', result: { output: 42 } })
+  })
+
+  it('refuses a key reused for a different request', async () => {
+    const idem = store()
+    await begin(idem, 'k3')
+    expect(await idem.begin('k3', { fingerprint: 'different', leaseMs: 60_000 })).toEqual({
+      status: 'mismatch',
+    })
+  })
+
+  it('lets a new attempt take over an expired lease, and fences the old one', async () => {
+    const idem = store()
+    const first = await begin(idem, 'k4', 60)
+    if (first.status !== 'fresh') throw new Error('expected a fresh claim')
+
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    const second = await begin(idem, 'k4')
+    if (second.status !== 'fresh') throw new Error('expected takeover')
+    expect(second.token).not.toBe(first.token)
+
+    // The first attempt may still be alive and slow. Completing over the newer
+    // one would publish an outcome the current attempt never produced.
+    await idem.complete('k4', { token: first.token, result: { output: 'zombie' } })
+    expect(await begin(idem, 'k4')).toEqual({ status: 'in_flight' })
+
+    await idem.complete('k4', { token: second.token, result: { output: 'real' } })
+    expect(await begin(idem, 'k4')).toEqual({ status: 'done', result: { output: 'real' } })
+  })
+
+  it('releases only an unfinished claim, and only its own', async () => {
+    const idem = store()
+    const claim = await begin(idem, 'k5')
+    if (claim.status !== 'fresh') throw new Error('expected a fresh claim')
+
+    await idem.release('k5', 'someone-elses-token')
+    expect(await begin(idem, 'k5')).toEqual({ status: 'in_flight' })
+
+    await idem.release('k5', claim.token)
+    expect((await begin(idem, 'k5')).status).toBe('fresh')
+  })
+
+  it('will not release a completed claim, so a retry still replays', async () => {
+    const idem = store()
+    const claim = await begin(idem, 'k6')
+    if (claim.status !== 'fresh') throw new Error('expected a fresh claim')
+
+    await idem.complete('k6', { token: claim.token, result: { output: 'done' } })
+    await idem.release('k6', claim.token)
+
+    expect(await begin(idem, 'k6')).toEqual({ status: 'done', result: { output: 'done' } })
+  })
+
+  it('gives exactly one of many racing attempts the claim', async () => {
+    const idem = store()
+    const claims = await Promise.all(Array.from({ length: 25 }, () => begin(idem, 'race')))
+
+    // The reason every operation is a script: read-then-write here lets two
+    // workers both see "no claim" and both execute.
+    expect(claims.filter((claim) => claim.status === 'fresh')).toHaveLength(1)
+    expect(claims.filter((claim) => claim.status === 'in_flight')).toHaveLength(24)
+  })
+})

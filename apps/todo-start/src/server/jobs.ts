@@ -67,23 +67,39 @@ function connection(): ConnectionOptions {
  * publish to browsers watching. A separate worker process needs storage both
  * processes share; that is the follow-up in TODO.md, not a different worker.
  */
-export function todoJobs(): (runtime: Runtime) => JobQueue {
+export interface TodoJobsOptions {
+  /**
+   * Whether this process runs the work, or only asks for it.
+   *
+   * The whole difference between the web process and the worker. Everything
+   * else — the app graph, the storage, the runtime — is identical, which is
+   * the property worth keeping: a plugin cannot tell which process executes
+   * it, so there is no worker-shaped code path to drift.
+   *
+   * Defaults to the in-memory case, where one process is both.
+   */
+  consume?: boolean
+}
+
+export function todoJobs(options: TodoJobsOptions = {}): (runtime: Runtime) => JobQueue {
   return (runtime) => {
     if (!usingBull()) {
+      // One process, one timer: it enqueues and runs its own work, because
+      // there is nowhere else for the work to go.
       return createMemoryJobQueue((job, jobId) =>
         runtime.runJob(job, { jobId }).then(() => undefined),
       )
     }
 
     const queue = createBullJobQueue()
-    const worker = startJobWorker(runtime)
+    const worker = options.consume ? startJobWorker(runtime) : undefined
 
     return {
       enqueue: queue.enqueue,
       // Closed by `Noda.close()`, so a dev-server reload does not leave a
       // worker behind consuming jobs for a runtime nobody can reach.
       close: async () => {
-        await worker.close()
+        await worker?.close()
         await queue.close()
       },
     }

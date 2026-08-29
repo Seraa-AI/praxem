@@ -1,4 +1,5 @@
 import type { ActionContext, ContextProvider } from './context'
+import { spreadIf } from './optional'
 import type { Middleware } from './middleware'
 import type { InferIn, InferOut, StandardSchemaV1 } from './schema'
 
@@ -150,7 +151,7 @@ export function createActionFactory<Facilities extends object>(
   ) =>
     defineAction<In, Out, Facilities, Result>({
       ...definition,
-      ...(provider ? { context: provider } : {}),
+      ...spreadIf('context', provider),
     })) as ActionFactory<Facilities>
 
   factory.with = <Extra extends object>(next: ContextProvider<Extra>) =>

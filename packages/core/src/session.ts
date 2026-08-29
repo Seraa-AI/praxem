@@ -1,6 +1,9 @@
+import { cursorAtOrBefore } from '@noda/protocol'
+import { spreadIf } from './optional'
 import type { ClientFrame, ResumeMode, ServerFrame, Topic } from '@noda/protocol'
 import { selectResume } from './resume'
 import type { Subscription } from './backplane'
+import type { BackplaneMessage } from './backplane'
 import type { Principal } from './context'
 import type { Runtime } from './runtime'
 import type { ThreadRuntime } from './thread-runtime'
@@ -41,7 +44,7 @@ export class Session {
           threadId: frame.threadId,
           message: frame.message,
           principal: this.options.principal,
-          ...(frame.definition ? { definition: frame.definition } : {}),
+          ...spreadIf('definition', frame.definition),
         })
         return
       case 'thread.stop':
@@ -115,6 +118,18 @@ export class Session {
     const awaitingThread =
       threadId !== undefined && (await this.options.runtime.threadStore.get(threadId)) === null
 
+    // The control plane is not observable, whatever a policy might say. It
+    // carries instructions between processes, and a client that could join it
+    // would learn when work is cancelled and by whom.
+    if (this.options.runtime.topics.isControl(topic)) {
+      this.options.send({
+        t: 'error',
+        code: 'forbidden',
+        message: `Not allowed to observe "${topic}"`,
+      })
+      return
+    }
+
     // Asked before anything is subscribed or replayed. Subscribing first and
     // checking after would already have opened the tap: a frame published in
     // that window reaches a caller the policy refuses.
@@ -145,7 +160,13 @@ export class Session {
     })
     let replayedTo: string | undefined
 
-    const subscription = await this.options.runtime.subscribe(topic, (frame) => {
+    const subscription = await this.options.runtime.subscribe(topic, (message) => {
+      // Control messages are addressed to processes, not to people. A session
+      // must never forward one, which is why the backplane's type is wider than
+      // what a client can be sent — the compiler asks the question here.
+      if (!isClientFrame(message)) return
+      const frame = message
+
       if (!held) {
         this.options.send(frame)
         return
@@ -201,8 +222,8 @@ export class Session {
       this.options.send({
         t: 'topic.ready',
         topic,
-        ...(replay.cursor ? { cursor: replay.cursor } : {}),
-        ...(replay.mode ? { resume: replay.mode } : {}),
+        ...spreadIf('cursor', replay.cursor),
+        ...spreadIf('resume', replay.mode),
       })
     } finally {
       // Every exit resolves it, including the ones that returned early. A gate
@@ -312,10 +333,19 @@ export function createSession(options: SessionOptions): Session {
 }
 
 /** Whether the replay already delivered this frame. */
+/** Anything the client understands. Control messages are deliberately not. */
+function isClientFrame(message: BackplaneMessage): message is ServerFrame {
+  return message.t !== 'thread.cancel'
+}
+
 function coveredBy(frame: ServerFrame, replayedThrough: string | undefined): boolean {
   if (!replayedThrough) return false
   // Only thread events carry a position, which is also the only kind a replay
   // produces. Everything else — a resource projection, a collection
   // invalidation — has no history to have been part of.
-  return frame.t === 'thread.event' && frame.cursor !== undefined && frame.cursor <= replayedThrough
+  return (
+    frame.t === 'thread.event' &&
+    frame.cursor !== undefined &&
+    cursorAtOrBefore(frame.cursor, replayedThrough)
+  )
 }

@@ -120,4 +120,3 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
     },
   }
 }
-

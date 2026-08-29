@@ -1,4 +1,5 @@
 export { PROTOCOL_VERSION, statusForCode } from './frames'
+export { compareCursors, cursorAfter, cursorAtOrBefore } from './cursor'
 export type {
   ClientFrame,
   Cursor,
@@ -12,6 +13,7 @@ export type {
   ServerFrame,
   ThreadEvent,
   ThreadRole,
+  ThreadStatusWire,
   WireError,
 } from './frames'
 
