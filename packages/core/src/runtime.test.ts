@@ -3535,3 +3535,124 @@ describe('Noda.run', () => {
     expect(stops).toBe(1)
   })
 })
+
+describe('Noda.run shutdown sources', () => {
+  it('resolves when close() is called from somewhere else', async () => {
+    const noda = createNoda({
+      app: defineApp({ plugins: [definePlugin({ id: 'external' })] }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    const running = noda.run({ signal: new AbortController().signal, signals: [] })
+    await vi.waitFor(() => expect(noda.running).toBe(true))
+
+    // An HTTP server, a test harness or a failing subsystem can start the
+    // shutdown. `run()` has to notice, or the worker waits forever with its
+    // listeners still attached to a runtime that is already closed.
+    await noda.close()
+    await running
+    expect(noda.running).toBe(false)
+  })
+
+  it('refuses a run that nothing could ever stop', async () => {
+    const noda = createNoda({
+      app: defineApp({ plugins: [] }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    // Feature detection turns a configuration mistake into an invisible hang:
+    // everything starts, and then the process sits waiting for an event that
+    // cannot arrive.
+    await expect(noda.run({ signals: [] })).rejects.toThrow(/no way to be stopped/)
+  })
+
+  it('unwinds a startup that was interrupted before it finished', async () => {
+    const order: string[] = []
+    let release!: () => void
+    const slow = new Promise<void>((resolve) => {
+      release = resolve
+    })
+
+    const controller = new AbortController()
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [
+          definePlugin({
+            id: 'slow-boot',
+            onStart: async () => {
+              order.push('starting')
+              // The shutdown arrives while this is still opening.
+              controller.abort()
+              await slow
+              order.push('started')
+            },
+            onStop: () => void order.push('stopped'),
+          }),
+        ],
+      }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    const running = noda.run({ signal: controller.signal, signals: [] })
+    await vi.waitFor(() => expect(order).toContain('starting'))
+    release()
+    await running
+
+    // A signal during startup must not kill the process where it stands: what
+    // had started is stopped, and only then does the run resolve.
+    expect(order).toEqual(['starting', 'started', 'stopped'])
+    expect(noda.running).toBe(false)
+  })
+
+  it('keeps listening while it cleans up, so a second signal cannot kill it', async () => {
+    const handlers = new Map<string, Set<() => void>>()
+    const host = globalThis as { process?: unknown }
+    const original = host.process
+    let releaseStop!: () => void
+    const slowStop = new Promise<void>((resolve) => {
+      releaseStop = resolve
+    })
+
+    host.process = {
+      on: (signal: string, handler: () => void) => {
+        const set = handlers.get(signal) ?? new Set()
+        set.add(handler)
+        handlers.set(signal, set)
+      },
+      off: (signal: string, handler: () => void) => handlers.get(signal)?.delete(handler),
+    }
+
+    try {
+      const noda = createNoda({
+        app: defineApp({
+          plugins: [definePlugin({ id: 'slow-stop', onStop: () => slowStop })],
+        }),
+        singleton: false,
+        onWarning: () => {},
+      })
+
+      const running = noda.run()
+      await vi.waitFor(() => expect(noda.running).toBe(true))
+      expect(handlers.get('SIGTERM')?.size).toBe(1)
+
+      for (const handler of handlers.get('SIGTERM') ?? []) handler()
+
+      // Still listening while close() runs. Removing the handler here would
+      // hand the next signal back to Node's default, which terminates the
+      // process — killing the very cleanup the first signal asked for.
+      expect(handlers.get('SIGTERM')?.size).toBe(1)
+      for (const handler of [...(handlers.get('SIGTERM') ?? [])]) handler()
+
+      releaseStop()
+      await running
+
+      // Only released once shutdown is finished.
+      expect(handlers.get('SIGTERM')?.size).toBe(0)
+    } finally {
+      host.process = original
+    }
+  })
+})

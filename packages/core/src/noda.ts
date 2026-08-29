@@ -168,6 +168,18 @@ export interface Noda {
   readonly running: boolean
 }
 
+/**
+ * Signals worth stopping on: the one a container sends, the one a keyboard
+ * sends, the one a terminal sends when it goes away, and Windows' equivalent.
+ *
+ * A union rather than `string[]` so a typo is a compile error, and so nobody
+ * asks to be notified of `SIGKILL`, which cannot be caught, or `beforeExit`,
+ * which is not a shutdown request.
+ */
+export type ShutdownSignal = 'SIGTERM' | 'SIGINT' | 'SIGHUP' | 'SIGBREAK'
+
+const DEFAULT_SIGNALS: readonly ShutdownSignal[] = ['SIGTERM', 'SIGINT']
+
 export interface RunOptions {
   /**
    * Stop when this aborts, in addition to the process signals.
@@ -182,7 +194,7 @@ export interface RunOptions {
    *
    * Pass an empty array to stop only on `signal`.
    */
-  signals?: readonly string[]
+  signals?: readonly ShutdownSignal[]
 }
 
 const REGISTRY = '__noda_runtimes__'
@@ -256,6 +268,16 @@ export function createNoda(options: NodaOptions): Noda {
   })
 
   const lifecycle = new Lifecycle()
+
+  // Every way of stopping resolves this: a signal, a caller's AbortSignal, or
+  // `close()` invoked from somewhere else entirely. `run()` waits on it rather
+  // than on any one source, so a shutdown started by an HTTP server or a test
+  // harness ends the worker's wait too.
+  let requestShutdown!: () => void
+  const shutdownRequested = new Promise<void>((resolve) => {
+    requestShutdown = resolve
+  })
+
   let closing = false
   let closed = false
   let startPromise: Promise<void> | undefined
@@ -291,45 +313,62 @@ export function createNoda(options: NodaOptions): Noda {
       return lifecycle.running
     },
     async run(runOptions: RunOptions = {}) {
-      await noda.start()
-
-      await new Promise<void>((resolve) => {
-        const signals = runOptions.signals ?? ['SIGTERM', 'SIGINT']
-        // Structural rather than `NodeJS.Process`: this package has no Node
-        // types and should not acquire them for two method signatures.
-        const host = globalThis as {
-          process?: {
-            on?: (signal: string, handler: () => void) => unknown
-            off?: (signal: string, handler: () => void) => unknown
-          }
+      // Structural rather than `NodeJS.Process`: this package has no Node types
+      // and should not acquire them for two method signatures.
+      const host = globalThis as {
+        process?: {
+          on?: (signal: string, handler: () => void) => unknown
+          off?: (signal: string, handler: () => void) => unknown
         }
+      }
 
-        let stopping = false
-        const stop = () => {
-          // Repeated signals are ignored rather than racing: an impatient
-          // second Ctrl-C must not start a second shutdown, and `close()`
-          // being idempotent is not the same as being called once.
-          if (stopping) return
-          stopping = true
+      const signals = runOptions.signals ?? DEFAULT_SIGNALS
+      const listening = host.process?.on ? signals : []
+
+      // A run with nothing that can stop it is a configuration mistake, and
+      // feature detection turns it into an invisible hang: the process sits
+      // there having started everything, waiting for an event that cannot
+      // arrive. Better to say so than to look like it is working.
+      if (listening.length === 0 && !runOptions.signal) {
+        throw new Error(
+          'Noda.run() has no way to be stopped: this runtime has no `process` to take signals ' +
+            'from, and no `signal` was passed. Pass `run({ signal })`, or call `start()` and ' +
+            '`close()` yourself.',
+        )
+      }
+
+      const stop = () => requestShutdown()
+
+      // Installed BEFORE starting. A signal arriving while Redis connects or a
+      // plugin opens a pool would otherwise meet Node's default handler and
+      // kill the process outright — no rollback, no close, and the grace period
+      // an orchestrator granted for exactly this spent on nothing.
+      for (const name of listening) host.process?.on?.call(host.process, name, stop)
+      if (runOptions.signal?.aborted) stop()
+      else runOptions.signal?.addEventListener('abort', stop, { once: true })
+
+      try {
+        const started = noda.start()
+        // A shutdown during startup resolves the race, and `close()` below is
+        // what unwinds the half-started runtime. Without this the failure would
+        // also surface as an unhandled rejection nobody is waiting for.
+        started.catch(() => {})
+
+        await Promise.race([started, shutdownRequested])
+        // Startup won the race, so now wait to be told to stop.
+        await shutdownRequested
+      } finally {
+        // The listeners stay attached through the whole of this. Removing them
+        // when the first signal arrives hands the second one back to Node's
+        // default handler, which terminates immediately — killing the cleanup
+        // that the first signal started.
+        try {
+          await noda.close()
+        } finally {
           for (const name of listening) host.process?.off?.call(host.process, name, stop)
           runOptions.signal?.removeEventListener('abort', stop)
-          resolve()
         }
-
-        // Feature-detected rather than assumed, the same way timers are: this
-        // package runs in workers, in tests and in runtimes that have no
-        // `process` at all.
-        const on = host.process?.on
-        const listening = on ? signals : []
-        for (const name of listening) on?.call(host.process, name, stop)
-
-        if (runOptions.signal?.aborted) stop()
-        else runOptions.signal?.addEventListener('abort', stop, { once: true })
-      })
-
-      // Awaited, so a caller that exits when this resolves exits after the
-      // connections are released rather than during.
-      await noda.close()
+      }
     },
     start() {
       if (closing || closed)
@@ -375,6 +414,9 @@ export function createNoda(options: NodaOptions): Noda {
     },
     close() {
       if (closePromise) return closePromise
+      // Announced before anything is released, so a `run()` waiting elsewhere
+      // stops waiting rather than hanging with its listeners still attached.
+      requestShutdown()
       closing = true
       storageStartup.abort(new Error('Noda is closing'))
       if (key !== false) cacheFor().delete(key)
