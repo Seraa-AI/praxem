@@ -207,8 +207,9 @@ something plugin authors see; something runtime maintainers can point at.
 
 - `npm login`, and claim the `@noda` scope (claiming is free and separate from
   publishing).
-- Versions are `0.0.0` across all five packages.
-- `repository` currently points at a guessed URL; there is no git remote.
+- Versions are `0.0.0` across all six packages — `@noda/redis` joined them.
+- `repository` points at `github.com/LanteiRaph/noda`; the remote is
+  `github.com/Seraa-AI/noda`. One of the two is wrong.
 - The copyright holder in `NOTICE` reads "The Noda Authors" — replace with a
   person or a company if this is going commercial.
 - Publish with `pnpm publish` rather than `npm publish`, or `workspace:*` deps
