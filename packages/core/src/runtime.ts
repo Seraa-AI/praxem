@@ -584,10 +584,16 @@ export class Runtime {
         : {}),
     }
 
-    // Everything from here to the commit runs inside one transaction: the
-    // action's writes, the version bumps they produce, and the projection
-    // intent they justify. Either all of it lands or none of it does, which is
-    // what stops a read and a subscriber from disagreeing after a failure.
+    // The action's writes and the version bumps they produce run inside one
+    // transaction. The projection intent does not, whatever this looks like:
+    // `Outbox.append` takes no transaction handle, and neither idempotency
+    // implementation uses the one it is passed. So the runner rolls back the
+    // store and nothing else.
+    //
+    // That is a real limit rather than an oversight — an outbox on Redis and a
+    // store on Postgres cannot commit together, and no runner can make them.
+    // What holds instead is stated on `TransactionRunner`, in three tiers.
+    // → `docs/ideas/noda-execution-journal.md`
     try {
       const committed = await this.transactions.run(async (tx) => {
         // `on-commit` records each mutation as its store call returns. The

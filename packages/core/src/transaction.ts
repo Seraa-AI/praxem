@@ -13,8 +13,29 @@
  * the data, which is the other half of the problem.
  *
  * So the runtime asks the application to run the whole invocation inside its own
- * transaction. Everything the action wrote and everything it intends to publish
- * commit together, or none of it does.
+ * transaction. What that buys is worth stating exactly, because the obvious
+ * reading is stronger than the truth:
+ *
+ * | Level                                            | Guaranteed when                     |
+ * | ------------------------------------------------ | ----------------------------------- |
+ * | Runtime advancement happens exactly once         | Always — the runtime's own promise  |
+ * | The action's writes commit or roll back together | A runner is configured and the store joins it |
+ * | The projection intent commits with them          | **Never** |
+ * | The external effect happened exactly once        | Never. Noda cannot know             |
+ *
+ * The third row is the one this used to claim. It cannot hold: `Outbox.append`
+ * takes no transaction handle, and neither `IdempotencyStore` implementation
+ * uses the one its signature offers. An outbox on Redis and a store on Postgres
+ * do not commit together, and no runner the application supplies can make them.
+ *
+ * The gap is observable today rather than only in a deployed system. With
+ * `projection: 'on-commit'`, an action that writes and then throws publishes
+ * projections for writes the runner rolled back, and the invalidation that
+ * repairs them arrives behind. `on-commit` documents that trade; the point here
+ * is that a transaction is not what prevents it, and never was.
+ *
+ * Moving the boundary from the database to the invocation is how this is
+ * resolved. → `docs/ideas/noda-execution-journal.md`
  */
 export interface TransactionRunner {
   /**

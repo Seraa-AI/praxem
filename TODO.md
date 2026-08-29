@@ -116,6 +116,20 @@ possible later.
 so this needs a layer above it: base plus overlays, resolved on acknowledgement.
 → `docs/ideas/noda-client-runtime.md`
 
+**The invocation transaction is not the boundary it claims to be.** The runner
+rolls back the store and nothing else: `Outbox.append` takes no transaction
+handle, and neither `IdempotencyStore` implementation uses the one its signature
+offers. With `projection: 'on-commit'` this is observable in memory — an action
+that writes and then throws publishes projections for writes that were rolled
+back, repaired by invalidations arriving behind them.
+
+The design is now decided rather than researched: state is a log with a
+reduction, the journal replaces `IdempotencyStore` as a port, and the boundary
+moves from the database to the invocation. The six falsification scenarios are
+answered in prose. What remains is the build, which is the expensive part —
+retiring a durable port touches core and `@noda/redis` together.
+→ `docs/ideas/noda-execution-journal.md`, item 6 of `noda-api-shape.md`
+
 **Runner options are one global type for every driver.** `JobOptions` is widened
 by declaration merging, so an app that declares BullMQ's `priority` and
 `attempts` offers them on every `ctx.schedule` — including one routed to a
