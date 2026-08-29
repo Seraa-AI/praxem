@@ -41,7 +41,7 @@ export interface ThreadStore {
   create(thread: Omit<Thread, 'createdAt'>): Promise<Thread>
   get(threadId: string): Promise<Thread | null>
   /** Append one event and return its cursor. */
-  append(threadId: string, event: ThreadEvent): Promise<Cursor>
+  append(threadId: string, event: ThreadEvent, lease?: TurnLease): Promise<Cursor>
   /** Replay events after `cursor` — how reconnect recovers missed parts (brief §14). */
   readFrom(
     threadId: string,
@@ -74,7 +74,7 @@ export interface ThreadStore {
    * Returns false when somebody else holds it. Expiry is the store's business:
    * a holder that dies must not block the thread forever.
    */
-  acquireTurn(threadId: string, options: TurnLeaseOptions): Promise<boolean>
+  acquireTurn(threadId: string, options: TurnLeaseOptions): Promise<TurnLease | undefined>
   /**
    * Extend the lease, but only if this holder still has it.
    *
@@ -83,9 +83,9 @@ export interface ThreadStore {
    * exists to prevent happens anyway, with two processes believing they are
    * the one.
    */
-  renewTurn(threadId: string, options: TurnLeaseOptions): Promise<boolean>
+  renewTurn(threadId: string, lease: TurnLease, leaseMs: number): Promise<boolean>
   /** Give it up, but only if it is still ours to give. */
-  releaseTurn(threadId: string, holder: string): Promise<void>
+  releaseTurn(threadId: string, lease: TurnLease): Promise<void>
 }
 
 export interface TurnLeaseOptions {
@@ -93,6 +93,12 @@ export interface TurnLeaseOptions {
   holder: string
   /** How long the lease survives without a heartbeat. */
   leaseMs: number
+}
+
+/** Ownership identity plus a monotonically increasing stale-writer fence. */
+export interface TurnLease {
+  holder: string
+  fence: number
 }
 
 export interface ResumeFacts {

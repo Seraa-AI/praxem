@@ -1,6 +1,6 @@
 import type { Cursor, ServerFrame, ThreadEvent, Topic } from '@noda/protocol'
 import { cursorAfter } from '@noda/protocol'
-import type { Thread, ThreadStore } from './thread'
+import type { Thread, ThreadStore, TurnLease } from './thread'
 
 /**
  * Distribution for live projections. One process uses the in-memory
@@ -63,7 +63,8 @@ export function createMemoryThreadStore(): ThreadStore {
   const threads = new Map<string, Thread>()
   const logs = new Map<string, Array<{ cursor: Cursor; event: ThreadEvent }>>()
   const cancellations = new Map<string, number>()
-  const leases = new Map<string, { holder: string; until: number }>()
+  const leases = new Map<string, TurnLease & { until: number }>()
+  const fences = new Map<string, number>()
   let sequence = 0
 
   return {
@@ -76,7 +77,10 @@ export function createMemoryThreadStore(): ThreadStore {
     async get(threadId) {
       return threads.get(threadId) ?? null
     },
-    async append(threadId, event) {
+    async append(threadId, event, lease) {
+      if (lease && !owns(leases.get(threadId), lease)) {
+        throw new Error(`Turn lease ${lease.fence} no longer owns thread "${threadId}"`)
+      }
       const log = logs.get(threadId) ?? []
       const cursor = String(++sequence).padStart(12, '0')
       log.push({ cursor, event })
@@ -108,24 +112,34 @@ export function createMemoryThreadStore(): ThreadStore {
       // A lapsed lease is taken over rather than waited on: its holder is
       // presumed dead, and the alternative is a thread nobody can ever use
       // again because the process that had it never came back.
-      if (held && held.until > Date.now() && held.holder !== holder) return false
+      if (held && held.until > Date.now()) {
+        if (held.holder !== holder) return undefined
+        leases.set(threadId, { ...held, until: Date.now() + leaseMs })
+        return { holder: held.holder, fence: held.fence }
+      }
 
-      leases.set(threadId, { holder, until: Date.now() + leaseMs })
-      return true
+      const lease = { holder, fence: (fences.get(threadId) ?? 0) + 1 }
+      fences.set(threadId, lease.fence)
+      leases.set(threadId, { ...lease, until: Date.now() + leaseMs })
+      return lease
     },
 
-    async renewTurn(threadId, { holder, leaseMs }) {
+    async renewTurn(threadId, lease, leaseMs) {
       const held = leases.get(threadId)
-      if (!held || held.holder !== holder || held.until <= Date.now()) return false
+      if (!held || !owns(held, lease) || held.until <= Date.now()) return false
 
-      leases.set(threadId, { holder, until: Date.now() + leaseMs })
+      leases.set(threadId, { ...lease, until: Date.now() + leaseMs })
       return true
     },
 
-    async releaseTurn(threadId, holder) {
+    async releaseTurn(threadId, lease) {
       // Only ours. A holder whose lease lapsed and was taken over must not
       // release the lease its successor is now running under.
-      if (leases.get(threadId)?.holder === holder) leases.delete(threadId)
+      if (owns(leases.get(threadId), lease)) leases.delete(threadId)
     },
   }
+}
+
+function owns(current: TurnLease | undefined, expected: TurnLease): boolean {
+  return current?.holder === expected.holder && current.fence === expected.fence
 }

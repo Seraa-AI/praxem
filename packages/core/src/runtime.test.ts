@@ -3354,6 +3354,13 @@ describe('Turn lease', () => {
       }),
     ).rejects.toThrow(/running a turn elsewhere/)
 
+    const whileFirstRuns = await a.runtime.threadStore.readFrom('thread_leased')
+    expect(
+      whileFirstRuns.filter(
+        ({ event }) => event.type === 'message.started' && event.role === 'assistant',
+      ),
+    ).toHaveLength(1)
+
     await a.threads.stop({ threadId: 'thread_leased', principal })
     await first
   })
@@ -3394,26 +3401,37 @@ describe('Turn lease', () => {
 
     // A process that died mid-turn: it holds the lease and will never renew.
     await store.acquireTurn('thread_dead', { holder: 'dead_process', leaseMs: 40 })
-    expect(await store.acquireTurn('thread_dead', { holder: 'live', leaseMs: 1000 })).toBe(false)
+    expect(
+      await store.acquireTurn('thread_dead', { holder: 'live', leaseMs: 1000 }),
+    ).toBeUndefined()
 
     await new Promise((resolve) => setTimeout(resolve, 60))
 
     // A thread nobody can ever run again is worse than a turn that ran twice.
-    expect(await store.acquireTurn('thread_dead', { holder: 'live', leaseMs: 1000 })).toBe(true)
+    expect(await store.acquireTurn('thread_dead', { holder: 'live', leaseMs: 1000 })).toMatchObject(
+      {
+        holder: 'live',
+      },
+    )
   })
 
   it('refuses to renew or release a lease that was taken over', async () => {
     const { store } = twoProcesses()
 
-    await store.acquireTurn('thread_fenced', { holder: 'first', leaseMs: 30 })
+    const first = await store.acquireTurn('thread_fenced', { holder: 'first', leaseMs: 30 })
     await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(await store.acquireTurn('thread_fenced', { holder: 'second', leaseMs: 1000 })).toBe(true)
+    expect(first).toBeDefined()
+    expect(
+      await store.acquireTurn('thread_fenced', { holder: 'second', leaseMs: 1000 }),
+    ).toMatchObject({ holder: 'second' })
 
     // The original may still be alive and slow. Renewing would extend somebody
     // else's lease; releasing would hand the thread away while they run it.
-    expect(await store.renewTurn('thread_fenced', { holder: 'first', leaseMs: 1000 })).toBe(false)
-    await store.releaseTurn('thread_fenced', 'first')
-    expect(await store.acquireTurn('thread_fenced', { holder: 'third', leaseMs: 1000 })).toBe(false)
+    expect(await store.renewTurn('thread_fenced', first!, 1000)).toBe(false)
+    await store.releaseTurn('thread_fenced', first!)
+    expect(
+      await store.acquireTurn('thread_fenced', { holder: 'third', leaseMs: 1000 }),
+    ).toBeUndefined()
   })
 
   it('stops a turn whose lease was taken from under it', async () => {
@@ -3421,12 +3439,12 @@ describe('Turn lease', () => {
     let renewals = 0
     const losesTheLease: ThreadStore = {
       ...inner,
-      async renewTurn(threadId, options) {
+      async renewTurn(threadId, lease, leaseMs) {
         renewals += 1
         // The heartbeat is refused, which is what a holder sees after its lease
         // lapsed and somebody else took it.
         if (renewals > 1) return false
-        return inner.renewTurn(threadId, options)
+        return inner.renewTurn(threadId, lease, leaseMs)
       },
     }
 

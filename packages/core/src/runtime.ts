@@ -8,7 +8,7 @@ import type { App, AnyPlugin } from './plugin'
 import type { PartRecord } from './part'
 import { baseContext } from './context'
 import type { Invoke, InvokeFromActionOptions, Principal, RuntimeEnv, TraceMeta } from './context'
-import type { ThreadStore, ThreadWrite, ThreadWriter } from './thread'
+import type { ThreadStore, ThreadWrite, ThreadWriter, TurnLease } from './thread'
 import type { TopicScheme } from './topics'
 import {
   ChangeSet,
@@ -151,7 +151,7 @@ export interface InvokeOptions {
   requestKey?: string
   signal?: AbortSignal
   /** Set when the invocation belongs to a thread's assistant message. */
-  thread?: { threadId: string; messageId: string; answering?: string }
+  thread?: { threadId: string; messageId: string; answering?: string; lease?: TurnLease }
   trace?: Partial<TraceMeta>
 }
 
@@ -1002,7 +1002,7 @@ export class Runtime {
   async emitThreadEvent(
     threadId: string,
     event: ThreadEvent,
-    options: { transient?: boolean } = {},
+    options: { transient?: boolean; lease?: TurnLease } = {},
   ): Promise<void> {
     if (options.transient) {
       await this.publish(this.topics.thread(threadId), {
@@ -1014,7 +1014,7 @@ export class Runtime {
       return
     }
 
-    const cursor = await this.options.threads.append(threadId, event)
+    const cursor = await this.options.threads.append(threadId, event, options.lease)
     await this.publish(this.topics.thread(threadId), { t: 'thread.event', threadId, cursor, event })
   }
 
@@ -1029,7 +1029,14 @@ export class Runtime {
       principal: Principal
       signal: AbortSignal
       trace: TraceMeta
-      thread?: { threadId: string; messageId: string; answering?: string } | undefined
+      thread?:
+        | {
+            threadId: string
+            messageId: string
+            answering?: string
+            lease?: TurnLease
+          }
+        | undefined
       /** Names the invocation in warnings — e.g. a write discarded outside a thread. */
       actionId?: string
       /** Scopes this invocation's writes to one transaction. */
@@ -1049,7 +1056,7 @@ export class Runtime {
       trace: call.trace,
       stores: { forCurrentPlugin: stores },
       thread: call.thread
-        ? this.threadWriter(call.thread.threadId, call.thread.messageId)
+        ? this.threadWriter(call.thread.threadId, call.thread.messageId, call.thread.lease)
         : nullThreadWriter((message) =>
             (this.options.onWarning ?? defaultWarning)(
               call.actionId ? `${call.actionId}: ${message}` : message,
@@ -1154,7 +1161,7 @@ export class Runtime {
    *  - text deltas accumulate server-side, so each event carries a full snapshot
    *    of the part and replay after reconnect stays trivial (brief §9).
    */
-  threadWriter(threadId: string, messageId: string): ThreadWriter<PartRecord> {
+  threadWriter(threadId: string, messageId: string, lease?: TurnLease): ThreadWriter<PartRecord> {
     const emit = async (
       id: string,
       name: string,
@@ -1166,7 +1173,7 @@ export class Runtime {
       await this.emitThreadEvent(
         threadId,
         { type: 'message.part', messageId, part: { id, name, data: payload } },
-        { transient: transient ?? part?.transient ?? false },
+        { transient: transient ?? part?.transient ?? false, ...(lease ? { lease } : {}) },
       )
       return id
     }
@@ -1185,12 +1192,11 @@ export class Runtime {
         // reducer refuses anything at or before its cursor, so ordering is
         // already guaranteed — re-sending the whole accumulation per token
         // would pay quadratic bandwidth for a guarantee that already exists.
-        await this.emitThreadEvent(threadId, {
-          type: 'message.part.delta',
-          messageId,
-          partId: id,
-          delta,
-        })
+        await this.emitThreadEvent(
+          threadId,
+          { type: 'message.part.delta', messageId, partId: id, delta },
+          lease ? { lease } : {},
+        )
         return id
       },
       async pipe(source) {

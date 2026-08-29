@@ -1,6 +1,6 @@
 import type { OutboundMessage, OutboundPart } from '@noda/protocol'
 import type { Principal } from './context'
-import type { Thread } from './thread'
+import type { Thread, TurnLease } from './thread'
 import type { Runtime } from './runtime'
 import { RuntimeError } from './runtime'
 import { unrefIfPossible } from './timers'
@@ -284,12 +284,6 @@ export class ThreadRuntime {
       : undefined
 
     const assistantMessageId = this.runtime.id('msg')
-    await this.runtime.emitThreadEvent(threadId, {
-      type: 'message.started',
-      messageId: assistantMessageId,
-      role: 'assistant',
-    })
-
     const controller = new AbortController()
     const state = this.stateFor(threadId)
     let cancellation: { close(): void } | undefined
@@ -300,6 +294,14 @@ export class ThreadRuntime {
     const lease = await this.takeTurnLease(threadId, controller)
 
     try {
+      // Acquiring the lease precedes the first assistant mutation. A process
+      // waiting elsewhere has accepted a user message, but it has not started
+      // an assistant turn and cannot leave a phantom streaming message behind.
+      await this.runtime.emitThreadEvent(
+        threadId,
+        { type: 'message.started', messageId: assistantMessageId, role: 'assistant' },
+        { lease: lease.value },
+      )
       // Identified by the message it is producing rather than by its thread, so
       // clearing it later cannot clear somebody else's.
       state.active = { invocationId: assistantMessageId, controller }
@@ -324,6 +326,7 @@ export class ThreadRuntime {
           principal,
           signal: controller.signal,
           answering: input.userMessageId,
+          lease: lease.value,
         })
       }
 
@@ -351,12 +354,14 @@ export class ThreadRuntime {
           principal,
           signal: controller.signal,
           answering: input.userMessageId,
+          lease: lease.value,
         })
       }
-      await this.runtime.emitThreadEvent(threadId, {
-        type: 'message.completed',
-        messageId: assistantMessageId,
-      })
+      await this.runtime.emitThreadEvent(
+        threadId,
+        { type: 'message.completed', messageId: assistantMessageId },
+        { lease: lease.value },
+      )
     } catch (error) {
       const failure =
         error instanceof RuntimeError
@@ -365,18 +370,18 @@ export class ThreadRuntime {
               code: 'internal' as const,
               message: error instanceof Error ? error.message : String(error),
             }
-      await this.runtime.emitThreadEvent(threadId, {
-        type: 'message.failed',
-        messageId: assistantMessageId,
-        error: failure,
-      })
+      await this.runtime.emitThreadEvent(
+        threadId,
+        { type: 'message.failed', messageId: assistantMessageId, error: failure },
+        { lease: lease.value },
+      )
     } finally {
       // Only if it is still this turn. Keyed by thread alone, a finishing turn
       // would clear whichever turn happened to be running by then — after which
       // `stop` has nothing to cancel and the work runs on regardless.
       if (state.active?.invocationId === assistantMessageId) state.active = undefined
       cancellation?.close()
-      await lease.release()
+      await lease.release().catch(() => {})
       await this.publishStatus(threadId)
     }
 
@@ -527,7 +532,7 @@ export class ThreadRuntime {
   private async takeTurnLease(
     threadId: string,
     controller: AbortController,
-  ): Promise<{ release(): Promise<void> }> {
+  ): Promise<{ value: TurnLease; release(): Promise<void> }> {
     const signal = controller.signal
     const leaseMs = this.options.turnLeaseMs ?? 15_000
     const waitMs = this.options.turnWaitMs ?? 30_000
@@ -535,7 +540,8 @@ export class ThreadRuntime {
     const store = this.runtime.threadStore
 
     const deadline = Date.now() + waitMs
-    while (!(await store.acquireTurn(threadId, { holder, leaseMs }))) {
+    let lease: TurnLease | undefined
+    while (!(lease = await store.acquireTurn(threadId, { holder, leaseMs }))) {
       if (Date.now() >= deadline) {
         throw new RuntimeError(
           'conflict',
@@ -553,7 +559,7 @@ export class ThreadRuntime {
     const timer = setInterval(
       () => {
         void store
-          .renewTurn(threadId, { holder, leaseMs })
+          .renewTurn(threadId, lease, leaseMs)
           .then((held) => {
             if (held) return
             // Somebody else is running this thread now. Stopping is the only
@@ -574,9 +580,10 @@ export class ThreadRuntime {
     unrefIfPossible(timer)
 
     return {
+      value: lease,
       async release() {
         clearInterval(timer)
-        await store.releaseTurn(threadId, holder)
+        await store.releaseTurn(threadId, lease)
       },
     }
   }
@@ -612,11 +619,12 @@ export class ThreadRuntime {
     signal: AbortSignal
     /** The message this turn answers, so history can stop there. */
     answering?: string
+    lease: TurnLease
   }): Promise<void> {
-    const { threadId, assistantMessageId, command, principal, signal } = input
+    const { threadId, assistantMessageId, command, principal, signal, lease } = input
     const callId = this.runtime.id('call')
     const partId = this.runtime.id('part')
-    const writer = this.runtime.threadWriter(threadId, assistantMessageId)
+    const writer = this.runtime.threadWriter(threadId, assistantMessageId, lease)
 
     // The `action` part is updated in place, so clients render one row that
     // transitions running -> completed rather than three stacked rows.
@@ -633,6 +641,7 @@ export class ThreadRuntime {
         thread: {
           threadId,
           messageId: assistantMessageId,
+          lease,
           ...(input.answering ? { answering: input.answering } : {}),
         },
         trace: { callId },

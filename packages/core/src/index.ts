@@ -100,6 +100,8 @@ export type {
   Thread,
   ThreadMessage,
   ThreadStore,
+  TurnLease,
+  TurnLeaseOptions,
   ThreadWrite,
   ThreadWriter,
   TranscriptMessage,

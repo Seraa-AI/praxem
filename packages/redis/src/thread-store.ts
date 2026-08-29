@@ -31,6 +31,9 @@ import type { RedisClient } from './client'
  * share a cursor and a resume would skip one of them.
  */
 const APPEND = `
+  if ARGV[3] ~= '' and redis.call('GET', KEYS[3]) ~= ARGV[3] then
+    return redis.error_reply('STALE_TURN_LEASE')
+  end
   local seq = redis.call('INCR', KEYS[1])
   redis.call('XADD', KEYS[2], seq .. '-0', 'event', ARGV[1])
   if tonumber(ARGV[2]) > 0 then
@@ -38,6 +41,21 @@ const APPEND = `
     redis.call('EXPIRE', KEYS[2], ARGV[2])
   end
   return seq
+`
+
+const ACQUIRE = `
+  local current = redis.call('GET', KEYS[1])
+  if current then
+    local separator = string.find(current, ':')
+    if separator and string.sub(current, separator + 1) == ARGV[1] then
+      redis.call('PEXPIRE', KEYS[1], ARGV[2])
+      return tonumber(string.sub(current, 1, separator - 1))
+    end
+    return 0
+  end
+  local fence = redis.call('INCR', KEYS[2])
+  redis.call('PSETEX', KEYS[1], ARGV[2], fence .. ':' .. ARGV[1])
+  return fence
 `
 
 /**
@@ -83,6 +101,7 @@ export function createRedisThreadStore(
   const seq = (threadId: string) => key('thread', threadId, 'seq')
   const log = (threadId: string) => key('thread', threadId, 'log')
   const turn = (threadId: string) => key('thread', threadId, 'turn')
+  const turnFence = (threadId: string) => key('thread', threadId, 'turn', 'fence')
 
   return {
     async create(thread) {
@@ -113,14 +132,16 @@ export function createRedisThreadStore(
       }
     },
 
-    async append(threadId, event) {
+    async append(threadId, event, lease) {
       const sequence = (await client.eval(
         APPEND,
-        2,
+        3,
         seq(threadId),
         log(threadId),
+        turn(threadId),
         JSON.stringify(event),
         ttl,
+        lease ? encodeLease(lease) : '',
       )) as number
 
       return String(sequence)
@@ -150,23 +171,25 @@ export function createRedisThreadStore(
     },
 
     async acquireTurn(threadId, { holder, leaseMs }) {
-      // `NX` is the whole acquisition: exactly one caller creates the key, and
-      // `PX` means a holder that dies releases it without anyone deciding it
-      // died. The lease is the key's own lifetime, as it is for idempotency.
-      const taken = await client.set(turn(threadId), holder, 'PX', leaseMs, 'NX')
-      if (taken === 'OK') return true
-
-      // Ours already — a re-acquire from the same attempt extends rather than
-      // refuses, so a retry inside one turn is not a deadlock against itself.
-      return (await client.eval(RENEW, 1, turn(threadId), holder, String(leaseMs))) === 1
+      const fence = (await client.eval(
+        ACQUIRE,
+        2,
+        turn(threadId),
+        turnFence(threadId),
+        holder,
+        String(leaseMs),
+      )) as number
+      return fence === 0 ? undefined : { holder, fence }
     },
 
-    async renewTurn(threadId, { holder, leaseMs }) {
-      return (await client.eval(RENEW, 1, turn(threadId), holder, String(leaseMs))) === 1
+    async renewTurn(threadId, lease, leaseMs) {
+      return (
+        (await client.eval(RENEW, 1, turn(threadId), encodeLease(lease), String(leaseMs))) === 1
+      )
     },
 
-    async releaseTurn(threadId, holder) {
-      await client.eval(RELEASE, 1, turn(threadId), holder)
+    async releaseTurn(threadId, lease) {
+      await client.eval(RELEASE, 1, turn(threadId), encodeLease(lease))
     },
 
     async cancellationVersion(threadId) {
@@ -180,6 +203,10 @@ export function createRedisThreadStore(
       return version
     },
   }
+}
+
+function encodeLease(lease: { holder: string; fence: number }): string {
+  return `${lease.fence}:${lease.holder}`
 }
 
 /** `41-0` -> `41`. The sequence is the part a cursor comparison understands. */
