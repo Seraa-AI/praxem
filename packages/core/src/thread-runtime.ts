@@ -17,6 +17,8 @@ import { RuntimeError } from './runtime'
  * waiting its go can tell that the stop was meant for it too.
  */
 interface ThreadTurns {
+  /** Serialises authorization, first creation and receipt writes for this thread. */
+  admission: Promise<void>
   tail: Promise<void>
   queued: number
   generation: number
@@ -79,16 +81,25 @@ export class ThreadRuntime {
     const generation = state.generation
     state.queued += 1
 
-    let thread: Thread
-    let userMessageId: string
+    let prepared!: { thread: Thread; userMessageId: string }
+    const admission = state.admission.then(async () => {
+      const thread = await this.openThread(input)
+      const userMessageId = await this.writeUserMessage(input.threadId, input.message)
+      prepared = { thread, userMessageId }
+    })
+    // A refused or failed sender must not wedge admission for the next one.
+    state.admission = admission.then(
+      () => undefined,
+      () => undefined,
+    )
+
     try {
       // Written on receipt, not when this turn gets its go. What somebody said
       // is not work waiting to be done, and holding it back until the queue
       // reached it made a message sent behind a long turn indistinguishable
       // from one that was dropped — measured at twenty seconds of a thread
       // showing nothing at all.
-      thread = await this.openThread(input)
-      userMessageId = await this.writeUserMessage(input.threadId, input.message)
+      await admission
     } catch (error) {
       state.queued -= 1
       throw error
@@ -102,7 +113,7 @@ export class ThreadRuntime {
         await this.publishStatus(input.threadId)
         throw new RuntimeError('conflict', 'Stopped before this turn started')
       }
-      return this.runTurn({ ...input, thread, userMessageId })
+      return this.runTurn({ ...input, ...prepared })
     })
 
     // The chain must survive a failed turn, or one error would wedge the thread
@@ -220,7 +231,12 @@ export class ThreadRuntime {
     const existing = this.turns.get(threadId)
     if (existing) return existing
 
-    const created: ThreadTurns = { tail: Promise.resolve(), queued: 0, generation: 0 }
+    const created: ThreadTurns = {
+      admission: Promise.resolve(),
+      tail: Promise.resolve(),
+      queued: 0,
+      generation: 0,
+    }
     this.turns.set(threadId, created)
     return created
   }

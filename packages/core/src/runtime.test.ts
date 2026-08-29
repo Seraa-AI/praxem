@@ -909,6 +909,44 @@ describe('thread turns', () => {
     // its history — including the first exchange.
     expect(historySeen[1]?.history).toEqual(['first question', 'heard: first question'])
   })
+
+  it('creates a new thread only once when its first messages arrive together', async () => {
+    const base = createMemoryThreadStore()
+    let releaseCreate!: () => void
+    const creating = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    let creates = 0
+    const store: ThreadStore = {
+      ...base,
+      async create(thread) {
+        creates += 1
+        await creating
+        return base.create(thread)
+      },
+    }
+    const { runtime } = setup({ threads: store })
+    const threads = createThreadRuntime(runtime)
+
+    const first = threads.send({
+      threadId: 'thread_first_race',
+      principal,
+      message: { parts: [{ type: 'text', text: 'first' }] },
+    })
+    const second = threads.send({
+      threadId: 'thread_first_race',
+      principal,
+      message: { parts: [{ type: 'text', text: 'second' }] },
+    })
+
+    await vi.waitFor(() => expect(creates).toBe(1))
+    releaseCreate()
+    await Promise.all([first, second])
+
+    expect(creates).toBe(1)
+    const events = await store.readFrom('thread_first_race')
+    expect(events.filter(({ event }) => event.type === 'message.started')).toHaveLength(4)
+  })
 })
 
 describe('stopping a thread', () => {

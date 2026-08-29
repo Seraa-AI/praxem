@@ -75,6 +75,35 @@ it('makes every local subscriber wait for the shared Redis subscription', async 
   for (const subscription of subscriptions) subscription.close()
 })
 
+it('cleans up every waiter when the shared Redis subscription fails', async () => {
+  let rejectSubscribe!: (error: Error) => void
+  const failed = new Promise<number>((_resolve, reject) => {
+    rejectSubscribe = reject
+  })
+  const fakeSubscriber = Object.assign(new EventEmitter(), {
+    subscribe: vi.fn().mockImplementationOnce(() => failed).mockResolvedValue(1),
+    unsubscribe: vi.fn(async () => 0),
+  }) as unknown as RedisClient
+  const fakePublisher = { publish: vi.fn(async () => 1) } as unknown as RedisClient
+  const plane = createRedisBackplane(fakePublisher, fakeSubscriber, {
+    key: keyspace('failed-shared-readiness'),
+  })
+
+  const first = plane.subscribe('todo/shared', () => {})
+  const second = plane.subscribe('todo/shared', () => {})
+  await vi.waitFor(() => expect(fakeSubscriber.subscribe).toHaveBeenCalledTimes(1))
+
+  rejectSubscribe(new Error('Redis went away'))
+  await expect(first).rejects.toThrow('Redis went away')
+  await expect(second).rejects.toThrow('Redis went away')
+
+  // No failed waiter remains in the handler map: retrying is a real Redis
+  // subscription, not a false success backed by a dead local listener set.
+  const retried = await plane.subscribe('todo/shared', () => {})
+  expect(fakeSubscriber.subscribe).toHaveBeenCalledTimes(2)
+  retried.close()
+})
+
 describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis backplane', () => {
   it('delivers a published frame to a subscriber', async () => {
     const plane = backplane()
