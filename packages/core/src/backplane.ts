@@ -10,7 +10,13 @@ import type { Thread, ThreadStore } from './thread'
  * What a control topic carries: one process asking another to act on a thread
  * it is running. Never sent to a client, and never written to a log.
  */
-export type ControlMessage = { t: 'thread.cancel'; threadId: string; reason?: string }
+export type ControlMessage = {
+  t: 'thread.cancel'
+  threadId: string
+  /** Durable generation written before this notification was published. */
+  version: number
+  reason?: string
+}
 
 /**
  * The backplane distributes to other processes, and what needs distributing is
@@ -56,6 +62,7 @@ export function createMemoryBackplane(): Backplane {
 export function createMemoryThreadStore(): ThreadStore {
   const threads = new Map<string, Thread>()
   const logs = new Map<string, Array<{ cursor: Cursor; event: ThreadEvent }>>()
+  const cancellations = new Map<string, number>()
   let sequence = 0
 
   return {
@@ -85,6 +92,14 @@ export function createMemoryThreadStore(): ThreadStore {
     async readFrom(threadId, cursor) {
       const log = logs.get(threadId) ?? []
       return cursor ? log.filter((entry) => cursorAfter(entry.cursor, cursor)) : [...log]
+    },
+    async cancellationVersion(threadId) {
+      return cancellations.get(threadId) ?? 0
+    },
+    async requestCancellation(threadId) {
+      const version = (cancellations.get(threadId) ?? 0) + 1
+      cancellations.set(threadId, version)
+      return version
     },
   }
 }

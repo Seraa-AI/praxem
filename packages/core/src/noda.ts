@@ -94,6 +94,8 @@ export interface NodaOptions {
   newId?: RuntimeOptions['newId']
   invocationLeaseMs?: RuntimeOptions['invocationLeaseMs']
   maxQueuedTurns?: ThreadRuntimeOptions['maxQueuedTurns']
+  /** Durable cancellation reconciliation interval. Defaults to one second. */
+  cancellationPollMs?: ThreadRuntimeOptions['cancellationPollMs']
   /**
    * How often to retry projections a delivery failure left pending. Set `0` to
    * drain only at invocation boundaries.
@@ -239,6 +241,9 @@ export function createNoda(options: NodaOptions): Noda {
     runtime,
     threads: createThreadRuntime(runtime, {
       ...(options.maxQueuedTurns !== undefined ? { maxQueuedTurns: options.maxQueuedTurns } : {}),
+      ...(options.cancellationPollMs !== undefined
+        ? { cancellationPollMs: options.cancellationPollMs }
+        : {}),
     }),
     routes,
     handler: routes.handler,

@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { ServerFrame } from '@noda/protocol'
 import { defineAction } from './action'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
+import type { Backplane } from './backplane'
 import { createMemoryIdempotencyStore } from './idempotency'
 import type { Job, JobQueue } from './jobs'
 import { selectResume } from './resume'
@@ -165,6 +166,10 @@ function buildApp() {
         execute: async (_input, ctx) => {
           await ctx.thread.write(parts.progress({ step: 1 }))
           await new Promise((_resolve, reject) => {
+            if (ctx.signal.aborted) {
+              reject(ctx.signal.reason)
+              return
+            }
             ctx.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
           })
           return { done: true }
@@ -1146,6 +1151,8 @@ describe('joining a live topic', () => {
       get: inner.get.bind(inner),
       append: inner.append.bind(inner),
       describeResume: inner.describeResume.bind(inner),
+      cancellationVersion: inner.cancellationVersion.bind(inner),
+      requestCancellation: inner.requestCancellation.bind(inner),
       async readFrom(threadId, after) {
         if (firstRead) {
           firstRead = false
@@ -3172,7 +3179,7 @@ describe('Cancellation across processes', () => {
 
     // The web instance holds no turn for this thread in its own map. Before
     // cancellation crossed the backplane this stopped nothing, silently.
-    await expect(web.threads.stop({ threadId: 'thread_remote', principal })).resolves.toBe(false)
+    await expect(web.threads.stop({ threadId: 'thread_remote', principal })).resolves.toBe(true)
     await running
 
     const events = await web.runtime.threadStore.readFrom('thread_remote')
@@ -3202,6 +3209,78 @@ describe('Cancellation across processes', () => {
 
     await web.threads.stop({ threadId: 'thread_untouched', principal })
     await running
+  })
+
+  it('reconciles a cancellation whose notification was lost', async () => {
+    const live = createMemoryBackplane()
+    const store = createMemoryThreadStore()
+    const withoutControlNotifications: Backplane = {
+      subscribe: live.subscribe,
+      async publish(topic, message) {
+        if (message.t !== 'thread.cancel') await live.publish(topic, message)
+      },
+    }
+    const workerRuntime = createRuntime({
+      app: buildApp(),
+      backplane: withoutControlNotifications,
+      threads: store,
+      onWarning: () => {},
+    })
+    const webRuntime = createRuntime({
+      app: buildApp(),
+      backplane: withoutControlNotifications,
+      threads: store,
+      onWarning: () => {},
+    })
+    const worker = createThreadRuntime(workerRuntime, { cancellationPollMs: 5 })
+    const web = createThreadRuntime(webRuntime)
+
+    const running = worker.send({
+      threadId: 'thread_lost_notification',
+      principal,
+      message: { parts: [{ type: 'command', action: 'notes.forever', input: {} }] },
+    })
+    await started(workerRuntime, 'thread_lost_notification')
+
+    await expect(web.stop({ threadId: 'thread_lost_notification', principal })).resolves.toBe(true)
+    await running
+
+    const events = await store.readFrom('thread_lost_notification')
+    expect(events.some(({ event }) => event.type === 'message.failed')).toBe(true)
+  })
+
+  it('cleans up a turn when its control subscription cannot be acquired', async () => {
+    const live = createMemoryBackplane()
+    const frames: ServerFrame[] = []
+    const backplane: Backplane = {
+      async publish(topic, message) {
+        if (message.t !== 'thread.cancel') frames.push(message)
+        await live.publish(topic, message)
+      },
+      subscribe(topic, handler) {
+        if (topic.startsWith('control/')) return Promise.reject(new Error('control unavailable'))
+        return live.subscribe(topic, handler)
+      },
+    }
+    const runtime = createRuntime({
+      app: buildApp(),
+      backplane,
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+
+    await createThreadRuntime(runtime).send({
+      threadId: 'thread_subscription_failure',
+      principal,
+      message: { parts: [{ type: 'command', action: 'notes.forever', input: {} }] },
+    })
+
+    const statuses = frames.flatMap((frame) =>
+      frame.t === 'thread.status' ? [frame.status.running] : [],
+    )
+    expect(statuses.at(-1)).toBe(false)
+    const events = await runtime.threadStore.readFrom('thread_subscription_failure')
+    expect(events.some(({ event }) => event.type === 'message.failed')).toBe(true)
   })
 
   it('never lets a client observe the control plane', async () => {

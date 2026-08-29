@@ -127,6 +127,17 @@ export function createRedisThreadStore(
       const found = await client.xrange(log(threadId), `${cursor}-0`, `${cursor}-0`, 'COUNT', 1)
       return { hasEvents: length > 0, cursorFound: found.length > 0 }
     },
+
+    async cancellationVersion(threadId) {
+      const value = await client.hget(meta(threadId), 'cancellationVersion')
+      return value === null ? 0 : Number(value)
+    },
+
+    async requestCancellation(threadId) {
+      const version = await client.hincrby(meta(threadId), 'cancellationVersion', 1)
+      if (options.ttlSeconds) await client.expire(meta(threadId), options.ttlSeconds)
+      return version
+    },
   }
 }
 

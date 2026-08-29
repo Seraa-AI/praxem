@@ -139,4 +139,17 @@ describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis thread store', () => 
     const [entry] = await threads.readFrom('thread_6')
     expect(entry?.event).toEqual(event)
   })
+
+  it('advances cancellation generations atomically', async () => {
+    const threads = store()
+    await threads.create({ id: 'thread_cancel', orgId: 'org_1' })
+
+    expect(await threads.cancellationVersion('thread_cancel')).toBe(0)
+    const versions = await Promise.all(
+      Array.from({ length: 20 }, () => threads.requestCancellation('thread_cancel')),
+    )
+
+    expect(new Set(versions).size).toBe(20)
+    expect(await threads.cancellationVersion('thread_cancel')).toBe(20)
+  })
 })

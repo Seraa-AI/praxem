@@ -57,6 +57,10 @@ export interface ThreadStore {
    * answers from the `seq -> stream id` hash in one lookup.
    */
   describeResume(threadId: string, cursor?: Cursor): Promise<ResumeFacts>
+  /** Current durable cancellation generation for this thread. */
+  cancellationVersion(threadId: string): Promise<number>
+  /** Atomically advance and return the durable cancellation generation. */
+  requestCancellation(threadId: string): Promise<number>
 }
 
 export interface ResumeFacts {

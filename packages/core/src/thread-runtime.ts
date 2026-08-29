@@ -3,6 +3,7 @@ import type { Principal } from './context'
 import type { Thread } from './thread'
 import type { Runtime } from './runtime'
 import { RuntimeError } from './runtime'
+import { unrefIfPossible } from './timers'
 
 /**
  * Turns "the user asked for something" into a thread (brief §6): a user message,
@@ -33,6 +34,8 @@ export interface ThreadRuntimeOptions {
    * past this the send is refused rather than accepted and never reached.
    */
   maxQueuedTurns?: number
+  /** Reconcile durable cancellation state when a Pub/Sub notification is lost. */
+  cancellationPollMs?: number
 }
 
 export class ThreadRuntime {
@@ -81,11 +84,14 @@ export class ThreadRuntime {
     const generation = state.generation
     state.queued += 1
 
-    let prepared!: { thread: Thread; userMessageId: string }
+    let prepared!: { thread: Thread; userMessageId: string; cancellationVersion: number }
     const admission = state.admission.then(async () => {
+      // Captured before the message is accepted. A cancellation requested after
+      // this point applies to this turn, including while it waits in the queue.
+      const cancellationVersion = await this.runtime.threadStore.cancellationVersion(input.threadId)
       const thread = await this.openThread(input)
       const userMessageId = await this.writeUserMessage(input.threadId, input.message)
-      prepared = { thread, userMessageId }
+      prepared = { thread, userMessageId, cancellationVersion }
     })
     // A refused or failed sender must not wedge admission for the next one.
     state.admission = admission.then(
@@ -104,6 +110,11 @@ export class ThreadRuntime {
       state.queued -= 1
       throw error
     }
+
+    // Let messages already admitted in this turn of the event loop finish
+    // recording before execution starts. They were all said before the first
+    // answer began, so the durable transcript must show them in that order.
+    await state.admission
 
     await this.publishStatus(input.threadId)
 
@@ -250,6 +261,8 @@ export class ThreadRuntime {
     thread: Thread
     /** The message this turn is answering, written when it was received. */
     userMessageId: string
+    /** Durable cancellation generation when this turn was accepted. */
+    cancellationVersion: number
   }): Promise<{ threadId: string; assistantMessageId: string }> {
     const { threadId, message, principal, thread } = input
 
@@ -269,30 +282,21 @@ export class ThreadRuntime {
 
     const controller = new AbortController()
     const state = this.stateFor(threadId)
-    // Identified by the message it is producing rather than by its thread, so
-    // clearing it later cannot clear somebody else's.
-    state.active = { invocationId: assistantMessageId, controller }
-
-    // Listening only while a turn is running here. A process that holds no turn
-    // for this thread has nothing to cancel, and subscribing anyway would put
-    // every instance on every thread's control topic.
-    const control = await this.runtime.subscribe(
-      this.runtime.topics.control(threadId),
-      (message) => {
-        if (message.t !== 'thread.cancel') return
-        // Whoever published it already decided the caller may stop this thread.
-        // A control topic is reachable only by processes, and re-checking here
-        // would need a principal that was never serialized onto the message.
-        state.generation += 1
-        state.active?.controller.abort(new Error(message.reason ?? 'Stopped by user'))
-        state.active = undefined
-        void this.publishStatus(threadId)
-      },
-    )
-
-    await this.publishStatus(threadId)
+    let cancellation: { close(): void } | undefined
 
     try {
+      // Identified by the message it is producing rather than by its thread, so
+      // clearing it later cannot clear somebody else's.
+      state.active = { invocationId: assistantMessageId, controller }
+      cancellation = await this.watchCancellation(
+        threadId,
+        input.cancellationVersion,
+        controller,
+        state,
+      )
+      controller.signal.throwIfAborted()
+      await this.publishStatus(threadId)
+
       // A command part is what turns a message into work. Everything else in the
       // message is durable context for it.
       const commands = message.parts.filter(isCommand)
@@ -356,7 +360,7 @@ export class ThreadRuntime {
       // would clear whichever turn happened to be running by then — after which
       // `stop` has nothing to cancel and the work runs on regardless.
       if (state.active?.invocationId === assistantMessageId) state.active = undefined
-      control.close()
+      cancellation?.close()
       await this.publishStatus(threadId)
     }
 
@@ -374,6 +378,7 @@ export class ThreadRuntime {
    */
   async stop(input: { threadId: string; principal: Principal }): Promise<boolean> {
     const thread = await this.runtime.threadStore.get(input.threadId)
+    if (!thread) return false
     const definition = thread?.definitionId
       ? this.runtime.app.threads[thread.definitionId]
       : undefined
@@ -388,24 +393,24 @@ export class ThreadRuntime {
       throw new RuntimeError('forbidden', `Not allowed to stop thread "${input.threadId}"`)
     }
 
+    // State first, notification second. Pub/Sub makes cancellation prompt;
+    // the durable generation makes it correct across startup races and
+    // subscriber disconnects.
+    const version = await this.runtime.threadStore.requestCancellation(input.threadId)
+    try {
+      await this.runtime.publish(this.runtime.topics.control(input.threadId), {
+        t: 'thread.cancel',
+        threadId: input.threadId,
+        version,
+      })
+    } catch {
+      // The durable request already succeeded. A disconnected worker will see
+      // it at its next reconciliation, so notification failure must not turn an
+      // accepted cancellation into a reported failure.
+    }
+
     const state = this.turns.get(input.threadId)
-
-    // Read before publishing. A backplane that delivers synchronously hands the
-    // message straight back to this process, which clears the active turn — and
-    // then the answer to "was anything running" would be no, because we had
-    // just stopped it ourselves.
-    const wasRunning = Boolean(state?.active)
-
-    // Published, not only applied here. The turn may be running in another
-    // process — a worker that took the job — and a stop that reached into this
-    // process's own map would silently do nothing, which is the failure that
-    // arrives the day the worker moves out of the web process.
-    await this.runtime.publish(this.runtime.topics.control(input.threadId), {
-      t: 'thread.cancel',
-      threadId: input.threadId,
-    })
-
-    if (!state) return false
+    if (!state) return true
 
     // Applied locally as well, because the subscription exists only while a
     // turn is running here — and a stop must also cancel turns that are queued
@@ -414,7 +419,80 @@ export class ThreadRuntime {
     state.active?.controller.abort(new Error('Stopped by user'))
     state.active = undefined
     await this.publishStatus(input.threadId)
-    return wasRunning
+    return true
+  }
+
+  /**
+   * Observe cancellation through a fast notification and durable reconciliation.
+   *
+   * Subscribing before the first read closes the startup gap: a cancellation
+   * either arrives live or is visible in the version read afterwards. Polling
+   * closes the corresponding reconnect gap because Redis Pub/Sub deliberately
+   * does not replay messages missed while disconnected.
+   */
+  private async watchCancellation(
+    threadId: string,
+    acceptedVersion: number,
+    controller: AbortController,
+    state: ThreadTurns,
+  ): Promise<{ close(): void }> {
+    let observedVersion = acceptedVersion
+    let closed = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    const cancel = (version: number, reason?: string) => {
+      if (version <= observedVersion) return
+      observedVersion = version
+      state.generation += 1
+      controller.abort(new Error(reason ?? 'Stopped by user'))
+      if (state.active?.controller === controller) state.active = undefined
+      // Cancellation is already durable and the action has been signalled.
+      // A transient UI-status failure must not become an unhandled rejection.
+      void this.publishStatus(threadId).catch(() => {})
+    }
+
+    const control = await this.runtime.subscribe(
+      this.runtime.topics.control(threadId),
+      (message) => {
+        if (message.t !== 'thread.cancel' || message.threadId !== threadId) return
+        cancel(message.version, message.reason)
+      },
+    )
+
+    try {
+      cancel(await this.runtime.threadStore.cancellationVersion(threadId))
+    } catch (error) {
+      control.close()
+      throw error
+    }
+
+    const poll = () => {
+      if (closed || controller.signal.aborted) return
+      timer = setTimeout(
+        async () => {
+          try {
+            const version = await this.runtime.threadStore.cancellationVersion(threadId)
+            if (!closed) cancel(version)
+          } catch {
+            // A transient read failure is precisely when the next reconciliation
+            // matters. Keep the watcher alive; execution owns its own failures.
+          } finally {
+            poll()
+          }
+        },
+        Math.max(1, this.options.cancellationPollMs ?? 1000),
+      )
+      unrefIfPossible(timer)
+    }
+    poll()
+
+    return {
+      close() {
+        closed = true
+        if (timer) clearTimeout(timer)
+        control.close()
+      },
+    }
   }
 
   private async writeUserMessage(threadId: string, message: OutboundMessage): Promise<string> {
