@@ -1,3 +1,4 @@
+import { spreadIf } from '@noda/core'
 import { cursorAtOrBefore } from '@noda/protocol'
 import type {
   Cursor,
@@ -98,7 +99,7 @@ export function applyThreadStatus(state: ThreadState, status: ThreadStatusWire):
     ...state,
     turn: {
       running: status.running,
-      ...(status.activeMessageId ? { activeMessageId: status.activeMessageId } : {}),
+      ...spreadIf('activeMessageId', status.activeMessageId),
       queued: status.queued,
     },
   }

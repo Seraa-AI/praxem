@@ -174,6 +174,8 @@ export type { ResumeMode, ResumeRequest, ResumeResolution } from './resume'
 export { Session, createSession } from './session'
 export type { SessionOptions } from './session'
 
+export { definedEntries, spreadIf } from './optional'
+
 // Validation
 export { ValidationError, validate } from './schema'
 export type { InferIn, InferOut, StandardSchemaV1 } from './schema'

@@ -10,6 +10,7 @@ import type {
   StandardSchemaV1,
   TopicScheme,
 } from '@noda/core'
+import { spreadIf } from '@noda/core'
 import { defaultTopicScheme, validate } from '@noda/core'
 import { ActionCallError } from './transport'
 import type {
@@ -328,7 +329,7 @@ export class Client<A extends App<any>> {
       this.applyResources(result.resources)
       return {
         items: result.items as ResourceEntity<ResourcesOf<A>[Type]>[],
-        ...(result.nextCursor !== undefined ? { nextCursor: result.nextCursor } : {}),
+        ...spreadIf('nextCursor', result.nextCursor),
       }
     },
 

@@ -1,4 +1,5 @@
 import type { OutboundMessage, OutboundPart } from '@noda/protocol'
+import { spreadIf } from './optional'
 import type { Principal } from './context'
 import type { Thread, TurnLease } from './thread'
 import type { Runtime } from './runtime'
@@ -596,7 +597,7 @@ export class ThreadRuntime {
       role: 'user',
       // Echoed so the sender can retire the copy it showed optimistically,
       // rather than rendering the same message twice.
-      ...(message.clientId ? { clientId: message.clientId } : {}),
+      ...spreadIf('clientId', message.clientId),
     })
 
     for (const part of message.parts) {
@@ -642,7 +643,7 @@ export class ThreadRuntime {
           threadId,
           messageId: assistantMessageId,
           lease,
-          ...(input.answering ? { answering: input.answering } : {}),
+          ...spreadIf('answering', input.answering),
         },
         trace: { callId },
       })

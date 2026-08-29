@@ -26,6 +26,13 @@ backpressure, and the client's outbound queue can grow without limit.
 plain `<=`, which holds for the padded in-memory cursor and breaks for Redis
 Stream ids. Cursors should be opaque, compared by whatever produced them.
 
+**The worker has no production entry.** `pnpm worker` runs `worker.ts` through
+`tsx`, from source, which is a development convenience. `pnpm build` emits only
+the web output, so there is no built artifact a container could run as a worker
+— the multi-process split is real in the runtime and dev-only in the app. It
+needs a second build entry, and until it has one the deployment story is one
+process.
+
 **Durability is in-memory.** The outbox, idempotency store, thread log, backplane
 and Todo store are all interfaces with memory implementations. Delivery is
 retryable within a process — and now actually retried on an interval, which it

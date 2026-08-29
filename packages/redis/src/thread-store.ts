@@ -1,4 +1,5 @@
 import type { Cursor, ThreadEvent } from '@noda/protocol'
+import { spreadIf } from '@noda/core'
 import type { ResumeFacts, Thread, ThreadStore } from '@noda/core'
 import type { RedisClient } from './client'
 
@@ -110,8 +111,8 @@ export function createRedisThreadStore(
         id: created.id,
         orgId: created.orgId,
         createdAt: created.createdAt,
-        ...(created.definitionId ? { definitionId: created.definitionId } : {}),
-        ...(created.title ? { title: created.title } : {}),
+        ...spreadIf('definitionId', created.definitionId),
+        ...spreadIf('title', created.title),
       }
 
       await client.hset(meta(created.id), fields)
@@ -127,8 +128,8 @@ export function createRedisThreadStore(
         id: fields.id!,
         orgId: fields.orgId!,
         createdAt: fields.createdAt!,
-        ...(fields.definitionId ? { definitionId: fields.definitionId } : {}),
-        ...(fields.title ? { title: fields.title } : {}),
+        ...spreadIf('definitionId', fields.definitionId),
+        ...spreadIf('title', fields.title),
       }
     },
 

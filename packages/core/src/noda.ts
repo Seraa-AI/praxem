@@ -1,4 +1,5 @@
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
+import { spreadIf } from './optional'
 import type { Backplane } from './backplane'
 import type { Principal } from './context'
 import { createRouteHandlers } from './http'
@@ -247,16 +248,14 @@ export function createNoda(options: NodaOptions): Noda {
     threads: storage.threads,
     outbox: storage.outbox,
     idempotency: storage.idempotency,
-    ...(storage.transactions ? { transactions: storage.transactions } : {}),
-    ...(deferred ? { jobs: deferred } : {}),
-    ...(options.onWarning ? { onWarning: options.onWarning } : {}),
-    ...(options.middleware ? { middleware: options.middleware } : {}),
-    ...(options.topics ? { topics: options.topics } : {}),
-    ...(options.projection ? { projection: options.projection } : {}),
-    ...(options.newId ? { newId: options.newId } : {}),
-    ...(options.invocationLeaseMs !== undefined
-      ? { invocationLeaseMs: options.invocationLeaseMs }
-      : {}),
+    ...spreadIf('transactions', storage.transactions),
+    ...spreadIf('jobs', deferred),
+    ...spreadIf('onWarning', options.onWarning),
+    ...spreadIf('middleware', options.middleware),
+    ...spreadIf('topics', options.topics),
+    ...spreadIf('projection', options.projection),
+    ...spreadIf('newId', options.newId),
+    ...spreadIf('invocationLeaseMs', options.invocationLeaseMs),
   })
 
   const resolvePrincipal = options.principal ?? (() => ({ orgId: 'default' }))
@@ -264,7 +263,7 @@ export function createNoda(options: NodaOptions): Noda {
   const routes = createRouteHandlers(runtime, {
     principal: resolvePrincipal,
     prefix: options.prefix ?? '/api',
-    ...(options.onError ? { onError: options.onError } : {}),
+    ...spreadIf('onError', options.onError),
   })
 
   const lifecycle = new Lifecycle()
@@ -299,12 +298,10 @@ export function createNoda(options: NodaOptions): Noda {
   const noda: Noda = {
     runtime,
     threads: createThreadRuntime(runtime, {
-      ...(options.maxQueuedTurns !== undefined ? { maxQueuedTurns: options.maxQueuedTurns } : {}),
-      ...(options.cancellationPollMs !== undefined
-        ? { cancellationPollMs: options.cancellationPollMs }
-        : {}),
-      ...(options.turnLeaseMs !== undefined ? { turnLeaseMs: options.turnLeaseMs } : {}),
-      ...(options.turnWaitMs !== undefined ? { turnWaitMs: options.turnWaitMs } : {}),
+      ...spreadIf('maxQueuedTurns', options.maxQueuedTurns),
+      ...spreadIf('cancellationPollMs', options.cancellationPollMs),
+      ...spreadIf('turnLeaseMs', options.turnLeaseMs),
+      ...spreadIf('turnWaitMs', options.turnWaitMs),
     }),
     routes,
     handler: routes.handler,

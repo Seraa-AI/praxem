@@ -1,4 +1,5 @@
 import type { ErrorCode, ServerFrame, ThreadEvent, Topic } from '@noda/protocol'
+import { spreadIf } from './optional'
 import type { Action, ActionEffect } from './action'
 import type { Resource, ResourceListInput, ResourceListResult } from './resource'
 import { chainMiddleware } from './middleware'
@@ -276,7 +277,7 @@ export class Runtime {
         call: async (input: unknown) => {
           const { output } = await this.invoke(descriptor.id, input, {
             principal: options.principal,
-            ...(options.thread ? { thread: options.thread } : {}),
+            ...spreadIf('thread', options.thread),
           })
           return output
         },
@@ -771,7 +772,7 @@ export class Runtime {
     )) as ResourceListResult<unknown>
     return {
       items: result.items,
-      ...(result.nextCursor !== undefined ? { nextCursor: result.nextCursor } : {}),
+      ...spreadIf('nextCursor', result.nextCursor),
       resources: this.envelopesOf(type, result.items),
     }
   }
@@ -952,7 +953,7 @@ export class Runtime {
           t: 'resource.updated',
           resource: change.ref,
           data: change.data,
-          ...(change.version !== undefined ? { version: change.version } : {}),
+          ...spreadIf('version', change.version),
         },
       }
     }
@@ -962,7 +963,7 @@ export class Runtime {
         frame: {
           t: 'resource.deleted',
           resource: change.ref,
-          ...(change.version !== undefined ? { version: change.version } : {}),
+          ...spreadIf('version', change.version),
         },
       }
     }
@@ -971,7 +972,7 @@ export class Runtime {
       frame: {
         t: 'collection.invalidated',
         collection: change.collection,
-        ...(change.key ? { key: change.key } : {}),
+        ...spreadIf('key', change.key),
       },
     }
   }
@@ -1087,7 +1088,7 @@ export class Runtime {
 
         const result = await this.invoke(actionId, input, {
           ...nested,
-          ...(call.thread ? { thread: call.thread } : {}),
+          ...spreadIf('thread', call.thread),
         })
         return result.output
       }) as Invoke,
@@ -1106,7 +1107,7 @@ export class Runtime {
       tools: (options = {}) =>
         this.tools({
           principal: call.principal,
-          ...(call.thread ? { thread: call.thread } : {}),
+          ...spreadIf('thread', call.thread),
           ...options,
         }),
 
@@ -1118,7 +1119,7 @@ export class Runtime {
           exclude: call.thread.messageId,
           // And the question itself is the input, not the history — everything
           // from it onwards belongs to a turn that has not run yet.
-          ...(call.thread.answering ? { before: call.thread.answering } : {}),
+          ...spreadIf('before', call.thread.answering),
           ...options,
         })
       },

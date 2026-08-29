@@ -1,4 +1,5 @@
 import { memoryStorage, type Storage } from '@noda/core'
+import { spreadIf } from '@noda/core'
 import { connect, keyspace, type ConnectionOptions, type RedisClient } from './client'
 import { createRedisBackplane } from './backplane'
 import { createRedisIdempotencyStore } from './idempotency'
@@ -60,12 +61,12 @@ export function redis(
     backplane: createRedisBackplane(primary.client, subscriber.client, { key }),
     threads: createRedisThreadStore(primary.client, {
       key,
-      ...(options.threadTtlSeconds !== undefined ? { ttlSeconds: options.threadTtlSeconds } : {}),
+      ...spreadIf('ttlSeconds', options.threadTtlSeconds),
     }),
     outbox: createRedisOutbox(primary.client, { key }),
     idempotency: createRedisIdempotencyStore(primary.client, {
       key,
-      ...(options.idempotencyTtlMs !== undefined ? { ttlMs: options.idempotencyTtlMs } : {}),
+      ...spreadIf('ttlMs', options.idempotencyTtlMs),
     }),
 
     // Nothing runs before both connections are up, so an unreachable Redis

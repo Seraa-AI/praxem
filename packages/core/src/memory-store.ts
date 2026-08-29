@@ -1,4 +1,5 @@
 import { resourceStore, type ResourceStore, type StoreRecord } from './store'
+import { spreadIf } from './optional'
 import type { StoreFactory } from './plugin'
 import { createMemoryTransactionRunner } from './transaction'
 import type { TransactionRunner } from './transaction'
@@ -136,7 +137,7 @@ export function memoryStore<
     const stores: Partial<Record<Name, ResourceStore<Entity, Query, Create, Partial<Entity>>>> = {}
     stores[name] = resourceStore(options.resourceType, impl, {
       key,
-      ...(options.collections ? { collections: options.collections } : {}),
+      ...spreadIf('collections', options.collections),
     })
 
     return stores as Record<Name, ResourceStore<Entity, Query, Create, Partial<Entity>>>

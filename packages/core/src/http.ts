@@ -1,4 +1,5 @@
 import { statusForCode } from '@noda/protocol'
+import { spreadIf } from './optional'
 import type { Principal } from './context'
 import type { Runtime } from './runtime'
 import type { ResourceListInput } from './resource'
@@ -96,7 +97,7 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
               // What the caller should re-read. Set only when a mutation
               // failed, and also published to the topics so every other open
               // client repairs itself rather than only this one.
-              ...(error.invalidate ? { invalidate: error.invalidate } : {}),
+              ...spreadIf('invalidate', error.invalidate),
             },
           },
           statusForCode(error.code),
@@ -117,13 +118,13 @@ function wireChanges(changes: Change[]): WireChange[] {
         ? {
             kind: 'deleted',
             resource: change.ref,
-            ...(change.version !== undefined ? { version: change.version } : {}),
+            ...spreadIf('version', change.version),
           }
         : {
             kind: 'updated',
             resource: change.ref,
             data: change.data,
-            ...(change.version !== undefined ? { version: change.version } : {}),
+            ...spreadIf('version', change.version),
           },
   )
 }

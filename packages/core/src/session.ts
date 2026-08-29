@@ -1,4 +1,5 @@
 import { cursorAtOrBefore } from '@noda/protocol'
+import { spreadIf } from './optional'
 import type { ClientFrame, ResumeMode, ServerFrame, Topic } from '@noda/protocol'
 import { selectResume } from './resume'
 import type { Subscription } from './backplane'
@@ -43,7 +44,7 @@ export class Session {
           threadId: frame.threadId,
           message: frame.message,
           principal: this.options.principal,
-          ...(frame.definition ? { definition: frame.definition } : {}),
+          ...spreadIf('definition', frame.definition),
         })
         return
       case 'thread.stop':
@@ -221,8 +222,8 @@ export class Session {
       this.options.send({
         t: 'topic.ready',
         topic,
-        ...(replay.cursor ? { cursor: replay.cursor } : {}),
-        ...(replay.mode ? { resume: replay.mode } : {}),
+        ...spreadIf('cursor', replay.cursor),
+        ...spreadIf('resume', replay.mode),
       })
     } finally {
       // Every exit resolves it, including the ones that returned early. A gate
