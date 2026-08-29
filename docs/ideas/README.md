@@ -22,11 +22,14 @@ Working architectural and product ideas. These are design inputs, not frozen spe
 - [Invocation lifecycle](./noda-invocation-lifecycle.md) — commit boundaries, projection durability, retries, concurrency, and client convergence.
 - [Invocation reconstruction](./noda-invocation-reconstruction.md) — the `prepare → transport ID → reconstruct → run` model for safely executing and resuming Actions in Temporal, BullMQ, SQS, or custom hosts.
 - [Runners and background execution](./noda-runners-and-background-execution.md) — hosted execution, fenced attempts, dispatch durability, and runner portability.
+- [The API, as decided](./noda-api-shape.md) — the whole composition surface after the capability, role and invocation-boundary decisions, in one picture.
+- [Services and process roles](./noda-services-and-roles.md) — lifecycle-managed database and queue services, a one-process default, and an entry-point-only path to dedicated workers.
 - [Plugin registry and versioning](./noda-plugin-registry-and-versioning.md) — registry integrity, naming rules, a thread registry slot, and schema versioning for replayed logs.
 - [Thread protocol](./noda-thread-protocol.md) — owning the frames and the client state machine: tool calls as invocations, the quadratic text defect, live resource parts, and what an adapter is allowed to be.
 - [Thread definition migration](./noda-thread-definition-migration.md) — adds plugin-declared kinds of interactive work, separates definitions from instances, and migrates Todo without introducing a Workflow abstraction.
 - [A chat client that belongs to the application](./noda-chat-client.md) — borrowing the AI SDK's internals instead of depending on it, and the reactive thread that a transcript model cannot express.
 - [Streaming lessons](./noda-streaming-lessons.md) — what a production turn runtime and the AI SDK already know: the transport seam, chunk lifecycles, durable replay, and the failure modes that only appear in production.
+- [What a resource is, and what the cache will accept](./noda-resource-projection-contract.md) — a resource schema is a projection contract, not a table; and the three ways the cache is currently lied to.
 - [Client runtime](./noda-client-runtime.md) — scoped normalized state, race-free reconciliation, ordered threads, overlays, and recovery guarantees.
 - [Resource persistence and database schema](./noda-resource-persistence-and-schema.md) — define Resources once, derive ORM artifacts, use normal migrations, and verify deployed schema compatibility.
 - [Performance, memory, and load testing](./noda-performance-and-load-testing.md) — representative workloads, budgets, soak and chaos tests, observability, and bounded-resource guarantees.
