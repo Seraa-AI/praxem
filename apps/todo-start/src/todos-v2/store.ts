@@ -1,4 +1,5 @@
 import { memoryStore } from '@noda/core'
+import { TodoV2Schema } from './schema'
 import type { TodoV2, TodoV2Status } from './schema'
 
 export interface TodoV2Query {
@@ -22,6 +23,9 @@ export function todoV2ChildrenCollection(parentId: string): string {
  */
 export const createTodoV2Store = memoryStore('todos', {
   resourceType: 'todo',
+
+  /** The schema this store must be total over. See `MemoryStoreOptions.serves`. */
+  serves: TodoV2Schema,
 
   collections: (todo: TodoV2) => [
     'todosV2.list',

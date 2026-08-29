@@ -4,6 +4,8 @@ import { sessionPlugin } from '../session/plugin'
 import { createTodosPlugin } from '../todos/plugin'
 import { agent } from './agent'
 import { inference } from './inference'
+import { principalFor } from './principal'
+import { background } from './jobs'
 
 /**
  * Every mutation, in order, with what it cost. Illustrative but not throwaway:
@@ -51,6 +53,19 @@ const requireSession: Middleware = async (ctx, next) => {
 
 export const app = defineApp({
   plugins: [sessionPlugin, createTodosPlugin({ inference, agent })],
+
+  // How a request becomes an identity, declared where the rules that read it
+  // are. Every deployment of this app resolves it the same way; only a test
+  // harness has reason to substitute one.
+  principal: principalFor,
+
+  // Where scheduled work goes, keyed by execution class. One today; a
+  // `durable: temporalRunner(...)` would sit beside it and need a
+  // `defaultRunner` to say which carries work that did not ask.
+  //
+  // Whether *this* process takes work off any of them is the entry point's
+  // choice, and appears nowhere in this file.
+  runners: { background },
 
   middleware: [
     auditMutations,

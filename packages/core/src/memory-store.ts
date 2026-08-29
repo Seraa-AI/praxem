@@ -1,4 +1,5 @@
 import { resourceStore, type ResourceStore, type StoreRecord } from './store'
+import type { InferOut, StandardSchemaV1 } from './schema'
 import { spreadIf } from './optional'
 import type { StoreFactory } from './plugin'
 import { createMemoryTransactionRunner } from './transaction'
@@ -44,9 +45,26 @@ export const memoryTransactions: TransactionRunner = createMemoryTransactionRunn
   },
 })
 
-export interface MemoryStoreOptions<Entity, Query, Create> {
+export interface MemoryStoreOptions<S extends StandardSchemaV1, Entity, Query, Create> {
   /** The resource type these rows are, matching the resource declaration. */
   resourceType: string
+  /**
+   * The resource schema these rows must satisfy.
+   *
+   * The one relationship nothing used to enforce. `PluginDefinition` carries
+   * stores and resources as independent type parameters, so a store returning
+   * eight fields against a schema declaring ten compiled, shipped, and failed on
+   * the client at validation — naming a type rather than the store that produced
+   * it. Naming the schema here puts both halves at one inference site, where the
+   * compiler can hold them together.
+   *
+   * The direction is the whole point, and only one way round is a bug. A row is
+   * *meant* to be wider than its resource: embeddings, provider ids, lock
+   * tokens, soft-delete flags, the column somebody added last week. The store
+   * narrows, always. What must hold is that it is total over the resource — that
+   * it can always produce every field the schema promises a client.
+   */
+  serves: S
   /** Property holding identity. Defaults to `id`. */
   key?: string
   /** Every collection an entity belongs to — see `resourceStore`. */
@@ -71,13 +89,17 @@ export type StoreFactoryWithTransactions<Stores extends StoreRecord> = StoreFact
 }
 
 export function memoryStore<
-  Entity extends object,
+  S extends StandardSchemaV1,
+  // Constrained rather than merely compared: a row narrower than the schema it
+  // serves is rejected here, at the store, rather than on a client that can only
+  // name the type that failed.
+  Entity extends InferOut<S> & object,
   Query = unknown,
   Create = Partial<Entity>,
   const Name extends string = string,
 >(
   name: Name,
-  options: MemoryStoreOptions<Entity, Query, Create>,
+  options: MemoryStoreOptions<S, Entity, Query, Create>,
   // The name stays a literal, so `ctx.store.todos` is a known property rather
   // than an index signature that might be undefined.
 ): StoreFactoryWithTransactions<

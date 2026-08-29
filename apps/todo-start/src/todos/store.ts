@@ -1,4 +1,5 @@
 import { memoryStore } from '@noda/core'
+import { TodoSchema } from './schema'
 import type { Todo, TodoStatus } from './schema'
 
 export interface TodoQuery {
@@ -39,6 +40,11 @@ export function childrenCollection(parentId: string): string {
  */
 export const createTodoStore = memoryStore('todos', {
   resourceType: 'todo',
+
+  // The schema this store must be total over. A row narrower than what `todo`
+  // promises a client is now a compile error here, rather than a validation
+  // failure on the client naming a type instead of the store that produced it.
+  serves: TodoSchema,
 
   // A Todo belongs to the list of everything, and to the one list it actually
   // appears in on screen: the roots, or its parent's steps. Naming both is what

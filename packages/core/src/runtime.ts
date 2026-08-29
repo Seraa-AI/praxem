@@ -21,7 +21,7 @@ import {
 import { createMemoryOutbox, createProjectionWorker } from './outbox'
 import type { Outbox, ProjectionWorker } from './outbox'
 import type { IdempotencyStore } from './idempotency'
-import type { EnqueueOptions, Job, JobQueue, Schedule } from './jobs'
+import type { EnqueueOptions, Job, Runner, Schedule } from './jobs'
 import { noTransactions } from './transaction'
 import type { TransactionHandle, TransactionRunner } from './transaction'
 import { defaultTopicScheme } from './topics'
@@ -131,7 +131,10 @@ export interface RuntimeOptions {
    * Where scheduled work goes. Without one, `ctx.schedule` throws rather than
    * dropping the job — a queue that silently discards is worse than no queue.
    */
-  jobs?: JobQueue
+  /** Runners by execution class. Usually supplied from the app by `createNoda`. */
+  runners?: Record<string, Runner>
+  /** Which one a schedule with no class named uses. */
+  defaultRunner?: string
   /**
    * Host middleware, running outside the app's own. For concerns that belong to
    * the deployment rather than the application — request logging, tracing, a
@@ -400,19 +403,13 @@ export class Runtime {
     options: EnqueueOptions,
     call: { principal: Principal; thread?: { threadId: string; messageId: string } },
   ): Promise<string> {
-    const queue = this.options.jobs
-    if (!queue) {
-      throw new RuntimeError(
-        'internal',
-        `Cannot schedule "${actionId}": this runtime has no job queue. Pass one to createRuntime.`,
-      )
-    }
+    const runner = this.runnerFor(actionId, options.runner)
 
     const action = this.app.actions[actionId]
     if (!action) throw new RuntimeError('not_found', `Unknown action: ${actionId}`)
     if (action.input) await validateOrThrow(action.input, input)
 
-    return queue.enqueue(
+    return runner.enqueue(
       {
         actionId,
         input,
@@ -421,6 +418,40 @@ export class Runtime {
       },
       options,
     )
+  }
+
+  /**
+   * The runner for an execution class, or the app's default.
+   *
+   * Every failure here names what was asked for and what exists, because the
+   * alternative is a scheduling call that fails with "cannot read enqueue of
+   * undefined" in a process nobody is watching.
+   */
+  private runnerFor(actionId: string, requested: string | undefined): Runner {
+    const runners = this.options.runners ?? {}
+    const name = requested ?? this.options.defaultRunner
+    const available = Object.keys(runners)
+
+    if (name === undefined) {
+      throw new RuntimeError(
+        'internal',
+        available.length > 1
+          ? `Cannot schedule "${actionId}": this app has runners (${available.join(', ')}) but no ` +
+            `default. Pass { runner } to schedule, or defaultRunner to defineApp.`
+          : `Cannot schedule "${actionId}": this runtime has no runner. Pass runners to defineApp.`,
+      )
+    }
+
+    const runner = runners[name]
+    if (!runner) {
+      throw new RuntimeError(
+        'internal',
+        `Cannot schedule "${actionId}" on runner "${name}": this app declares ` +
+          `${available.length > 0 ? available.join(', ') : 'no runners'}.`,
+      )
+    }
+
+    return runner
   }
 
   /**

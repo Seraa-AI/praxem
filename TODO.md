@@ -22,10 +22,6 @@ server still returns raw internal exception text to clients, though a
 is bounded — replay buffers live frames without a ceiling, `node-ws` ignores socket
 backpressure, and the client's outbound queue can grow without limit.
 
-**Cursors are compared as strings.** Both `session.ts` and the client reducer use
-plain `<=`, which holds for the padded in-memory cursor and breaks for Redis
-Stream ids. Cursors should be opaque, compared by whatever produced them.
-
 **The worker has no production entry.** `pnpm worker` runs `worker.ts` through
 `tsx`, from source, which is a development convenience. `pnpm build` emits only
 the web output, so there is no built artifact a container could run as a worker
@@ -33,23 +29,25 @@ the web output, so there is no built artifact a container could run as a worker
 needs a second build entry, and until it has one the deployment story is one
 process.
 
-**Durability is in-memory.** The outbox, idempotency store, thread log, backplane
-and Todo store are all interfaces with memory implementations. Delivery is
-retryable within a process — and now actually retried on an interval, which it
-was not — but not across a restart, and nothing is multi-process.
+This is now the *only* thing between the reference app and a real split.
+`worker.ts` is one line — `await noda.work()` — and nothing in `app.ts` or the
+job driver knows a worker exists. The gap is entirely in the build.
 
-`@noda/redis` is the seam: `storage: redis(process.env.REDIS_URL ?? null)`, with
-`null` returning memory and a URL throwing rather than pretending. Filling it in
-is thread log on Streams, backplane on pub/sub, a durable outbox and `SET NX`
-idempotency — and it is where the cursor defect below has to be fixed, because
-that is the change that introduces Stream ids.
-→ `docs/ideas/noda-invocation-lifecycle.md`
+**The application's own data is in memory.** Runtime durability is done —
+`@noda/redis` implements all four ports, and `storage: redis(REDIS_URL ?? null)`
+switches the whole of it in one place. What has not moved is the *Todo store*,
+which is still `memoryStore`.
 
-This now has a concrete first customer: **jobs work, but only in-process.** The
-BullMQ driver is real and a scheduled run projects to live browsers — because
-the worker shares the web process. Move the worker out and the projection stops
-at the process boundary until the backplane is shared. That is the single change
-that makes the whole runtime multi-process.
+That is what stops the multi-process proof from finishing: the worker consumes
+and runs the invocation with full middleware, and then `todos.execute` fails with
+"No todo with id todo_1" because the row only ever existed in the web process's
+heap. It is the app's boundary rather than Noda's, and it is roughly sixty lines
+against the existing `ResourceStore` interface.
+
+`defineService` now gives the pool somewhere to open, and `serves` will hold the
+Postgres store to `TodoSchema` the same way it holds the memory one. `apps/docker`
+has a compose file with Postgres on 34532.
+→ `docs/ideas/noda-services-and-roles.md`
 
 **Authorization has no session behind it.** `Principal` is resolved by the host
 and nothing verifies it. There is no session contract, no host binding, no
@@ -117,6 +115,30 @@ possible later.
 **No optimistic layering.** An optimistic write must not enter the canonical map,
 so this needs a layer above it: base plus overlays, resolved on acknowledgement.
 → `docs/ideas/noda-client-runtime.md`
+
+**Runner options are one global type for every driver.** `JobOptions` is widened
+by declaration merging, so an app that declares BullMQ's `priority` and
+`attempts` offers them on every `ctx.schedule` — including one routed to a
+runner that cannot use them. This was a known imperfection while there was one
+queue per process and the api-shape note said to revisit it "only if a second
+queue shape appears". `runners` makes that shape reachable, so it is now a real
+hole rather than a principled one. The fix is per-runner option types threaded
+through `ctx.schedule`.
+→ `docs/ideas/noda-api-shape.md`
+
+**`returns` is unvalidated against the resource it names.** An action declaring
+`returns: 'todo'` whose output is a summary produces envelopes that fail
+`TodoSchema` on the client, are dropped, and leave the cache empty — so a later
+`useResource` misses and nothing explains why except a console report naming a
+type. A store can no longer be narrower than the resource it serves, which
+closes the other half of this; the action side is still open, and wants a
+development assertion naming the action.
+→ `docs/ideas/noda-resource-projection-contract.md` §1
+
+**A typo in `resourceType` is silent.** It becomes `change.ref.type` and projects
+under a topic nobody is subscribed to. Catching it at boot means instantiating
+every store with a synthetic principal, which is its own hazard — so it needs a
+real answer rather than an obvious one.
 
 **Plugin ids are never checked for uniqueness.** One `Set` in `defineApp`. Latent
 today; a real last-write-wins bug the moment anything is keyed by plugin id,

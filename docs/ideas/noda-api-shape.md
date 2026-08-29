@@ -1,8 +1,14 @@
 # The API, as decided
 
-Status: a synthesis of decisions taken across the design notes, written as one
-picture. Nothing here is built. It exists so the shape can be judged before it is
-implemented, and so the notes it draws from stop having to be read together.
+Status: **items 1–5 are built.** This was written as one picture before any of it
+existed, so the shape could be judged first; it is now also the record of what
+shipped and where the implementation departed from the sketch. Item 6 — the
+invocation-oriented transaction — remains unbuilt.
+
+Departures are marked inline. The two that matter: `jobs` became `runners`,
+plural and keyed by execution class; and the store/resource relationship is
+enforced at the store rather than by tying generics at `definePlugin`, because
+the tie could not be made to hold.
 
 Sources: `noda-services-and-roles.md`, `noda-execution-journal.md`,
 `noda-resource-projection-contract.md`, `noda-chat-client.md`.
@@ -15,6 +21,7 @@ Sources: `noda-services-and-roles.md`, `noda-execution-journal.md`,
 // db.ts — a long-lived thing the application opens
 export const db = defineService({
   name: 'prisma',
+  kind: 'database',
   start: async () => {
     const prisma = new PrismaClient()
     await prisma.$connect()
@@ -23,8 +30,16 @@ export const db = defineService({
   stop: (prisma) => prisma.$disconnect(),
 })
 
-// jobs.ts — one driver: how to enqueue, and how to consume
-export const jobs = defineJobQueue({
+// documents.ts — a service core has never heard of, managed the same way
+export const documents = defineService({
+  name: 'hocuspocus',
+  kind: 'documents',
+  start: () => new Hocuspocus({ port: 1234 }),
+  stop: (server) => server.destroy(),
+})
+
+// runners.ts — one driver: how to enqueue, and how to consume
+export const background = defineRunner({
   name: 'bullmq:noda-jobs',
   start: () => new Queue('noda-jobs', { connection }),
   enqueue: (queue, job, options) =>
@@ -41,15 +56,16 @@ export const jobs = defineJobQueue({
 // todos/store.ts — data access, and the only place holding a client
 export function createTodoStore({ db }: { db: Service<PrismaClient> }): StoreFactory<TodoStores> {
   return ({ principal }) => ({
-    todos: prismaTodos({ client: db(), principal }),
+    todos: prismaTodos({ client: db(), principal, serves: TodoSchema }),
   })
 }
 
 // app.ts — what this application is
 export const app = defineApp({
   plugins: [sessionPlugin, createTodosPlugin({ store: createTodoStore({ db }), inference, agent })],
-  services: { db },
-  jobs,
+  services: { db, documents },
+  runners: { background, durable: temporal },
+  defaultRunner: 'background',
   principal,
 })
 
@@ -65,8 +81,25 @@ Splitting later adds one file and changes one call, and touches nothing above it
 ```ts
 // worker.ts
 await noda.work()
-// and the server entry becomes the non-consuming role
+// and the server entry calls noda.start(), which consumes nothing
 ```
+
+**Departure: `jobs` became `runners`.** Singular and vendor-shaped in the sketch;
+plural and keyed by execution class in the build, because an application wanting
+BullMQ for quick retried work and Temporal for work that must survive a deploy
+should express that as two classes rather than two apps. `runners-and-background-execution.md`
+had already argued the vocabulary — a client may ask for `background`, never for
+`bullmq` — so a plugin schedules against a class and never learns which product
+answers. `defaultRunner` is required once there is more than one, checked at
+`defineApp`: first-declared-wins would mean an app that gained a runner silently
+kept using the old one.
+
+**Departure: services carry a `kind`.** `'database'`, `'runner'`, or anything an
+application invents. Core gives special meaning to exactly one — `runner`, which
+it knows how to consume from — and opens and closes the rest without needing to
+have heard of them. A `defineRunner` is a `defineService` with `kind: 'runner'`
+plus somewhere to put work and somewhere to take it from, so it inherits the
+counted starts and the use-before-start error rather than copying them.
 
 ---
 
@@ -151,58 +184,89 @@ A resource schema is a projection contract, not a table definition — the row i
 wider on purpose. A summary is either its own resource type or it declares
 nothing and stays raw data.
 
+Half of this is now enforced. A store declares the schema it serves —
+`memoryStore('todos', { resourceType: 'todo', serves: TodoSchema, … })` — and a
+row narrower than that schema is a compile error at the store. A row *wider*
+than it still compiles, which is the case the rule exists to permit.
+
+**Departure: the check is at the store, not at `definePlugin`.** Tying `Stores`
+to `Resources` where both are declared was tried first and produced a good error
+— and then silently passed for a store returned by a generic helper, while
+rejecting the byte-identical store written inline. The two halves arrive from
+two different properties, and `Stores` quietly falls back to its default when
+inference does not resolve; `NoInfer` did not help, and moving the check to
+`defineApp` did not either. A check that depends on how the expression was
+written is worse than no check, because it reads as enforced. Naming the schema
+on the store puts both halves at one inference site, where the constraint is
+ordinary and holds.
+
+Still unenforced: `returns` naming a resource whose declared output is a summary
+fails on the client rather than at the action, and a typo in `resourceType`
+projects under a topic nobody is subscribed to.
+
 → `noda-resource-projection-contract.md`
 
 ---
 
-## What this removes
+## What this removed
 
 - `createNoda({ jobs })`, and the factory-taking-a-half-built-runtime that came
-  with it.
-- `todoJobs({ consume })` and every other flag telling application code which
-  process it is in.
+  with it. A driver receives the callback into Noda when the process starts
+  consuming, so there is no cycle left to close.
+- `todoJobs({ consume })`, `TodoRuntimeOptions`, and every other flag telling
+  application code which process it is in.
 - `closeIfPossible` — the duck-typed cleanup that existed because queues were not
   part of the lifecycle.
-- A transaction runner that spans an inference call.
 - `worker.ts`, for any application that has not split yet.
 
-## What it adds
+Not removed: a transaction runner that spans an inference call. That is item 6.
 
-- `defineService`, and `services` on `defineApp`.
-- `defineJobQueue`, with `consume` alongside `enqueue`.
-- `principal` on `defineApp`.
-- A second verb for the non-consuming role, whose name is still open.
-- A compile-time relationship between a store's return type and the resource it
-  serves.
+## What it added
+
+- `defineService`, `ServiceKind`, and `services` on `defineApp`.
+- `defineRunner` with `consume` alongside `enqueue`, `runners` and
+  `defaultRunner` on `defineApp`, and `{ runner }` on a schedule.
+- `principal` on `defineApp`, with `createNoda({ principal })` as the override.
+- `start()` / `run()` / `work()`, and `noda.role` reporting which one opened it.
+- `serves` on a store, and the compile-time guarantee that follows from it.
 
 ---
 
-## What is deliberately still open
+## What is still open
 
-- **The non-consuming verb.** `serve()` reads best at an entry point and is
-  inaccurate in core, because Noda does not own the host's server. `start()`
-  already means "lifecycle without waiting". Naming should follow prototypes of a
-  TanStack entry, a BullMQ worker and a Temporal worker, not precede them.
-- **Driver options typing.** `JobOptions` declaration merging is global type
-  state. It is correct about the common case — one queue per process — and wrong
-  in principle. Revisit only if a second queue shape appears.
+- **Driver options typing — now actually wrong, not just wrong in principle.**
+  `JobOptions` declaration merging is global type state. The condition this note
+  set for revisiting it was "if a second queue shape appears"; `runners` makes
+  that shape reachable, so an app declaring BullMQ's `priority` and `attempts`
+  offers them on a `{ runner: 'durable' }` schedule that cannot use them.
+  Fixing it means per-runner option types threaded through `ctx.schedule`.
 - **Declared rollback.** An action naming a compensation the runtime invokes after
   a failure is a saga step, and it has its own lifecycle questions: does it retry,
   what if it fails, does it hold the lease.
 - **Nested entity normalization.** Forbid nesting, or teach `returns` to name
   paths.
 
+Settled since this was written:
+
+- **The non-consuming verb** is `start()`, which this note listed as a candidate.
+  It preserves what a host already called and keeps `run()` honest as the
+  combined default. `run()` and `work()` are mechanically identical — Noda never
+  served the HTTP — and both are kept because the name is what puts the process's
+  role in the entry point where a reader looks for it.
+
 ---
 
-## The order it should land in
+## The order it landed in
 
-1. Services and lifecycle, because everything else assumes them and the gap is
-   real today: a database pool has nowhere to open.
-2. `principal` to `defineApp`, which is small and unblocks nothing but makes the
-   composition coherent.
-3. The job driver to `defineApp`, with `consume` on the driver.
-4. Roles, once there is something to run in each.
-5. The store/resource type relationship.
-6. The invocation-oriented transaction, last, because it is the one that changes
-   what the runtime promises rather than where a thing is declared — and it wants
-   the execution journal decided first.
+| # | item | state |
+| - | ---- | ----- |
+| 1 | Services and lifecycle | built — `defineService`, `services`, ordered `storage → host → services → runners → app → plugins → consumers` |
+| 2 | `principal` to `defineApp` | built — `createNoda({ principal })` overrides |
+| 3 | The job driver to `defineApp` | built as `runners`, plural, keyed by execution class |
+| 4 | Roles | built — `start()` / `run()` / `work()`, and `noda.role` |
+| 5 | The store/resource relationship | built at the store, via `serves` |
+| 6 | The invocation-oriented transaction | **not built** |
+
+Item 6 is last for the reason given when this was written: it changes what the
+runtime promises rather than where a thing is declared, and it wants the
+execution journal decided first. → `noda-execution-journal.md`

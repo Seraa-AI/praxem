@@ -1,6 +1,9 @@
 import type { Action, ActionInputOf } from './action'
 import type { Principal } from './context'
 import { unrefIfPossible } from './timers'
+import { defineService } from './service'
+import type { ServiceKind } from './service'
+import type { LifecycleContext, LifecycleHooks } from './lifecycle'
 
 /**
  * Background work, and the smallest thing that could possibly be one.
@@ -83,21 +86,143 @@ export interface BuiltinEnqueueOptions {
    * at-least-once queue safe to point at a mutating action.
    */
   key?: string
+  /**
+   * Which runner carries this work, by execution class — `background`,
+   * `durable`, whatever the application named them.
+   *
+   * A class rather than a vendor. The call site says what kind of execution the
+   * work needs; the application decides that `durable` is Temporal this quarter
+   * and something else next, and nothing in a plugin has to be edited when it
+   * changes.
+   *
+   * Omitted means the app's default runner, which is the only runner when there
+   * is one.
+   */
+  runner?: string
 }
 
 export type EnqueueOptions = BuiltinEnqueueOptions & JobOptions
 
 /**
- * Where jobs go. The application supplies this — BullMQ, SQS, a database table,
- * a `setTimeout` in tests — and the runtime never learns which.
+ * Something that carries an execution request away and brings it back later.
  *
- * The port is one method because the runtime only ever needs one thing from a
- * queue: take this, give it back later. Retries, backoff, dead letters,
- * concurrency and priority belong to the driver, which already has opinions
- * about all of them.
+ * "Runner" rather than "queue" because not every one is a queue. BullMQ is;
+ * Temporal is a workflow engine with its own history and retry semantics; an
+ * inline one is a timer in this process. What they share is the shape — take a
+ * deferred invocation, run it somewhere, later — and that is what this names.
+ *
+ * An application declares them by execution class rather than by vendor:
+ *
+ * ```ts
+ * runners: {
+ *   background: bullmq,   // quick work, retried, at-least-once
+ *   durable: temporal,    // long work that must survive a deploy
+ * }
+ * ```
+ *
+ * A plugin asks for a class and never learns which product answers it, so
+ * swapping Temporal for something else is an edit in one file. Retries,
+ * backoff, dead letters, concurrency and priority belong to the driver, which
+ * already has opinions about all of them.
  */
-export interface JobQueue {
+export interface Runner extends LifecycleHooks {
+  /** Diagnostic name, used in lifecycle errors. */
+  readonly name?: string
+  /** Always `'runner'` for anything `defineRunner` built. */
+  readonly kind?: ServiceKind
   enqueue(job: Job, options: EnqueueOptions): Promise<string>
+  /**
+   * Start taking jobs off the queue and running them.
+   *
+   * The other half of the same queue. A driver already knows its connection,
+   * its queue name, its retry policy and how a job is represented; describing
+   * consumption anywhere else means restating all four in a second file and
+   * keeping them in step by hand.
+   *
+   * `run` is a callback into Noda rather than a runtime the driver captured
+   * when it was built. That is what removes the queue/runtime cycle: the driver
+   * is constructible on its own, and the runtime hands it a way in at the
+   * moment this process decides to consume.
+   *
+   * The runtime decides whether this process consumes. The driver decides how.
+   *
+   * Optional because a driver may be enqueue-only — a queue whose consumer is
+   * a different system entirely.
+   */
+  consume?(run: (job: Job, jobId: string) => Promise<void>): JobConsumer | Promise<JobConsumer>
+}
+
+/**
+ * A running consumer.
+ *
+ * A child of the queue's lifetime, closed before the queue's own connection
+ * is: taking new work must stop before the thing the work runs against is
+ * released.
+ */
+export interface JobConsumer {
+  close(): Promise<void>
+}
+
+/**
+ * A queue, described once — how to open it, how to put work on it, how to take
+ * work off it, and how to close it.
+ *
+ * A builder rather than the interface itself, so each method is handed the
+ * opened value and the driver never keeps its own mutable reference to one.
+ * That is why these signatures take an extra first parameter that `Runner`'s
+ * do not: `enqueue(transport, job, options)` here becomes `enqueue(job, options)`
+ * on the built object.
+ */
+export interface RunnerDefinition<Value> {
+  name: string
+  start(context: LifecycleContext): Value | Promise<Value>
+  enqueue(value: Value, job: Job, options: EnqueueOptions): Promise<string>
+  consume?(
+    value: Value,
+    run: (job: Job, jobId: string) => Promise<void>,
+  ): JobConsumer | Promise<JobConsumer>
+  stop?(value: Value, context: LifecycleContext): void | Promise<void>
+}
+
+/**
+ * Declares a runner. Listed on `defineApp({ runners })` under the execution
+ * class it serves, opened and closed by the runtime.
+ *
+ * It is a service — same counted starts, same lifecycle, same use-before-start
+ * error — with two things a plain service does not have: somewhere to put work,
+ * and somewhere to take it from. `kind: 'runner'` is what tells the runtime it
+ * is the second sort of thing.
+ *
+ * On the app rather than the deployment because `runJob` resolves an action id
+ * against the whole app: a consumer takes any job and may execute any action,
+ * so a runner declared per-plugin would be written in one place and used from
+ * another. Which runners exist is a property of the application.
+ */
+export function defineRunner<Value>(definition: RunnerDefinition<Value>): Runner {
+  // The lifecycle, the counted starts and the use-before-start error are all
+  // exactly a service's, so this is one rather than a second copy of them.
+  const opened = defineService({
+    name: definition.name,
+    start: definition.start,
+    ...(definition.stop ? { stop: definition.stop } : {}),
+  })
+
+  const consume = definition.consume
+
+  return {
+    name: definition.name,
+    kind: 'runner',
+    // Wrapped rather than passed through: `LifecycleHooks` declares both
+    // optional, and `defineService` always supplies them.
+    onStart: (context) => opened.onStart?.(context),
+    onStop: (context) => opened.onStop?.(context),
+    // `async` so a use-before-start rejects rather than throwing synchronously.
+    // `enqueue` is declared to return a promise, and a caller that wrote
+    // `.catch()` would otherwise miss the one error this can raise before the
+    // driver is ever reached.
+    enqueue: async (job, options) => definition.enqueue(opened(), job, options),
+    ...(consume ? { consume: (run) => consume(opened(), run) } : {}),
+  }
 }
 
 /**
@@ -123,27 +248,55 @@ export interface Schedule {
 }
 
 /**
- * A queue that keeps jobs in memory and runs them on a timer.
+ * A runner that keeps jobs in memory and runs them on a timer, in this process.
  *
  * Enough to develop against and to test scheduling without infrastructure, and
  * honest about what it is not: nothing survives a restart, so a job scheduled
- * for tomorrow does not exist after a deploy tonight.
+ * for tomorrow does not exist after a deploy tonight, and nothing reaches a
+ * second process.
  */
-export function createMemoryJobQueue(run: (job: Job, jobId: string) => Promise<void>): JobQueue {
+export function inlineRunner(): Runner {
   let counter = 0
+  let runner: ((job: Job, jobId: string) => Promise<void>) | undefined
+  // Jobs whose timer fired before anything was consuming. Held rather than
+  // dropped: one process owns both sides here, so the only way to reach this
+  // is an ordering accident, and a silently discarded job is the worst
+  // possible way to learn about one.
+  const waiting: Array<{ job: Job; jobId: string }> = []
+
+  const dispatch = (job: Job, jobId: string): void => {
+    if (!runner) {
+      waiting.push({ job, jobId })
+      return
+    }
+    void runner(job, jobId).catch(() => {
+      // Delivery failures belong to the driver. This one has no retry, and
+      // says so rather than pretending.
+    })
+  }
 
   return {
+    name: 'inline',
+    kind: 'runner',
+
     async enqueue(job, options) {
       const jobId = options.key ?? `job_${++counter}`
-      const timer = setTimeout(() => {
-        void run(job, jobId).catch(() => {
-          // Delivery failures belong to the driver. This one has no retry, and
-          // says so rather than pretending.
-        })
-      }, options.delayMs ?? 0)
+      const timer = setTimeout(() => dispatch(job, jobId), options.delayMs ?? 0)
 
       unrefIfPossible(timer)
       return jobId
+    },
+
+    consume(run) {
+      runner = run
+      const held = waiting.splice(0)
+      for (const { job, jobId } of held) dispatch(job, jobId)
+
+      return {
+        close: async () => {
+          runner = undefined
+        },
+      }
     },
   }
 }

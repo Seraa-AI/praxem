@@ -11,6 +11,13 @@ export interface Principal {
   userId?: string
 }
 
+/**
+ * How a request becomes an identity. One resolver for every way in — HTTP,
+ * socket, job — so an authorization rule cannot be reading a principal that
+ * only one entry point produces.
+ */
+export type PrincipalResolver = (request: Request) => Principal | Promise<Principal>
+
 /** Tracing metadata for nested invocations and AI work (brief §24). */
 export interface TraceMeta {
   invocationId: string
