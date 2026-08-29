@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { getNoda } from '../server/runtime'
+import { noda } from '../server/runtime'
 
 /**
  * Noda mounted as an ordinary server route.
@@ -12,8 +12,8 @@ import { getNoda } from '../server/runtime'
 export const Route = createFileRoute('/api/$')({
   server: {
     handlers: {
-      GET: ({ request }) => getNoda().routes.GET(request),
-      POST: ({ request }) => getNoda().routes.POST(request),
+      GET: ({ request }) => noda.routes.GET(request),
+      POST: ({ request }) => noda.routes.POST(request),
     },
   },
 })

@@ -1,8 +1,10 @@
 import { anthropic } from '@ai-sdk/anthropic'
 import { stepCountIs, streamText, tool, type ModelMessage, type ToolSet } from 'ai'
-import type { ThreadMessageContext, ToolDescriptor } from '@noda/core'
+import { createContextProvider, textStream, type TextChunk, type ToolDescriptor } from '@noda/core'
 import { z } from 'zod'
-import { getNoda } from './runtime'
+import type { TodoAgent, TodoAgentContext } from '../todos/agent'
+import type { todoParts } from '../todos/parts'
+import type { ThreadWrite } from '@noda/core'
 
 /**
  * The Vercel AI SDK, wired to Noda's thread.
@@ -12,8 +14,10 @@ import { getNoda } from './runtime'
  * (SDK stream parts -> thread writes). Nothing from the SDK appears in a Noda
  * type, and swapping it for Mastra means rewriting this file and nothing else.
  *
- * The two mappings are where the design gets tested, so they are worth reading
- * as a pair rather than as plumbing.
+ * It is a *capability*, injected the way inference is, rather than a handler
+ * the host registers. That is what lets the plugin declare who answers a
+ * message: the agent is something an action reaches for, not something the
+ * process does to a thread.
  */
 
 /** Actions the agent may call. Everything else stays out of reach. */
@@ -51,25 +55,91 @@ Keep replies short. The user can see the todo list changing as you work, so
 narrating each step back to them is noise.`
 
 /**
+ * The application chooses the agent stack, and this is the whole of that
+ * choice. Without a key there is no agent and the plugin says so — every
+ * button, action and projection is unaffected, which is the point of the model
+ * being a facility rather than a dependency.
+ */
+export const agent = createContextProvider(() => ({
+  agent: process.env.ANTHROPIC_API_KEY ? createClaudeAgent() : createAbsentAgent(),
+}))
+
+function createClaudeAgent(): TodoAgent {
+  return {
+    reply(text: string, ctx: TodoAgentContext) {
+      const result = streamText({
+        model: anthropic('claude-opus-5'),
+        system: SYSTEM,
+        messages: [...historyOf(ctx.history), { role: 'user', content: text }],
+        tools: toolsFrom(ctx.tools),
+        // The agent runs a tool, sees the result, and decides again. Without
+        // this it would stop after the first call and never report what it did.
+        stopWhen: stepCountIs(8),
+        abortSignal: ctx.signal,
+      })
+
+      // SDK stream part -> thread write, via the vocabulary Noda understands.
+      // The dropped cases are the point: tool calls already write their own
+      // `action` part, because they run through `invoke` with this thread
+      // bound, so mapping them again here would render every call twice.
+      return textStream<typeof todoParts>(chunksOf(result.fullStream), {
+        partId: ctx.partId,
+      })
+    },
+  }
+}
+
+/** No key, no agent — and the thread says so instead of completing empty. */
+function createAbsentAgent(): TodoAgent {
+  return {
+    async *reply(): AsyncIterable<ThreadWrite<typeof todoParts>> {
+      yield {
+        type: 'text',
+        delta:
+          'No ANTHROPIC_API_KEY is set, so there is no agent to answer. Set one in .env and restart.',
+      }
+    },
+  }
+}
+
+/** SDK chunks reduced to the four cases a thread has a use for. */
+async function* chunksOf(
+  source: AsyncIterable<{ type: string; text?: string; error?: unknown }>,
+): AsyncIterable<TextChunk> {
+  for await (const part of source) {
+    if (part.type === 'text-start') yield { type: 'text-start' }
+    else if (part.type === 'text-delta') yield { type: 'text-delta', text: part.text ?? '' }
+    else if (part.type === 'text-end') yield { type: 'text-end' }
+    else if (part.type === 'error') yield { type: 'error', error: part.error }
+  }
+}
+
+function historyOf(history: TodoAgentContext['history']): ModelMessage[] {
+  return history.map((message) => ({ role: message.role, content: message.text }))
+}
+
+/**
  * Noda action -> AI SDK tool.
  *
  * `descriptor.input` is a Standard Schema, which the SDK accepts directly —
- * this is why `runtime.tools()` deliberately does not emit JSON Schema. And
- * `descriptor.call` goes through `runtime.invoke`, so a tool call the model
- * makes is validated, middleware-wrapped, committed and projected exactly like
- * a button press. The projection is what makes the todo list update in the UI
- * while the agent works, with nothing here knowing that happens.
+ * this is why `ctx.tools()` deliberately does not emit JSON Schema. And
+ * `descriptor.call` goes through `invoke`, so a tool call the model makes is
+ * validated, middleware-wrapped, committed and projected exactly like a button
+ * press. The projection is what makes the todo list update in the UI while the
+ * agent works, with nothing here knowing that happens.
  */
 function toolsFrom(descriptors: ToolDescriptor[]): ToolSet {
   return Object.fromEntries(
-    descriptors.map((descriptor) => [
-      descriptor.name,
-      tool({
-        description: descriptor.describe ?? descriptor.id,
-        inputSchema: inputSchemaFor(descriptor),
-        execute: async (input: unknown) => descriptor.call(input),
-      }),
-    ]),
+    descriptors
+      .filter((descriptor) => AGENT_ACTIONS.has(descriptor.id))
+      .map((descriptor) => [
+        descriptor.name,
+        tool({
+          description: descriptor.describe ?? descriptor.id,
+          inputSchema: inputSchemaFor(descriptor),
+          execute: async (input: unknown) => descriptor.call(input),
+        }),
+      ]),
   )
 }
 
@@ -104,96 +174,3 @@ function inputSchemaFor(descriptor: ToolDescriptor) {
  * instead of at build time.
  */
 const noInput = z.object({})
-
-export async function runAgent(context: ThreadMessageContext): Promise<void> {
-  const { runtime } = getNoda()
-
-  const descriptors = runtime.tools({
-    principal: context.principal,
-    // Tool calls belong to this assistant message, so their `action` parts land
-    // in the thread the user is watching rather than nowhere.
-    thread: { threadId: context.threadId, messageId: context.messageId },
-    filter: (descriptor) => AGENT_ACTIONS.has(descriptor.id),
-  })
-
-  const history = await recentHistory(context.threadId, context.messageId)
-
-  const result = streamText({
-    model: anthropic('claude-opus-5'),
-    system: SYSTEM,
-    messages: [...history, { role: 'user', content: context.text }],
-    tools: toolsFrom(descriptors),
-    // The agent runs a tool, sees the result, and decides again. Without this it
-    // would stop after the first call and never report what it did.
-    stopWhen: stepCountIs(8),
-    abortSignal: context.signal,
-  })
-
-  // SDK stream part -> thread write. The dropped cases are the point: a
-  // `start-step` describes the shape of one library's agent loop, and putting it
-  // on the wire would teach Noda's protocol a concept it has no use for.
-  let textPartId: string | undefined
-
-  for await (const part of result.fullStream) {
-    switch (part.type) {
-      case 'text-start':
-        textPartId = context.thread.partId()
-        break
-
-      case 'text-delta':
-        // Appends, not snapshots — the same reason `writer.text` exists.
-        await context.thread.text(part.text, { id: textPartId ?? context.thread.partId() })
-        break
-
-      case 'error':
-        throw part.error instanceof Error ? part.error : new Error(String(part.error))
-
-      // Tool calls already write their own `action` part, because they run
-      // through `invoke` with this thread bound. Mapping them again here would
-      // render every call twice.
-      default:
-        break
-    }
-  }
-}
-
-/**
- * The last few turns, as the SDK's message shape.
- *
- * Read from the durable log rather than trusted from the client: the socket is
- * not the database, and a client that sends its own history can rewrite what
- * the model believes was said.
- */
-async function recentHistory(threadId: string, exclude: string): Promise<ModelMessage[]> {
-  const { runtime } = getNoda()
-  const entries = await runtime.threadStore.readFrom(threadId)
-
-  const messages = new Map<string, { role: 'user' | 'assistant'; text: string }>()
-
-  for (const { event } of entries) {
-    if (event.type === 'message.started' && event.messageId !== exclude) {
-      messages.set(event.messageId, {
-        role: event.role === 'user' ? 'user' : 'assistant',
-        text: '',
-      })
-    }
-    if (event.type === 'message.part') {
-      const message = messages.get(event.messageId)
-      const data = event.part.data
-      if (message && event.part.name === 'text' && isText(data)) message.text += data.text
-    }
-    if (event.type === 'message.part.delta') {
-      const message = messages.get(event.messageId)
-      if (message) message.text += event.delta
-    }
-  }
-
-  return [...messages.values()]
-    .filter((message) => message.text.trim().length > 0)
-    .slice(-10)
-    .map((message) => ({ role: message.role, content: message.text }))
-}
-
-function isText(data: unknown): data is { text: string } {
-  return typeof data === 'object' && data !== null && typeof (data as any).text === 'string'
-}

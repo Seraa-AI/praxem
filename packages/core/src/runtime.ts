@@ -26,12 +26,13 @@ import {
 import { createMemoryOutbox, createProjectionWorker } from './outbox'
 import type { Outbox, ProjectionWorker } from './outbox'
 import type { IdempotencyStore } from './idempotency'
-import type { EnqueueOptions, Job, JobQueue } from './jobs'
+import type { EnqueueOptions, Job, JobQueue, Schedule } from './jobs'
 import { noTransactions } from './transaction'
 import type { TransactionHandle, TransactionRunner } from './transaction'
 import { defaultTopicScheme } from './topics'
 import { nullThreadWriter } from './thread'
 import { toolNameOf, type ToolDescriptor, type ToolsOptions } from './tools'
+import type { TranscriptMessage } from './thread'
 import { validate, ValidationError } from './schema'
 import type { StandardSchemaV1 } from './schema'
 
@@ -286,6 +287,97 @@ export class Runtime {
           return output
         },
       }))
+  }
+
+  /**
+   * May this principal observe this topic?
+   *
+   * The transport asks; it does not decide. A topic name is a routing key, not
+   * a capability, and knowing a thread id must never imply permission to watch
+   * it — but the rule that answers is per topic kind and lives with the thing
+   * being observed, so inventing one at the socket would put a security
+   * decision in the layer least able to make it.
+   */
+  async canObserve(principal: Principal, topic: Topic): Promise<boolean> {
+    const threadId = this.topics.threadIdOf(topic)
+
+    // Not a thread topic. Resource and collection topics have no declared read
+    // policy to consult yet — see TODO.md, "Topic joins authorize nothing",
+    // which this closes for threads only.
+    if (threadId === undefined) return true
+
+    const thread = await this.threadStore.get(threadId)
+
+    // Nothing exists under that id, so there is nothing to disclose. Refusing
+    // would break the ordinary flow, since a client joins the topic before the
+    // first send creates the thread.
+    if (!thread) return true
+
+    const definition = thread.definitionId ? this.app.threads[thread.definitionId] : undefined
+    if (!definition) return true
+
+    return definition.access.read({ thread, principal })
+  }
+
+  /**
+   * What was actually said in a thread, folded out of the durable log.
+   *
+   * Read from the log rather than taken from the client, because the socket is
+   * not the database: a client that sends its own history can rewrite what a
+   * model believes was said, which is prompt injection with extra steps. Every
+   * orchestrator needs this and none of them should implement it.
+   *
+   * Deltas are concatenated into the message they belong to, so a reply that
+   * streamed in eighty pieces reads back as one turn.
+   */
+  async transcript(
+    threadId: string,
+    options: { exclude?: string; limit?: number } = {},
+  ): Promise<TranscriptMessage[]> {
+    const entries = await this.threadStore.readFrom(threadId)
+    const messages = new Map<string, TranscriptMessage>()
+
+    for (const { event } of entries) {
+      if (event.type === 'message.started') {
+        if (event.messageId === options.exclude) continue
+        messages.set(event.messageId, {
+          messageId: event.messageId,
+          role: event.role === 'user' ? 'user' : 'assistant',
+          text: '',
+        })
+      }
+      if (event.type === 'message.part') {
+        const message = messages.get(event.messageId)
+        const data = event.part.data as { text?: unknown } | undefined
+        if (message && event.part.name === 'text' && typeof data?.text === 'string') {
+          message.text += data.text
+        }
+      }
+      if (event.type === 'message.part.delta') {
+        const message = messages.get(event.messageId)
+        if (message) message.text += event.delta
+      }
+    }
+
+    const said = [...messages.values()].filter((message) => message.text.trim().length > 0)
+    return options.limit === undefined ? said : said.slice(-options.limit)
+  }
+
+  /**
+   * Retry pending projections on an interval, for records a failed delivery or
+   * a crash left behind.
+   *
+   * Not started by the constructor: a runtime built for one test should not
+   * spawn a timer. The composition root starts it, because that is the thing
+   * that also knows to stop it.
+   */
+  startProjectionRetries(intervalMs?: number): void {
+    this.projections.start(intervalMs)
+  }
+
+  /** Release what this runtime started. */
+  async close(): Promise<void> {
+    this.projections.stop()
   }
 
   /**
@@ -963,19 +1055,7 @@ export class Runtime {
         input: unknown,
         options: InvokeFromActionOptions | undefined,
       ) => {
-        const actionId = typeof actionOrId === 'string' ? actionOrId : actionOrId.id
-        if (!actionId) {
-          throw new RuntimeError(
-            'bad_request',
-            'Cannot invoke an Action before it has been registered in a Noda plugin.',
-          )
-        }
-        if (typeof actionOrId !== 'string' && this.app.actions[actionId] !== actionOrId) {
-          throw new RuntimeError(
-            'bad_request',
-            `Action "${actionId}" is not the Action instance registered in this Noda app.`,
-          )
-        }
+        const actionId = this.resolveActionId(actionOrId, 'invoke')
 
         const nested = {
           principal: call.principal,
@@ -998,15 +1078,62 @@ export class Runtime {
         })
         return result.output
       }) as Invoke,
-      schedule: (actionId, input, options = {}) =>
-        this.schedule(actionId, input, options, {
+      schedule: ((actionOrId: string | Action, input: unknown, options: EnqueueOptions = {}) =>
+        this.schedule(this.resolveActionId(actionOrId, 'schedule'), input, options, {
           principal: call.principal,
           // Deliberately NOT inherited: the thread this action is narrating
           // into will be finished long before the job runs, and appending to a
           // closed conversation reads as work arriving from nowhere. A job that
           // should narrate opens its own thread.
+        })) as Schedule,
+
+      // Bound to this invocation: a tool call the model makes runs as the same
+      // principal and lands in the same message, so it is indistinguishable
+      // from a button press except in who decided to press it.
+      tools: (options = {}) =>
+        this.tools({
+          principal: call.principal,
+          ...(call.thread ? { thread: call.thread } : {}),
+          ...options,
         }),
+
+      transcript: async (options = {}) => {
+        if (!call.thread) return []
+        return this.transcript(call.thread.threadId, {
+          // The message being built is the one being answered; feeding it back
+          // as history would show the model its own empty turn.
+          exclude: call.thread.messageId,
+          ...options,
+        })
+      },
     }
+  }
+
+  /**
+   * The id behind an Action object, or the string as given.
+   *
+   * Shared by `invoke` and `schedule` because both face the same two callers:
+   * plugin code holding the declared Action, and a transport holding a name
+   * that arrived from outside. An Action that is not this app's is refused
+   * rather than resolved by id — two apps can hold actions that share an id,
+   * and running the wrong one would be silent.
+   */
+  private resolveActionId(actionOrId: string | Action, verb: string): string {
+    if (typeof actionOrId === 'string') return actionOrId
+
+    if (!actionOrId.id) {
+      throw new RuntimeError(
+        'bad_request',
+        `Cannot ${verb} an Action before it has been registered in a Noda plugin.`,
+      )
+    }
+    if (this.app.actions[actionOrId.id] !== actionOrId) {
+      throw new RuntimeError(
+        'bad_request',
+        `Action "${actionOrId.id}" is not the Action instance registered in this Noda app.`,
+      )
+    }
+    return actionOrId.id
   }
 
   /**

@@ -3,10 +3,11 @@ export type { NodeRequestOptions } from './http'
 
 import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
-import type { Principal, Runtime, ThreadRuntime } from '@noda/core'
-import { createSession } from '@noda/core'
+import type { Noda, Principal } from '@noda/core'
+import { createSession, RuntimeError } from '@noda/core'
 import { decodeClientFrame, encodeFrame, HANDSHAKE, type ServerFrame } from '@noda/protocol'
 import { WebSocketServer, type WebSocket } from 'ws'
+import { toWebRequest } from './http'
 
 /**
  * Node owns the HTTP server and the WebSocket upgrade; the framework host keeps
@@ -14,12 +15,14 @@ import { WebSocketServer, type WebSocket } from 'ws'
  * socket is turned into a `Session` and never handed further down.
  */
 export interface NodeWebSocketOptions {
-  runtime: Runtime
-  threads: ThreadRuntime
   /** Upgrade path. Defaults to the protocol's `/_ai`. */
   path?: string
-  /** Resolve the caller from the upgrade request. Minimal for the spike (§22). */
-  principal?: (request: IncomingMessage) => Principal | Promise<Principal>
+  /**
+   * Resolve the caller from the upgrade request, overriding the one the runtime
+   * was built with. Rarely wanted: an upgrade carries the same cookies and
+   * headers an ordinary request does, so the same resolver should answer both.
+   */
+  principal?: (request: Request) => Principal | Promise<Principal>
   onError?: (error: unknown) => void
 }
 
@@ -32,9 +35,22 @@ export interface NodeWebSocketAdapter {
   readonly path: string
 }
 
-export function createNodeWebSocket(options: NodeWebSocketOptions): NodeWebSocketAdapter {
+/**
+ * Attach Noda's socket surface to a Node server.
+ *
+ * Takes the assembled runtime rather than its pieces, which is what keeps the
+ * two doors agreeing: the principal resolver here is the one the HTTP surface
+ * uses, so a header that makes a caller anonymous over HTTP makes them
+ * anonymous over the socket too. Supplying them separately is how those two
+ * quietly diverged.
+ */
+export function attachNodeSockets(
+  noda: Noda,
+  options: NodeWebSocketOptions = {},
+): NodeWebSocketAdapter {
   const path = options.path ?? HANDSHAKE.path
-  const resolvePrincipal = options.principal ?? (() => ({ orgId: 'default' }))
+  const resolvePrincipal =
+    options.principal ?? ((request: Request) => noda.principal(request))
   const wss = new WebSocketServer({ noServer: true })
   const onError = options.onError ?? ((error: unknown) => console.error('[noda/node-ws]', error))
 
@@ -49,7 +65,9 @@ export function createNodeWebSocket(options: NodeWebSocketOptions): NodeWebSocke
 
     let principal: Principal
     try {
-      principal = await resolvePrincipal(request)
+      // The upgrade as a web Request: same shape the HTTP surface resolves
+      // against, so one resolver can answer both without a second signature.
+      principal = await resolvePrincipal(await toWebRequest(request))
     } catch (error) {
       onError(error)
       send({ t: 'error', code: 'unauthorized', message: 'Rejected' })
@@ -58,8 +76,8 @@ export function createNodeWebSocket(options: NodeWebSocketOptions): NodeWebSocke
     }
 
     const session = createSession({
-      runtime: options.runtime,
-      threads: options.threads,
+      runtime: noda.runtime,
+      threads: noda.threads,
       principal,
       send,
     })
@@ -70,11 +88,18 @@ export function createNodeWebSocket(options: NodeWebSocketOptions): NodeWebSocke
           await session.handle(decodeClientFrame(raw.toString()))
         } catch (error) {
           onError(error)
-          send({
-            t: 'error',
-            code: 'internal',
-            message: error instanceof Error ? error.message : 'Frame handling failed',
-          })
+          // A refusal is not an internal error. Flattening every failure to
+          // `internal` tells a client to retry something it must not retry,
+          // and hides an authorization decision behind what looks like a bug.
+          send(
+            error instanceof RuntimeError
+              ? { t: 'error', code: error.code, message: error.message }
+              : {
+                  t: 'error',
+                  code: 'internal',
+                  message: error instanceof Error ? error.message : 'Frame handling failed',
+                },
+          )
         }
       })()
     })

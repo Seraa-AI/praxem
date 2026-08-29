@@ -10,6 +10,8 @@ import type { StoreRecord } from './store'
 import type { Middleware } from './middleware'
 import { scopedPlugins } from './middleware'
 import type { TopicBuilder, TopicRecord } from './topics'
+import { defineThread } from './thread-definition'
+import type { ThreadDefinition, ThreadFactory, ThreadRecord } from './thread-definition'
 
 export type ResourceRecord = Record<string, Resource<any, any, any>>
 
@@ -44,6 +46,7 @@ export interface PluginDefinition<
   Parts extends PartRecord,
   Topics extends TopicRecord,
   Actions extends ActionRecord,
+  Threads extends ThreadRecord,
 > {
   id: Id
   store?: StoreFactory<Stores>
@@ -67,11 +70,48 @@ export interface PluginDefinition<
    */
   actions?: Actions | ((action: PluginActions<Stores>) => Actions)
   /**
+   * The kinds of interactive work this plugin declares.
+   *
+   * A function, given a factory and the registries already built, so a
+   * definition can hold typed references to this plugin's own parts and
+   * actions:
+   *
+   * ```ts
+   * threads: (thread, plugin) => ({
+   *   conversation: thread({
+   *     parts: [plugin.parts.progress],
+   *     messages: { action: plugin.actions.reply },
+   *     access: conversationAccess,
+   *   }),
+   * })
+   * ```
+   *
+   * Built last on purpose — resources, then parts, then actions, then threads —
+   * so the references are real objects rather than a circular initialisation.
+   */
+  threads?: Threads | ((thread: ThreadFactory, plugin: PluginShape<Stores, Resources, Parts, Topics, Actions>) => Threads)
+  /**
    * Middleware for everything this plugin exposes — every action and every
    * discovery read. Typed with the plugin's stores, so an ownership check can
    * load the record it is checking.
    */
   middleware?: readonly Middleware<{ store: Stores }>[]
+}
+
+/** What a thread definition may reach for: everything already registered. */
+export interface PluginShape<
+  Stores extends StoreRecord,
+  Resources extends ResourceRecord,
+  Parts extends PartRecord,
+  Topics extends TopicRecord,
+  Actions extends ActionRecord,
+> {
+  readonly id: string
+  readonly resources: Resources
+  readonly parts: Parts
+  readonly topics: Topics
+  readonly actions: Actions
+  readonly _stores?: Stores
 }
 
 export interface Plugin<
@@ -81,6 +121,7 @@ export interface Plugin<
   Parts extends PartRecord = PartRecord,
   Topics extends TopicRecord = TopicRecord,
   Actions extends ActionRecord = ActionRecord,
+  Threads extends ThreadRecord = ThreadRecord,
 > {
   readonly kind: 'plugin'
   readonly id: Id
@@ -89,6 +130,7 @@ export interface Plugin<
   readonly parts: Parts
   readonly topics: Topics
   readonly actions: Actions
+  readonly threads: Threads
   readonly middleware: readonly Middleware<{ store: Stores }>[]
 }
 
@@ -104,9 +146,10 @@ export function definePlugin<
   Parts extends PartRecord = Record<never, never>,
   Topics extends TopicRecord = Record<never, never>,
   Actions extends ActionRecord = Record<never, never>,
+  Threads extends ThreadRecord = Record<never, never>,
 >(
-  definition: PluginDefinition<Id, Stores, Resources, Parts, Topics, Actions>,
-): Plugin<Id, Stores, Resources, Parts, Topics, Actions> {
+  definition: PluginDefinition<Id, Stores, Resources, Parts, Topics, Actions, Threads>,
+): Plugin<Id, Stores, Resources, Parts, Topics, Actions, Threads> {
   const resources = (
     typeof definition.resources === 'function'
       ? definition.resources(createResourceFactory<{ store: Stores }>())
@@ -137,6 +180,24 @@ export function definePlugin<
     assign(action, 'id', `${definition.id}.${key}`)
   }
 
+  // Last, so a definition can hold the actions and parts built above rather
+  // than a reference to something still being constructed.
+  const threads = (
+    typeof definition.threads === 'function'
+      ? definition.threads(defineThread, {
+          id: definition.id,
+          resources,
+          parts,
+          topics,
+          actions,
+        })
+      : (definition.threads ?? {})
+  ) as Threads
+
+  for (const [key, thread] of Object.entries(threads)) {
+    assign(thread, 'id', `${definition.id}.${key}`)
+  }
+
   return {
     kind: 'plugin',
     id: definition.id,
@@ -146,6 +207,7 @@ export function definePlugin<
     parts,
     topics,
     actions,
+    threads,
   }
 }
 
@@ -158,7 +220,7 @@ function assign(target: object, field: string, value: string): void {
   Object.defineProperty(target, field, { value, enumerable: true, writable: false })
 }
 
-export type AnyPlugin = Plugin<string, any, any, any, any, any>
+export type AnyPlugin = Plugin<string, any, any, any, any, any, any>
 
 // ---------------------------------------------------------------------------
 // App — the type the client infers everything from (brief §18, §19)
@@ -208,6 +270,17 @@ export type AppTopics<Plugins extends readonly AnyPlugin[]> = UnionToIntersectio
   { [I in keyof Plugins]: Plugins[I]['topics'] }[number]
 >
 
+/** `${pluginId}.${threadKey}` -> definition, flattened across every plugin. */
+export type AppThreads<Plugins extends readonly AnyPlugin[]> = UnionToIntersection<
+  {
+    [I in keyof Plugins]: {
+      [
+        K in keyof Plugins[I]['threads'] & string as `${Plugins[I]['id']}.${K}`
+      ]: Plugins[I]['threads'][K]
+    }
+  }[number]
+>
+
 type UnionToIntersection<U> = (U extends unknown ? (arg: U) => void : never) extends (
   arg: infer I,
 ) => void
@@ -222,9 +295,12 @@ export interface App<Plugins extends readonly AnyPlugin[] = readonly AnyPlugin[]
   readonly resources: Record<string, Resource<any, any, any>>
   readonly parts: Record<string, Part<any, any>>
   readonly topics: Record<string, TopicBuilder<any, any>>
+  readonly threads: Record<string, ThreadDefinition<any>>
   readonly pluginOf: Record<string, AnyPlugin>
   /** Which plugin declared each resource, so discovery can build its context. */
   readonly pluginOfResource: Record<string, AnyPlugin>
+  /** Which plugin declared each thread definition. */
+  readonly pluginOfThread: Record<string, AnyPlugin>
   readonly middleware: readonly Middleware<any>[]
   /**
    * How this app commits, discovered from its stores rather than declared.
@@ -240,6 +316,7 @@ export interface App<Plugins extends readonly AnyPlugin[] = readonly AnyPlugin[]
     resources: AppResources<Plugins>
     parts: AppParts<Plugins>
     topics: AppTopics<Plugins>
+    threads: AppThreads<Plugins>
   }
 }
 
@@ -250,8 +327,10 @@ export function defineApp<const Plugins extends readonly AnyPlugin[]>(
   const resources: Record<string, Resource<any, any, any>> = {}
   const parts: Record<string, Part<any, any>> = {}
   const topics: Record<string, TopicBuilder<any, any>> = {}
+  const threads: Record<string, ThreadDefinition<any>> = {}
   const pluginOf: Record<string, AnyPlugin> = {}
   const pluginOfResource: Record<string, AnyPlugin> = {}
+  const pluginOfThread: Record<string, AnyPlugin> = {}
 
   for (const plugin of definition.plugins) {
     for (const action of Object.values(plugin.actions) as Action<any, any, any, any>[]) {
@@ -271,6 +350,11 @@ export function defineApp<const Plugins extends readonly AnyPlugin[]>(
     for (const topic of Object.values(plugin.topics) as TopicBuilder<any, any>[]) {
       if (topics[topic.name]) throw new Error(`Duplicate topic name: ${topic.name}`)
       topics[topic.name] = topic
+    }
+    for (const thread of Object.values(plugin.threads) as ThreadDefinition<any>[]) {
+      if (threads[thread.id]) throw new Error(`Duplicate thread definition id: ${thread.id}`)
+      threads[thread.id] = thread
+      pluginOfThread[thread.id] = plugin
     }
   }
 
@@ -298,6 +382,18 @@ export function defineApp<const Plugins extends readonly AnyPlugin[]>(
     }
   }
 
+  // A definition routing messages to an action from another app would invoke
+  // nothing, or worse, something that merely shares an id. The registry is the
+  // only place that can tell, and boot is the last honest moment to say so.
+  for (const thread of Object.values(threads)) {
+    const handler = thread.messages?.action
+    if (handler && actions[handler.id] !== handler) {
+      throw new Error(
+        `Thread "${thread.id}" routes messages to an action that is not registered in this app`,
+      )
+    }
+  }
+
   return {
     kind: 'app',
     plugins: definition.plugins,
@@ -305,8 +401,10 @@ export function defineApp<const Plugins extends readonly AnyPlugin[]>(
     resources,
     parts,
     topics,
+    threads,
     pluginOf,
     pluginOfResource,
+    pluginOfThread,
     middleware: definition.middleware ?? [],
     transactions: transactionsOf(definition.plugins),
   } as App<Plugins>

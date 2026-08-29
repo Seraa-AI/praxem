@@ -53,7 +53,9 @@ export type {
   AppDefinition,
   AppParts,
   AppResources,
+  AppThreads,
   AppTopics,
+  PluginShape,
   Plugin,
   PluginDefinition,
   PluginActions,
@@ -93,9 +95,29 @@ export type { BoundStore, Change, ResourceStore, StoreRecord, StoreRegistry } fr
 
 // Threads (brief §6)
 export { nullThreadWriter } from './thread'
-export type { Thread, ThreadMessage, ThreadStore, ThreadWrite, ThreadWriter } from './thread'
+export type {
+  Thread,
+  ThreadMessage,
+  ThreadStore,
+  ThreadWrite,
+  ThreadWriter,
+  TranscriptMessage,
+} from './thread'
+export { textStream } from './stream'
+export type { TextChunk, TextStreamOptions } from './stream'
+export { defineThread } from './thread-definition'
+export type {
+  MessageAction,
+  ThreadAccessContext,
+  ThreadAccessPolicy,
+  ThreadDefinition,
+  ThreadDefinitionInput,
+  ThreadFactory,
+  ThreadMessageInput,
+  ThreadRecord,
+} from './thread-definition'
 export { ThreadRuntime, createThreadRuntime } from './thread-runtime'
-export type { ThreadMessageContext, ThreadRuntimeOptions } from './thread-runtime'
+export type { ThreadRuntimeOptions } from './thread-runtime'
 
 // Durability (invocation lifecycle: commit, then deliver)
 export { createMemoryOutbox, createProjectionWorker } from './outbox'
@@ -117,6 +139,9 @@ export type {
   RuntimeOptions,
 } from './runtime'
 
+export { createNoda, memoryStorage } from './noda'
+export type { Noda, NodaOptions, Storage } from './noda'
+
 export { createHttpHandler, createRouteHandlers } from './http'
 export type { HttpHandlerOptions, RouteHandlers, RouteInput, WireChange } from './http'
 
@@ -127,7 +152,14 @@ export { createMemoryTransactionRunner, noTransactions } from './transaction'
 export type { TransactionHandle, TransactionRunner } from './transaction'
 
 export { createMemoryJobQueue } from './jobs'
-export type { EnqueueOptions, Job, JobQueue, Schedule } from './jobs'
+export type {
+  BuiltinEnqueueOptions,
+  EnqueueOptions,
+  Job,
+  JobOptions,
+  JobQueue,
+  Schedule,
+} from './jobs'
 
 export { actionIdOf, toolNameOf } from './tools'
 export type { ToolDescriptor, ToolsOptions } from './tools'

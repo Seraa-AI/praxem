@@ -1,4 +1,5 @@
 import type { ServerFrame, Topic } from '@noda/protocol'
+import { unrefIfPossible } from './timers'
 import type { Backplane } from './backplane'
 
 /**
@@ -120,8 +121,3 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
   }
 }
 
-function unrefIfPossible(timer: unknown): void {
-  if (typeof timer !== 'object' || timer === null || !('unref' in timer)) return
-  const unref = timer.unref
-  if (typeof unref === 'function') unref.call(timer)
-}

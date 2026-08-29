@@ -15,6 +15,13 @@ export interface NodeRequestOptions {
    * Path the handler is mounted under. Connect-style middleware strips the
    * mount path from `req.url`, so it has to be put back or every request looks
    * like it arrived at the root.
+   *
+   * Note this is the mirror image of `HttpHandlerOptions.prefix`, which STRIPS
+   * the mount path before matching. The same word, opposite directions, and
+   * the defaults differ for that reason: nothing has been stripped until a host
+   * mounts something, so the default here is `''` rather than `/api`. Pass the
+   * same value to both — `createNodeMiddleware(noda.handler, { prefix: '/api' })`
+   * against `createNoda({ prefix: '/api' })` — and they compose.
    */
   prefix?: string
 }

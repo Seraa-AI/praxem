@@ -10,29 +10,16 @@ section by what blocks the most.
 
 ## Blocking real use
 
-**Idempotency does not make retries safe.** The key is `${orgId}:${requestKey}`
-— no action id, no input — so two different actions sharing a request key return
-each other's results. Worse, `complete()` runs _after_ the commit, so a crash in
-that window releases the key and a retry re-executes work that already landed.
-There is no lease and no fencing token. The invocation record should be the
-authority: claim a leased, fenced attempt, and after the commit boundary a retry
-finalizes rather than executes.
-
 **Optimistic layering.** Now that a failed mutation tells clients what to
 re-read, an optimistic write has somewhere honest to land: apply it to a layer
 above the canonical map, and drop that layer on the invalidation rather than
 trying to reverse it.
 
-**Concurrent turns on one thread lose their cancel.** `ThreadRuntime` keys the
-abort controller by thread id, so two overlapping sends overwrite each other and
-the first to finish deletes the second's controller — after which `stop()` can no
-longer cancel the run still going. Nothing serialises turns per thread and
-nothing rejects a concurrent one. Track by invocation, not thread.
-
 **The protocol trusts what it is sent.** Frames are cast after checking for a
 string `t`: no structural validation, no version negotiation, no size limit. The
-server also returns raw internal exception text to clients. And nothing is
-bounded — replay buffers live frames without a ceiling, `node-ws` ignores socket
+server still returns raw internal exception text to clients, though a
+`RuntimeError` now keeps its code instead of arriving as `internal`. And nothing
+is bounded — replay buffers live frames without a ceiling, `node-ws` ignores socket
 backpressure, and the client's outbound queue can grow without limit.
 
 **Cursors are compared as strings.** Both `session.ts` and the client reducer use
@@ -41,9 +28,15 @@ Stream ids. Cursors should be opaque, compared by whatever produced them.
 
 **Durability is in-memory.** The outbox, idempotency store, thread log, backplane
 and Todo store are all interfaces with memory implementations. Delivery is
-retryable within a process, not across a restart, and nothing is multi-process.
-Redis makes them real without changing a caller — that is what the interfaces are
-for. → `docs/ideas/noda-invocation-lifecycle.md`
+retryable within a process — and now actually retried on an interval, which it
+was not — but not across a restart, and nothing is multi-process.
+
+`@noda/redis` is the seam: `storage: redis(process.env.REDIS_URL ?? null)`, with
+`null` returning memory and a URL throwing rather than pretending. Filling it in
+is thread log on Streams, backplane on pub/sub, a durable outbox and `SET NX`
+idempotency — and it is where the cursor defect below has to be fixed, because
+that is the change that introduces Stream ids.
+→ `docs/ideas/noda-invocation-lifecycle.md`
 
 This now has a concrete first customer: **jobs work, but only in-process.** The
 BullMQ driver is real and a scheduled run projects to live browsers — because
@@ -56,7 +49,20 @@ and nothing verifies it. There is no session contract, no host binding, no
 `SessionPort`. Middleware can enforce rules against whatever principal arrives,
 which is only as good as the thing that produced it. → `docs/ideas/auth-ideas.md`
 
-**Topic joins authorize nothing.** `topic.join` subscribes anyone to any topic.
+**Resource and collection topics authorize nothing.** Thread topics now do:
+`topic.join` asks `runtime.canObserve(principal, topic)`, which loads the thread
+and consults its definition's `read` policy before anything is subscribed or
+replayed. `stop` and `create` are enforced too, and a refused create persists
+nothing.
+
+One gap remains. Resource and collection topics still admit anyone, because no
+resource declares a read policy for `canObserve` to ask — that needs the
+per-resource `canRead` the auth note describes.
+Unknown thread ids remain joinable for the ordinary subscribe-before-send flow,
+but their events are held until creation and released only after the resulting
+thread's `read` policy allows the subscriber. Server-owned thread creation —
+`runtime.startThread`, Phase 3 of the thread-definition migration — will
+eventually remove the need for provisional joins entirely.
 Topic names are routing keys, not capabilities, and knowing a `ResourceRef` or a
 thread id must never imply permission to observe it. The session has the
 principal; what it lacks is a question to ask — `runtime.canObserve(principal,
@@ -128,7 +134,9 @@ undocumented and unguarded. Needs stating, plus reserved prefixes.
 ## Asked for, not yet built
 
 **Streaming and thread management.** Deltas, transient parts, live resource
-parts, optimistic send and resume negotiation are done. Still open from
+parts, optimistic send and resume negotiation are done, and `textStream` maps a
+vendor stream into thread writes so an adapter is a filter rather than a loop.
+Still open from
 `docs/ideas/noda-thread-protocol.md`: per-part status (a failed part inside a
 running message has nowhere to live); thread lifecycle (list, archive,
 regenerate); open/close part lifecycle, if renderers need to know which part is
@@ -152,9 +160,13 @@ adapter — even a bad one — proves the message model isn't shaped by the firs
 and nothing uses it. This is where HITL lands, and where a human approving a
 mutation a _cron_ proposed is the same shape — which no vendor protocol covers.
 
-**A thread registry slot.** Threads have no declaration, so a subject reference
-and a part subset have nowhere to live. The `onMessage` handler covers the
-run-a-message case; declaring a thread's shape is still open.
+**A thread definition's remaining half.** `threads:` exists on a plugin now, with
+parts, an access policy and the action that answers a message. Still missing from
+`docs/ideas/noda-thread-definition-migration.md`: `input` and `subject` (Phase 3),
+`runtime.startThread` and the HTTP start route, `thread: required | optional |
+none` on actions (Phase 4), thread status, and the typed
+`client.threads.x.start()` (§15). Until those land the client still invents
+thread ids and every thread in the reference app is a conversation.
 → `docs/ideas/noda-plugin-registry-and-versioning.md` §3
 
 ---

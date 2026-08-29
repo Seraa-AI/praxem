@@ -2,7 +2,8 @@ import type { Schedule } from './jobs'
 import type { Action, ActionInputOf, ActionOutputOf } from './action'
 import type { PartRecord } from './part'
 import type { StoreRegistry } from './store'
-import type { ThreadWriter } from './thread'
+import type { ThreadWriter, TranscriptMessage } from './thread'
+import type { ToolDescriptor, ToolsOptions } from './tools'
 
 /** Who the work is being done for. Deliberately minimal for the spike (brief §22). */
 export interface Principal {
@@ -66,6 +67,20 @@ export interface RuntimeEnv {
   invoke: Invoke
   /** Run an action later. Beside `invoke`, because that is what it is. */
   schedule: Schedule
+  /**
+   * This app's actions, described for a model and bound to this invocation.
+   *
+   * Here rather than on the runtime object because an agent capability is
+   * composed into an action's context, and reaching back for the runtime it is
+   * already running inside is a cycle — one the reference app closed by
+   * importing its own composition root from inside its agent.
+   */
+  tools: (options?: Omit<ToolsOptions, 'principal' | 'thread'>) => ToolDescriptor[]
+  /**
+   * What was said in this thread before now, from the durable log. Empty
+   * outside a thread, which is the honest answer rather than an error.
+   */
+  transcript: (options?: { limit?: number }) => Promise<TranscriptMessage[]>
   stores: StoreRegistry
   thread: ThreadWriter<PartRecord>
 }
@@ -77,6 +92,8 @@ export interface BaseContext {
   trace: TraceMeta
   invoke: Invoke
   schedule: Schedule
+  tools: RuntimeEnv['tools']
+  transcript: RuntimeEnv['transcript']
 }
 
 export interface ContextProvider<T extends object> {
@@ -177,5 +194,7 @@ export function baseContext(env: RuntimeEnv): BaseContext {
     trace: env.trace,
     invoke: env.invoke,
     schedule: env.schedule,
+    tools: env.tools,
+    transcript: env.transcript,
   }
 }

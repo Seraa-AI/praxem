@@ -1,100 +1,33 @@
-import {
-  createHttpHandler,
-  createRouteHandlers,
-  createMemoryBackplane,
-  createMemoryIdempotencyStore,
-  createMemoryOutbox,
-  createMemoryThreadStore,
-  createRuntime,
-  createMemoryJobQueue,
-  createThreadRuntime,
-  type JobQueue,
-  type Principal,
-} from '@noda/core'
+import { createNoda, type Principal } from '@noda/core'
+import { redis } from '@noda/redis'
 import { app } from './app'
-import { createBullJobQueue, startJobWorker, usingBull } from './jobs'
+import { todoJobs } from './jobs'
 
 /**
- * One runtime per process. Kept on globalThis so Vite's dev-time module reloads
- * do not orphan the in-memory backplane and thread log.
+ * The whole of standing up Noda.
+ *
+ * What is not here is the interesting part. No durability ports assembled by
+ * hand, no job-queue/runtime cycle closed with a mutable reference, no
+ * globalThis dance to survive a dev-server reload, and no `onMessage` — which
+ * plugin answers a conversation is declared by the plugin that hosts it, not
+ * by whatever process happens to be serving HTTP.
  */
-interface RuntimeBundle {
-  runtime: ReturnType<typeof createRuntime>
-  threads: ReturnType<typeof createThreadRuntime>
-  /** Mountable by any host — see `routes/api.$.tsx`. */
-  routes: ReturnType<typeof createRouteHandlers>
-}
+export const noda = createNoda({
+  app,
+  // Where this application's data lives, stated once. `null` is in-memory and
+  // says so at boot; a URL is Redis. There is no third state where half of it
+  // is durable.
+  storage: redis(process.env.REDIS_URL ?? null),
 
-declare global {
-  // eslint-disable-next-line no-var
-  var __nodaRuntime: RuntimeBundle | undefined
-}
-
-export function getNoda(): RuntimeBundle {
-  const existing = globalThis.__nodaRuntime
-  if (existing) return existing
-
-  // BullMQ by default; the in-process queue when asked. The memory one keeps
-  // nothing across a restart, which is fine for development and stated plainly
-  // rather than discovered.
-  const jobs: JobQueue = usingBull()
-    ? createBullJobQueue()
-    : createMemoryJobQueue((job, jobId) => runtimeRef!.runJob(job, { jobId }).then(() => undefined))
-
-  let runtimeRef: ReturnType<typeof createRuntime> | undefined
-
-  const runtime = createRuntime({
-    app,
-    // Swap these for Redis-backed implementations to go multi-process: the
-    // thread store becomes a Redis Stream, the backplane a Redis subscriber,
-    // and the outbox is written in the same transaction as the mutation.
-    backplane: createMemoryBackplane(),
-    threads: createMemoryThreadStore(),
-    outbox: createMemoryOutbox(),
-    // Repeated request keys execute once. In memory here; Redis SET NX later.
-    idempotency: createMemoryIdempotencyStore(),
-
-    // Real BullMQ against Redis. Without it `ctx.schedule` throws rather than
-    // dropping the job, which is the right failure: a queue that silently
-    // discards is worse than no queue.
-    jobs,
-  })
-
-  // The worker runs in this process, which is what lets the in-memory backplane
-  // reach browsers watching a Todo. Going multi-process needs a shared
-  // backplane, not a different worker.
-  runtimeRef = runtime
-  if (usingBull()) startJobWorker(runtime)
-
-  const bundle: RuntimeBundle = {
-    runtime,
-    // A message with no command goes to the agent. Without a key there is no
-    // agent, and the app still works — every button, action and projection is
-    // unaffected, which is the point of inference being a facility rather than
-    // a dependency.
-    threads: createThreadRuntime(runtime, {
-      onMessage: async (context) => {
-        if (!process.env.ANTHROPIC_API_KEY) {
-          await context.thread.text(
-            'No ANTHROPIC_API_KEY is set, so there is no agent to answer. Set one in .env and restart.',
-            { id: context.thread.partId() },
-          )
-          return
-        }
-        const { runAgent } = await import('./agent')
-        await runAgent(context)
-      },
-    }),
-    routes: createRouteHandlers(runtime, {
-      prefix: '/api',
-      principal: (request) => principalFor(request),
-      onError: (error) => console.error('[noda:http]', error),
-    }),
-  }
-
-  globalThis.__nodaRuntime = bundle
-  return bundle
-}
+  // Given the runtime it dispatches into, so nothing here has to hold a
+  // half-built reference to close the cycle. BullMQ when REDIS_URL is set, an
+  // in-process timer otherwise — the same switch as storage, so the app is
+  // durable in one piece or in memory in one piece.
+  jobs: todoJobs(),
+  principal: principalFor,
+  prefix: '/api',
+  onError: (error) => console.error('[noda:http]', error),
+})
 
 /**
  * Minimal principal for the spike — a real app resolves this through a session
@@ -106,8 +39,11 @@ export function getNoda(): RuntimeBundle {
  *
  *     curl -X POST .../actions/session.whoami   -H 'x-noda-anonymous: 1'   -> 200
  *     curl -X POST .../actions/todos.list       -H 'x-noda-anonymous: 1'   -> 401
+ *
+ * One resolver, used by the HTTP surface and the socket alike — they disagreed
+ * about this header until they shared it.
  */
-export function principalFor(request?: { headers: Headers }): Principal {
-  const anonymous = request?.headers.get('x-noda-anonymous') === '1'
+export function principalFor(request: Request): Principal {
+  const anonymous = request.headers.get('x-noda-anonymous') === '1'
   return anonymous ? { orgId: 'demo-org' } : { orgId: 'demo-org', userId: 'demo-user' }
 }

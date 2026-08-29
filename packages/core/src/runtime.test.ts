@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import type { ServerFrame } from '@noda/protocol'
 import { defineAction } from './action'
@@ -13,6 +13,9 @@ import { definePart } from './part'
 import { defineApp, definePlugin } from './plugin'
 import { defineResource } from './resource'
 import { createHttpHandler } from './http'
+import { createNoda, memoryStorage, type Storage } from './noda'
+import { textStream, type TextChunk } from './stream'
+import { createMemoryOutbox } from './outbox'
 import { createRuntime, RuntimeError, type Runtime, type RuntimeOptions } from './runtime'
 import { resourceStore, type ResourceStore } from './store'
 import { createThreadRuntime } from './thread-runtime'
@@ -57,6 +60,13 @@ function createNoteStore() {
   }
 
   return { notes: resourceStore('note', impl) }
+}
+
+/** Every operation permitted. Real policies are the point of the type. */
+const allowAll = {
+  read: () => true,
+  participate: () => true,
+  stop: () => true,
 }
 
 /** Stands in for any inference stack — the runtime never learns what it is. */
@@ -146,6 +156,24 @@ function buildApp() {
           throw new Error('nope')
         },
       }),
+      // What answers a message carrying no command. An ordinary action, which
+      // is the whole point: it is validated, wrapped and committed like any
+      // other.
+      reply: action.with(threadContext(parts))({
+        input: z.object({ text: z.string() }),
+        execute: async (input, ctx) => {
+          await ctx.thread.text(`heard: ${input.text}`)
+          return { answered: true }
+        },
+      }),
+    }),
+    threads: (thread, plugin) => ({
+      conversation: thread({
+        describe: 'Open-ended conversation about notes.',
+        parts: [plugin.parts.progress],
+        messages: { action: plugin.actions.reply },
+        access: allowAll,
+      }),
     }),
   })
 
@@ -205,6 +233,7 @@ describe('actions', () => {
       { id: 'notes.boom', describe: undefined, effect: 'mutate' },
       { id: 'notes.peek', describe: undefined, effect: 'read' },
       { id: 'notes.markThenFail', describe: undefined, effect: 'mutate' },
+      { id: 'notes.reply', describe: undefined, effect: 'mutate' },
     ])
   })
 
@@ -893,7 +922,7 @@ describe('stopping a thread', () => {
 
     // Keyed by thread alone, the finishing turn would clear whichever turn was
     // running by then, and this would report nothing to stop.
-    expect(threads.stop({ threadId: 'thread_stop', principal })).toBe(true)
+    await expect(threads.stop({ threadId: 'thread_stop', principal })).resolves.toBe(true)
 
     release()
     await first
@@ -1271,9 +1300,9 @@ describe('Action-object nested invocation', () => {
       threads: createMemoryThreadStore(),
     })
 
-    await expect(runtime.invoke('nested.parent', { value: 21 }, { principal })).resolves.toMatchObject(
-      { output: { answer: 42 } },
-    )
+    await expect(
+      runtime.invoke('nested.parent', { value: 21 }, { principal }),
+    ).resolves.toMatchObject({ output: { answer: 42 } })
   })
 
   it('rejects an Action object that has not been registered', async () => {
@@ -1696,7 +1725,9 @@ describe('context composition', () => {
           'principal',
           'schedule',
           'signal',
+          'tools',
           'trace',
+          'transcript',
         ])
         return true
       },
@@ -1727,5 +1758,900 @@ describe('context composition', () => {
     await expect(
       runtime.invoke('notes.run', { id: created.output.note.id }, { principal }),
     ).resolves.toMatchObject({ output: { status: 'done' } })
+  })
+})
+
+describe('Thread definitions', () => {
+  it('namespaces a definition id with the plugin that declared it', () => {
+    const app = buildApp()
+    expect(Object.keys(app.threads)).toEqual(['notes.conversation'])
+    expect(app.threads['notes.conversation']?.id).toBe('notes.conversation')
+  })
+
+  it('records which plugin declared each definition', () => {
+    const app = buildApp()
+    expect(app.pluginOfThread['notes.conversation']?.id).toBe('notes')
+  })
+
+  it('builds definitions after actions, so they hold the registered instance', () => {
+    const app = buildApp()
+    // Not merely an action with the same shape: the same object, already named.
+    expect(app.threads['notes.conversation']?.messages?.action).toBe(app.actions['notes.reply'])
+    expect(app.threads['notes.conversation']?.messages?.action.id).toBe('notes.reply')
+  })
+
+  it('rejects two plugins declaring the same definition id', () => {
+    const conversation = (id: string) =>
+      definePlugin({
+        id,
+        threads: (thread) => ({ conversation: thread({ access: allowAll }) }),
+      })
+
+    expect(() => defineApp({ plugins: [conversation('chat'), conversation('chat')] })).toThrow(
+      /Duplicate thread definition id: chat.conversation/,
+    )
+  })
+
+  it('rejects a definition routing messages to an action from another app', () => {
+    const other = definePlugin({
+      id: 'notes',
+      actions: (action) => ({
+        reply: action({
+          input: z.object({ text: z.string() }),
+          execute: async () => ({ answered: true }),
+        }),
+      }),
+    })
+
+    // Same id as the fixture's handler, different object — which is exactly the
+    // mistake that would otherwise route a message into nothing.
+    const stranger = definePlugin({
+      id: 'chat',
+      threads: (thread) => ({
+        conversation: thread({
+          messages: { action: other.actions.reply },
+          access: allowAll,
+        }),
+      }),
+    })
+
+    expect(() => defineApp({ plugins: [stranger] })).toThrow(
+      /routes messages to an action that is not registered in this app/,
+    )
+  })
+
+  it('carries the declared parts through as documentation', () => {
+    const app = buildApp()
+    expect(app.threads['notes.conversation']?.parts).toEqual([parts.progress])
+  })
+})
+
+describe('Message routing', () => {
+  it('answers an uncommanded message with the action its definition declares', async () => {
+    const { runtime, frames } = setup()
+    const threads = createThreadRuntime(runtime)
+
+    await threads.send({
+      threadId: 'thread_words',
+      principal,
+      message: { parts: [{ type: 'text', text: 'what is left?' }] },
+    })
+
+    const events = (await runtime.threadStore.readFrom('thread_words')).map(({ event }) => event)
+
+    // The handler ran as an ordinary action — so the thread carries its
+    // `action` part, running then completed, exactly as a command would.
+    const actionParts = events
+      .filter((event) => event.type === 'message.part')
+      .map((event) => (event as Extract<typeof event, { type: 'message.part' }>).part)
+      .filter((part) => part.name === 'action')
+    expect(actionParts.map((part) => (part.data as { actionId: string }).actionId)).toContain(
+      'notes.reply',
+    )
+
+    // And its answer reached the assistant message, appended as deltas.
+    const said = events
+      .filter((event) => event.type === 'message.part.delta')
+      .map((event) => (event as Extract<typeof event, { type: 'message.part.delta' }>).delta)
+      .join('')
+    expect(said).toContain('heard: what is left?')
+  })
+
+  it('records the kind of work on the thread it creates', async () => {
+    const { runtime } = setup()
+    const threads = createThreadRuntime(runtime)
+
+    await threads.send({
+      threadId: 'thread_kind',
+      principal,
+      message: { parts: [{ type: 'text', text: 'hello' }] },
+    })
+
+    const thread = await runtime.threadStore.get('thread_kind')
+    expect(thread?.definitionId).toBe('notes.conversation')
+  })
+
+  it('leaves a message as durable context when nothing declares an answer', async () => {
+    const silent = definePlugin({
+      id: 'silent',
+      actions: (action) => ({
+        noop: action({ effect: 'read', execute: async () => true }),
+      }),
+    })
+
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [silent] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+    const threads = createThreadRuntime(runtime)
+
+    // Completes rather than failing: a thread with no declared answer is inert,
+    // not broken.
+    await expect(
+      threads.send({
+        threadId: 'thread_quiet',
+        principal,
+        message: { parts: [{ type: 'text', text: 'anyone there?' }] },
+      }),
+    ).resolves.toMatchObject({ threadId: 'thread_quiet' })
+
+    // The user's own words are still durable. What is absent is any answer:
+    // the assistant message opens and completes with nothing written into it.
+    const events = (await runtime.threadStore.readFrom('thread_quiet')).map(({ event }) => event)
+    const assistant = events.find(
+      (event) => event.type === 'message.started' && event.role === 'assistant',
+    ) as Extract<(typeof events)[number], { type: 'message.started' }> | undefined
+
+    expect(assistant).toBeDefined()
+    expect(
+      events.some(
+        (event) =>
+          (event.type === 'message.part' || event.type === 'message.part.delta') &&
+          event.messageId === assistant!.messageId,
+      ),
+    ).toBe(false)
+    expect(
+      events.some(
+        (event) => event.type === 'message.completed' && event.messageId === assistant!.messageId,
+      ),
+    ).toBe(true)
+  })
+
+  it('refuses to guess when an app declares several kinds of thread', async () => {
+    const kinds = definePlugin({
+      id: 'many',
+      threads: (thread) => ({
+        first: thread({ access: allowAll }),
+        second: thread({ access: allowAll }),
+      }),
+    })
+
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [kinds] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+
+    await expect(
+      createThreadRuntime(runtime).send({
+        threadId: 'thread_ambiguous',
+        principal,
+        message: { parts: [{ type: 'text', text: 'hi' }] },
+      }),
+    ).rejects.toThrow(/must name which kind of thread/)
+  })
+
+  it('rejects a send naming a definition the app does not declare', async () => {
+    const { runtime } = setup()
+
+    await expect(
+      createThreadRuntime(runtime).send({
+        threadId: 'thread_unknown',
+        principal,
+        definition: 'notes.imaginary',
+        message: { parts: [{ type: 'text', text: 'hi' }] },
+      }),
+    ).rejects.toThrow(/No thread definition "notes.imaginary"/)
+  })
+
+  it('will not let a later send redefine what a thread is', async () => {
+    const { runtime } = setup()
+    const threads = createThreadRuntime(runtime)
+
+    await threads.send({
+      threadId: 'thread_fixed',
+      principal,
+      definition: 'notes.conversation',
+      message: { parts: [{ type: 'text', text: 'first' }] },
+    })
+    await threads.send({
+      threadId: 'thread_fixed',
+      principal,
+      definition: 'notes.imaginary',
+      message: { parts: [{ type: 'text', text: 'second' }] },
+    })
+
+    const thread = await runtime.threadStore.get('thread_fixed')
+    expect(thread?.definitionId).toBe('notes.conversation')
+  })
+
+  it('denies a send the definition refuses', async () => {
+    const guarded = definePlugin({
+      id: 'guarded',
+      actions: (action) => ({
+        reply: action({
+          input: z.object({ text: z.string() }),
+          execute: async () => ({ answered: true }),
+        }),
+      }),
+      threads: (thread, plugin) => ({
+        conversation: thread({
+          messages: { action: plugin.actions.reply },
+          access: { ...allowAll, participate: ({ principal }) => principal.userId === 'owner' },
+        }),
+      }),
+    })
+
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [guarded] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+
+    await expect(
+      createThreadRuntime(runtime).send({
+        threadId: 'thread_guarded',
+        principal: { orgId: 'org_1', userId: 'stranger' },
+        message: { parts: [{ type: 'text', text: 'let me in' }] },
+      }),
+    ).rejects.toThrow(/Not allowed to start thread/)
+
+    // And nothing was written. A refusal that still persists the thread lets
+    // the refused caller reserve the id, bound to an org and a definition, so
+    // the legitimate creator can never make the thread they meant.
+    expect(await runtime.threadStore.get('thread_guarded')).toBeNull()
+  })
+})
+
+describe('Scheduling by Action object', () => {
+  it('schedules the registered Action and validates its input at the call site', async () => {
+    const enqueued: Array<{ job: Job; options: unknown }> = []
+    const scheduling = definePlugin({
+      id: 'sched',
+      actions: (action) => {
+        const later = action({
+          input: z.object({ id: z.string() }),
+          execute: async (input) => input.id,
+        })
+
+        const plan = action({
+          input: z.object({ id: z.string() }),
+          execute: (input, ctx) => ctx.schedule(later, { id: input.id }, { delayMs: 5 }),
+        })
+
+        return { later, plan }
+      },
+    })
+
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [scheduling] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+      jobs: {
+        enqueue: async (job, options) => {
+          enqueued.push({ job, options })
+          return 'job_1'
+        },
+      },
+    })
+
+    await runtime.invoke('sched.plan', { id: 'n1' }, { principal })
+
+    // The id still crosses the queue as a string — a job payload is data, and
+    // an object reference does not survive the trip.
+    expect(enqueued).toHaveLength(1)
+    expect(enqueued[0]?.job).toMatchObject({ actionId: 'sched.later', input: { id: 'n1' } })
+  })
+
+  it('refuses an Action object from a different app even when its id matches', async () => {
+    const stranger = definePlugin({
+      id: 'sched',
+      actions: (action) => ({
+        later: action({
+          input: z.object({ id: z.string() }),
+          execute: async (input) => input.id,
+        }),
+      }),
+    })
+
+    const scheduling = definePlugin({
+      id: 'sched',
+      actions: (action) => ({
+        later: action({
+          input: z.object({ id: z.string() }),
+          execute: async (input) => input.id,
+        }),
+        plan: action({
+          input: z.object({ id: z.string() }),
+          // Same id, different instance: resolving this by name would run the
+          // wrong app's action and say nothing about it.
+          execute: (input, ctx) => ctx.schedule(stranger.actions.later, { id: input.id }),
+        }),
+      }),
+    })
+
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [scheduling] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+      jobs: { enqueue: async () => 'job_1' },
+    })
+
+    await expect(runtime.invoke('sched.plan', { id: 'n1' }, { principal })).rejects.toThrow(
+      /is not the Action instance registered in this Noda app/,
+    )
+  })
+})
+
+describe('createNoda', () => {
+  const anonymous = new Request('http://localhost/api/actions/notes.list', { method: 'POST' })
+
+  it('returns the same runtime for the same singleton key', () => {
+    const first = createNoda({ app: buildApp(), singleton: 'reuse', onWarning: () => {} })
+    const second = createNoda({ app: buildApp(), singleton: 'reuse', onWarning: () => {} })
+
+    expect(second).toBe(first)
+    return first.close()
+  })
+
+  it('builds a fresh runtime when the singleton is declined', async () => {
+    const first = createNoda({ app: buildApp(), singleton: false, onWarning: () => {} })
+    const second = createNoda({ app: buildApp(), singleton: false, onWarning: () => {} })
+
+    expect(second).not.toBe(first)
+    await first.close()
+    await second.close()
+  })
+
+  it('hands the job driver a runtime it can dispatch into', async () => {
+    const seen: Runtime[] = []
+    const noda = createNoda({
+      app: buildApp(),
+      singleton: false,
+      onWarning: () => {},
+      // The cycle: the queue needs the runtime, the runtime needs the queue.
+      jobs: (runtime) => {
+        seen.push(runtime)
+        return { enqueue: async () => 'job_1' }
+      },
+    })
+
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toBe(noda.runtime)
+
+    const created = await noda.runtime.invoke<{ note: Note }>(
+      'notes.create',
+      { title: 'x' },
+      { principal },
+    )
+    await expect(
+      noda.runtime.schedule('notes.run', { id: created.output.note.id }, {}, { principal }),
+    ).resolves.toBe('job_1')
+
+    await noda.close()
+  })
+
+  it('uses one principal resolver for every way in', async () => {
+    const noda = createNoda({
+      app: buildApp(),
+      singleton: false,
+      onWarning: () => {},
+      principal: (request) =>
+        request.headers.get('x-anonymous') === '1'
+          ? { orgId: 'org_1' }
+          : { orgId: 'org_1', userId: 'demo' },
+    })
+
+    // The same resolver the HTTP surface uses is the one a socket session can
+    // ask — which is what stopped the two disagreeing about a header.
+    const request = new Request('http://localhost/api/actions/notes.list', {
+      method: 'POST',
+      headers: { 'x-anonymous': '1' },
+    })
+    await expect(noda.principal(request)).resolves.toEqual({ orgId: 'org_1' })
+    await expect(noda.principal(anonymous)).resolves.toEqual({ orgId: 'org_1', userId: 'demo' })
+
+    await noda.close()
+  })
+
+  it('serves actions over the mounted prefix', async () => {
+    const noda = createNoda({
+      app: buildApp(),
+      singleton: false,
+      onWarning: () => {},
+      prefix: '/noda',
+      principal: () => principal,
+    })
+
+    const response = await noda.routes.POST(
+      new Request('http://localhost/noda/actions/notes.create', {
+        method: 'POST',
+        body: JSON.stringify({ title: 'mounted' }),
+      }),
+    )
+
+    expect(response.status).toBe(200)
+    await noda.close()
+  })
+
+  it('says so once when storage and principal were not supplied', () => {
+    const warnings: string[] = []
+    const noda = createNoda({
+      app: buildApp(),
+      singleton: false,
+      onWarning: (message) => warnings.push(message),
+    })
+
+    expect(warnings.filter((message) => message.includes('No storage'))).toHaveLength(1)
+    expect(warnings.filter((message) => message.includes('No principal resolver'))).toHaveLength(1)
+    return noda.close()
+  })
+
+  it('retries a projection that failed to deliver, without a second invocation', async () => {
+    const outbox = createMemoryOutbox()
+    let failures = 2
+    const delivered: string[] = []
+
+    const storage: Storage = {
+      ...memoryStorage(),
+      outbox,
+      backplane: {
+        publish: async (topic: string) => {
+          if (failures-- > 0) throw new Error('backplane unavailable')
+          delivered.push(topic)
+        },
+        subscribe: async () => ({ close: async () => {} }),
+      },
+    }
+
+    const noda = createNoda({
+      app: buildApp(),
+      singleton: false,
+      storage,
+      onWarning: () => {},
+      projectionRetryMs: 5,
+    })
+
+    await noda.runtime.invoke('notes.create', { title: 'retried' }, { principal })
+
+    // Nothing else calls the runtime: the loop is what gets this delivered.
+    await vi.waitFor(() => expect(delivered.length).toBeGreaterThan(0), { timeout: 1000 })
+    await noda.close()
+  })
+
+  it('closes the queue and the storage it was given', async () => {
+    const closed: string[] = []
+    const storage: Storage = { ...memoryStorage(), close: async () => void closed.push('storage') }
+
+    const noda = createNoda({
+      app: buildApp(),
+      singleton: 'closing',
+      storage,
+      onWarning: () => {},
+      jobs: () => ({ enqueue: async () => 'job_1', close: async () => void closed.push('jobs') }),
+    })
+
+    await noda.close()
+    expect(closed).toEqual(['jobs', 'storage'])
+
+    // And the key is released, so the next call builds rather than handing back
+    // a runtime whose connections are gone.
+    const next = createNoda({ app: buildApp(), singleton: 'closing', onWarning: () => {} })
+    expect(next).not.toBe(noda)
+    await next.close()
+  })
+})
+
+describe('Orchestrator facilities', () => {
+  it('reads the transcript from the log rather than from whoever asked', async () => {
+    const { runtime } = setup()
+    const threads = createThreadRuntime(runtime)
+
+    await threads.send({
+      threadId: 'thread_history',
+      principal,
+      message: { parts: [{ type: 'text', text: 'first question' }] },
+    })
+
+    const said = await runtime.transcript('thread_history')
+
+    // Both turns, in order, with the reply's deltas folded back into one.
+    expect(said.map((message) => message.role)).toEqual(['user', 'assistant'])
+    expect(said[0]?.text).toBe('first question')
+    expect(said[1]?.text).toBe('heard: first question')
+  })
+
+  it('binds tools to the invocation asking for them', async () => {
+    const { runtime } = setup()
+    let names: string[] = []
+
+    const inspecting = definePlugin({
+      id: 'inspect',
+      actions: (action) => ({
+        look: action({
+          execute: async (_input, ctx) => {
+            names = ctx.tools({ filter: (tool) => tool.id.startsWith('inspect.') }).map((t) => t.id)
+            return true
+          },
+        }),
+      }),
+    })
+
+    const withTools = createRuntime({
+      app: defineApp({ plugins: [inspecting] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+
+    await withTools.invoke('inspect.look', undefined, { principal })
+    expect(names).toEqual(['inspect.look'])
+    void runtime
+  })
+
+  it('answers with an empty transcript outside a thread', async () => {
+    const { runtime } = setup()
+    let seen: unknown
+
+    const asking = definePlugin({
+      id: 'asking',
+      actions: (action) => ({
+        history: action({
+          execute: async (_input, ctx) => {
+            seen = await ctx.transcript()
+            return true
+          },
+        }),
+      }),
+    })
+
+    const headless = createRuntime({
+      app: defineApp({ plugins: [asking] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+
+    // Not an error: the same action has to stay runnable from a job and a cron.
+    await headless.invoke('asking.history', undefined, { principal })
+    expect(seen).toEqual([])
+    void runtime
+  })
+})
+
+describe('textStream', () => {
+  const drain = async (source: AsyncIterable<unknown>) => {
+    const out: unknown[] = []
+    for await (const item of source) out.push(item)
+    return out
+  }
+
+  async function* chunks(...items: TextChunk[]): AsyncIterable<TextChunk> {
+    for (const item of items) yield item
+  }
+
+  it('appends a run of deltas under one part id', async () => {
+    let next = 0
+    const written = await drain(
+      textStream(
+        chunks(
+          { type: 'text-start' },
+          { type: 'text-delta', text: 'Hel' },
+          { type: 'text-delta', text: 'lo' },
+        ),
+        { partId: () => `part_${++next}` },
+      ),
+    )
+
+    expect(written).toEqual([
+      { type: 'text', delta: 'Hel', id: 'part_1' },
+      { type: 'text', delta: 'lo', id: 'part_1' },
+    ])
+  })
+
+  it('starts a new part after the previous run ends', async () => {
+    let next = 0
+    const written = (await drain(
+      textStream(
+        chunks(
+          { type: 'text-start' },
+          { type: 'text-delta', text: 'one' },
+          { type: 'text-end' },
+          { type: 'text-start' },
+          { type: 'text-delta', text: 'two' },
+        ),
+        { partId: () => `part_${++next}` },
+      ),
+    )) as Array<{ id: string }>
+
+    expect(written.map((write) => write.id)).toEqual(['part_1', 'part_2'])
+  })
+
+  it('throws rather than writing the failure as text', async () => {
+    await expect(
+      drain(
+        textStream(chunks({ type: 'error', error: new Error('model refused') }), {
+          partId: () => 'part_1',
+        }),
+      ),
+    ).rejects.toThrow('model refused')
+  })
+})
+
+describe('Thread access', () => {
+  /** An app whose conversation only its creator may read, join, add to or stop. */
+  function guardedApp() {
+    const guarded = definePlugin({
+      id: 'guarded',
+      actions: (action) => ({
+        reply: action({
+          input: z.object({ text: z.string() }),
+          output: z.object({ answered: z.literal(true) }),
+          execute: async () => ({ answered: true as const }),
+        }),
+      }),
+      threads: (thread, plugin) => ({
+        conversation: thread({
+          messages: { action: plugin.actions.reply },
+          access: {
+            read: ({ principal }) => principal.userId === 'owner',
+            participate: ({ principal }) => principal.userId === 'owner',
+            stop: ({ principal }) => principal.userId === 'owner',
+          },
+        }),
+      }),
+    })
+
+    return createRuntime({
+      app: defineApp({ plugins: [guarded] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      onWarning: () => {},
+    })
+  }
+
+  const owner = { orgId: 'org_1', userId: 'owner' }
+  const stranger = { orgId: 'org_1', userId: 'stranger' }
+
+  it('refuses to replay a thread the policy will not let the caller read', async () => {
+    const runtime = guardedApp()
+    const threads = createThreadRuntime(runtime)
+    await threads.send({
+      threadId: 'thread_private',
+      principal: owner,
+      message: { parts: [{ type: 'text', text: 'a secret' }] },
+    })
+
+    const frames: ServerFrame[] = []
+    const session = createSession({
+      runtime,
+      threads,
+      principal: stranger,
+      send: (frame) => frames.push(frame),
+    })
+
+    await session.handle({ t: 'topic.join', topic: runtime.topics.thread('thread_private') })
+
+    // Refused before anything is subscribed or replayed: no history, no
+    // `topic.ready`, and nothing that would arrive later either.
+    expect(frames).toEqual([
+      { t: 'error', code: 'forbidden', message: 'Not allowed to observe "thread/thread_private"' },
+    ])
+
+    await threads.send({
+      threadId: 'thread_private',
+      principal: owner,
+      message: { parts: [{ type: 'text', text: 'and another' }] },
+    })
+    expect(frames.filter((frame) => frame.t === 'thread.event')).toHaveLength(0)
+  })
+
+  it('lets the owner join the same thread', async () => {
+    const runtime = guardedApp()
+    const threads = createThreadRuntime(runtime)
+    await threads.send({
+      threadId: 'thread_mine',
+      principal: owner,
+      message: { parts: [{ type: 'text', text: 'hello' }] },
+    })
+
+    const frames: ServerFrame[] = []
+    const session = createSession({
+      runtime,
+      threads,
+      principal: owner,
+      send: (frame) => frames.push(frame),
+    })
+
+    await session.handle({ t: 'topic.join', topic: runtime.topics.thread('thread_mine') })
+    expect(frames.some((frame) => frame.t === 'topic.ready')).toBe(true)
+    expect(frames.some((frame) => frame.t === 'error')).toBe(false)
+  })
+
+  it('does not disclose a thread to a caller who joined its id before creation', async () => {
+    const runtime = guardedApp()
+    const frames: ServerFrame[] = []
+    const threads = createThreadRuntime(runtime)
+    const session = createSession({
+      runtime,
+      threads,
+      principal: stranger,
+      send: (frame) => frames.push(frame),
+    })
+
+    // The ordinary flow: a client joins the topic before its first send creates
+    // the thread. Refusing here would break that for the legitimate creator.
+    await session.handle({ t: 'topic.join', topic: runtime.topics.thread('thread_unborn') })
+    expect(frames.some((frame) => frame.t === 'topic.ready')).toBe(true)
+
+    await threads.send({
+      threadId: 'thread_unborn',
+      principal: owner,
+      message: { parts: [{ type: 'text', text: 'not yours' }] },
+    })
+    await Promise.resolve()
+
+    expect(frames.filter((frame) => frame.t === 'thread.event')).toHaveLength(0)
+    expect(frames.at(-1)).toEqual({
+      t: 'error',
+      code: 'forbidden',
+      message: 'Not allowed to observe "thread/thread_unborn"',
+    })
+  })
+
+  it('refuses to stop work the policy will not let the caller stop', async () => {
+    const runtime = guardedApp()
+    const threads = createThreadRuntime(runtime)
+    await threads.send({
+      threadId: 'thread_running',
+      principal: owner,
+      message: { parts: [{ type: 'text', text: 'go' }] },
+    })
+
+    await expect(threads.stop({ threadId: 'thread_running', principal: stranger })).rejects.toThrow(
+      /Not allowed to stop thread/,
+    )
+  })
+
+  it('refuses a stop before revealing whether there was anything running', async () => {
+    const runtime = guardedApp()
+    const threads = createThreadRuntime(runtime)
+    await threads.send({
+      threadId: 'thread_idle',
+      principal: owner,
+      message: { parts: [{ type: 'text', text: 'done already' }] },
+    })
+
+    // `false` would say "nothing to stop" — a fact about someone else's thread.
+    await expect(threads.stop({ threadId: 'thread_idle', principal: stranger })).rejects.toThrow(
+      /Not allowed to stop/,
+    )
+  })
+
+  it('leaves an unknown thread stoppable, since nothing exists to protect', async () => {
+    const runtime = guardedApp()
+    await expect(
+      createThreadRuntime(runtime).stop({ threadId: 'thread_nothing', principal: stranger }),
+    ).resolves.toBe(false)
+  })
+})
+
+describe('Provisional join boundary', () => {
+  /**
+   * The narrow window: a thread that does not exist when the join reads the
+   * store, but is written to while that join's replay is still running. The
+   * replay then carries the very events the subscription is holding live copies
+   * of, and the release has to drop them rather than send them twice.
+   */
+  it('releases held frames after the replay, without re-sending what it carried', async () => {
+    const open = { read: () => true, participate: () => true, stop: () => true }
+    const plugin = definePlugin({
+      id: 'window',
+      actions: (action) => ({
+        reply: action({
+          input: z.object({ text: z.string() }),
+          output: z.object({ ok: z.literal(true) }),
+          execute: async () => ({ ok: true as const }),
+        }),
+      }),
+      threads: (thread, self) => ({
+        conversation: thread({ messages: { action: self.actions.reply }, access: open }),
+      }),
+    })
+
+    const inner = createMemoryThreadStore()
+
+    // `get` lies once, exactly as reality would: the thread genuinely did not
+    // exist when the join looked. `readFrom` stalls, holding the replay open
+    // while the thread is written to.
+    let lied = false
+    let openGate!: () => void
+    const gate = new Promise<void>((resolve) => {
+      openGate = resolve
+    })
+
+    const racing: ThreadStore = {
+      ...inner,
+      get: async (threadId) => {
+        if (!lied) {
+          lied = true
+          return null
+        }
+        return inner.get(threadId)
+      },
+      // Parked here rather than on `readFrom`: this is what the replay consults
+      // first, and on a thread with no events yet it is where the replay would
+      // otherwise decide there is nothing to send.
+      describeResume: async (threadId, cursor) => {
+        await gate
+        return inner.describeResume(threadId, cursor)
+      },
+    }
+
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [plugin] }),
+      backplane: createMemoryBackplane(),
+      threads: racing,
+      onWarning: () => {},
+    })
+    const threads = createThreadRuntime(runtime)
+    const caller = { orgId: 'org_1', userId: 'someone' }
+
+    const frames: ServerFrame[] = []
+    const session = createSession({
+      runtime,
+      threads,
+      principal: caller,
+      send: (frame) => frames.push(frame),
+    })
+
+    // The join starts and parks inside its replay.
+    const joining = session.handle({
+      t: 'topic.join',
+      topic: runtime.topics.thread('thread_window'),
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    // A whole turn lands while the replay is parked: every event is published
+    // live (and held) AND written to the log the replay is about to read.
+    await threads.send({
+      threadId: 'thread_window',
+      principal: caller,
+      message: { parts: [{ type: 'text', text: 'during the join' }] },
+    })
+
+    openGate()
+    await joining
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    const kinds = frames.map((frame) => frame.t)
+    const ready = kinds.indexOf('topic.ready')
+    const events = frames.filter(
+      (frame): frame is Extract<ServerFrame, { t: 'thread.event' }> => frame.t === 'thread.event',
+    )
+    expect(ready).toBeGreaterThanOrEqual(0)
+    expect(events.length).toBeGreaterThan(0)
+
+    // Each event exactly once. The replay carried them, so the held live copies
+    // must be dropped — sending them again would move the boundary the ack
+    // claims to mark.
+    const cursors = events.map((frame) => frame.cursor).filter(Boolean)
+    expect(new Set(cursors).size).toBe(cursors.length)
   })
 })

@@ -168,3 +168,44 @@ definePlugin({
     return { read, parent }
   },
 })
+
+// --- Scheduling is checked the same way invoking is ------------------------
+
+declare module './jobs' {
+  // What this app's driver accepts beyond what Noda knows about. An app writes
+  // this once; every plugin's `ctx.schedule` accepts it from then on.
+  interface JobOptions {
+    priority?: number
+  }
+}
+
+definePlugin({
+  id: 'scheduling',
+  store: createStore,
+  actions: (action) => {
+    const later = action({
+      input: z.object({ id: z.string() }),
+      execute: async (input) => input.id,
+    })
+
+    const plan = action({
+      input: z.object({ id: z.string() }),
+      execute: async (input, ctx) => {
+        const jobId: string = await ctx.schedule(later, { id: input.id }, { delayMs: 1000 })
+
+        // The driver's own options, declared by the application above.
+        await ctx.schedule(later, { id: input.id }, { priority: 5 })
+
+        // @ts-expect-error scheduled input must match the target Action schema
+        await ctx.schedule(later, { noteId: input.id })
+
+        // @ts-expect-error an option no driver declared is a typo, not a hint
+        await ctx.schedule(later, { id: input.id }, { pryority: 5 })
+
+        return jobId
+      },
+    })
+
+    return { later, plan }
+  },
+})

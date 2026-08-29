@@ -2,6 +2,7 @@ import { defineApp, scope, type Middleware } from '@noda/core'
 import { RuntimeError } from '@noda/core'
 import { sessionPlugin } from '../session/plugin'
 import { createTodosPlugin } from '../todos/plugin'
+import { agent } from './agent'
 import { inference } from './inference'
 
 /**
@@ -49,7 +50,7 @@ const requireSession: Middleware = async (ctx, next) => {
 }
 
 export const app = defineApp({
-  plugins: [sessionPlugin, createTodosPlugin({ inference })],
+  plugins: [sessionPlugin, createTodosPlugin({ inference, agent })],
 
   middleware: [
     auditMutations,

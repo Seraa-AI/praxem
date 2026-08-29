@@ -41,14 +41,19 @@ export class Session {
           threadId: frame.threadId,
           message: frame.message,
           principal: this.options.principal,
+          ...(frame.definition ? { definition: frame.definition } : {}),
         })
         return
       case 'thread.stop':
         // Symmetrical with `send`: stopping work is an act on a thread, not a
         // consequence of knowing its id, so it carries who is asking. The
         // authorization itself belongs in the thread runtime, next to the rest
-        // of the thread's rules.
-        this.options.threads.stop({ threadId: frame.threadId, principal: this.options.principal })
+        // of the thread's rules — and it is awaited, because a refusal that
+        // nobody waits for is a refusal nobody hears.
+        await this.options.threads.stop({
+          threadId: frame.threadId,
+          principal: this.options.principal,
+        })
         return
       default:
         this.options.send({ t: 'error', code: 'bad_request', message: 'Unknown frame' })
@@ -106,44 +111,157 @@ export class Session {
    * done, then flushed with anything the replay already covered dropped.
    */
   private async performJoin(topic: Topic, cursor?: string): Promise<void> {
+    const threadId = this.options.runtime.topics.threadIdOf(topic)
+    const awaitingThread =
+      threadId !== undefined && (await this.options.runtime.threadStore.get(threadId)) === null
+
+    // Asked before anything is subscribed or replayed. Subscribing first and
+    // checking after would already have opened the tap: a frame published in
+    // that window reaches a caller the policy refuses.
+    if (!(await this.options.runtime.canObserve(this.options.principal, topic))) {
+      this.options.send({
+        t: 'error',
+        code: 'forbidden',
+        // Deliberately says nothing about whether the topic exists.
+        message: `Not allowed to observe "${topic}"`,
+      })
+      return
+    }
+
     // Non-empty while the boundary is open; `undefined` once frames go straight
     // out. The handler closes over this rather than a flag so the two states
     // cannot disagree.
     let held: ServerFrame[] | undefined = []
+    let authorizing: Promise<void> | undefined
+
+    // Resolved once the replay and `topic.ready` have gone out, with the cursor
+    // the replay reached. A provisional release has to wait for both: it would
+    // otherwise deliver live frames ahead of the history they follow, and
+    // re-send whatever the replay already carried — the two failures this whole
+    // boundary exists to prevent, reintroduced by the path that bypasses it.
+    let joined: () => void
+    const readyToRelease = new Promise<void>((resolve) => {
+      joined = resolve
+    })
+    let replayedTo: string | undefined
 
     const subscription = await this.options.runtime.subscribe(topic, (frame) => {
-      if (held) held.push(frame)
-      else this.options.send(frame)
+      if (!held) {
+        this.options.send(frame)
+        return
+      }
+
+      held.push(frame)
+
+      // An unknown thread is joinable so the normal subscribe-before-send flow
+      // still works, but that must not become a tap an attacker can open before
+      // somebody else creates the id. The first event means the thread now
+      // exists; keep every frame held until its real definition authorizes the
+      // principal, then release them in order or close the subscription.
+      if (awaitingThread && !authorizing) {
+        authorizing = this.authorizeCreatedThread({
+          topic,
+          subscription,
+          readyToRelease,
+          replayedTo: () => replayedTo,
+          pending: () => held,
+          release: (next) => {
+            held = next
+          },
+        })
+      }
     })
 
-    // The socket can close while the subscribe is in flight, and a subscription
-    // owned by a closed session would deliver forever.
-    if (this.closed) {
+    try {
+      // The socket can close while the subscribe is in flight, and a
+      // subscription owned by a closed session would deliver forever.
+      if (this.closed) {
+        subscription.close()
+        return
+      }
+      this.subscriptions.set(topic, subscription)
+
+      const replay = await this.replay(topic, cursor)
+      replayedTo = replay.cursor
+      if (this.closed) return
+
+      if (!awaitingThread) {
+        const pending = held
+        held = undefined
+
+        for (const frame of pending) {
+          // Anything the replay already carried is a duplicate, not an update.
+          // The client would ignore it, but sending it means the ack no longer
+          // marks the boundary it claims to.
+          if (coveredBy(frame, replay.cursor)) continue
+          this.options.send(frame)
+        }
+      }
+
+      this.options.send({
+        t: 'topic.ready',
+        topic,
+        ...(replay.cursor ? { cursor: replay.cursor } : {}),
+        ...(replay.mode ? { resume: replay.mode } : {}),
+      })
+    } finally {
+      // Every exit resolves it, including the ones that returned early. A gate
+      // left closed holds a provisional subscriber's frames for the life of the
+      // session and never delivers them.
+      joined!()
+    }
+  }
+
+  private async authorizeCreatedThread(input: {
+    topic: Topic
+    subscription: Subscription
+    /** Resolves when the replay and `topic.ready` have been sent. */
+    readyToRelease: Promise<void>
+    /** How far that replay reached, known only once it has finished. */
+    replayedTo: () => string | undefined
+    pending: () => ServerFrame[] | undefined
+    release: (held: ServerFrame[] | undefined) => void
+  }): Promise<void> {
+    const { topic, subscription, pending, release } = input
+
+    // A policy that cannot answer denies. This runs from a subscription
+    // callback rather than the request/frame promise, so letting an exception
+    // escape would also become an unhandled rejection while the tap stayed
+    // open and buffered forever.
+    const allowed = await this.options.runtime
+      .canObserve(this.options.principal, topic)
+      .catch(() => false)
+
+    // Nothing goes out ahead of the join it belongs to — neither the frames nor
+    // the refusal. A client that received either before `topic.ready` would be
+    // told the boundary was somewhere it was not.
+    await input.readyToRelease
+
+    // The client may have left or disconnected while the policy was running.
+    if (this.closed || this.subscriptions.get(topic) !== subscription) return
+
+    if (!allowed) {
       subscription.close()
+      this.subscriptions.delete(topic)
+      release(undefined)
+      this.options.send({
+        t: 'error',
+        code: 'forbidden',
+        message: `Not allowed to observe "${topic}"`,
+      })
       return
     }
-    this.subscriptions.set(topic, subscription)
 
-    const replay = await this.replay(topic, cursor)
-    if (this.closed) return
+    const frames = pending() ?? []
+    release(undefined)
 
-    const pending = held
-    held = undefined
-
-    for (const frame of pending) {
-      // Anything the replay already carried is a duplicate, not an update. The
-      // client would ignore it, but sending it means the ack no longer marks
-      // the boundary it claims to.
-      if (coveredBy(frame, replay.cursor)) continue
+    const replayedTo = input.replayedTo()
+    for (const frame of frames) {
+      // The thread can be created between this join reading the store and its
+      // replay running, in which case the replay already carried these.
+      if (coveredBy(frame, replayedTo)) continue
       this.options.send(frame)
     }
-
-    this.options.send({
-      t: 'topic.ready',
-      topic,
-      ...(replay.cursor ? { cursor: replay.cursor } : {}),
-      ...(replay.mode ? { resume: replay.mode } : {}),
-    })
   }
 
   /**

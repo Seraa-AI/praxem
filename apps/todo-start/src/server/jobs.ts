@@ -1,5 +1,21 @@
 import { Queue, Worker, type ConnectionOptions } from 'bullmq'
+import { createMemoryJobQueue } from '@noda/core'
 import type { Job, JobQueue, Runtime } from '@noda/core'
+
+/**
+ * What this driver accepts beyond what Noda knows about.
+ *
+ * Declared once by the application; from here every plugin's `ctx.schedule`
+ * takes these and checks them, without any plugin knowing BullMQ exists.
+ */
+declare module '@noda/core' {
+  interface JobOptions {
+    /** Higher runs sooner. BullMQ's own semantics, unchanged. */
+    priority?: number
+    /** How many times BullMQ retries before the job is dead-lettered. */
+    attempts?: number
+  }
+}
 
 /**
  * BullMQ as Noda's job queue, which is most of what this file demonstrates:
@@ -14,7 +30,7 @@ import type { Job, JobQueue, Runtime } from '@noda/core'
 const QUEUE = 'noda-jobs'
 
 function connection(): ConnectionOptions {
-  const url = new URL(process.env.REDIS_URL ?? 'redis://127.0.0.1:6380')
+  const url = new URL(process.env.REDIS_URL ?? 'redis://127.0.0.1:6379')
   return {
     host: url.hostname,
     port: Number(url.port || 6379),
@@ -34,12 +50,58 @@ function connection(): ConnectionOptions {
   }
 }
 
-/** Whether this process should use Redis at all. */
-export function usingBull(): boolean {
-  return process.env.JOBS !== 'memory'
+/**
+ * This application's queue, built with the runtime it dispatches into.
+ *
+ * A factory rather than a value because the cycle is real: the worker calls
+ * `runJob`, and the runtime needs the queue at construction. Noda closes that
+ * itself now, so this is the shape a driver takes — take the runtime, return
+ * the queue, start whatever the driver needs.
+ *
+ * BullMQ when there is a Redis to reach, an in-process timer otherwise. The
+ * choice lives here rather than in the composition root because it is a fact
+ * about this driver, and because constructing a BullMQ worker with nothing to
+ * connect to is not a decision worth making at import time.
+ *
+ * The worker runs in this process, which is what lets the in-memory backplane
+ * publish to browsers watching. A separate worker process needs storage both
+ * processes share; that is the follow-up in TODO.md, not a different worker.
+ */
+export function todoJobs(): (runtime: Runtime) => JobQueue {
+  return (runtime) => {
+    if (!usingBull()) {
+      return createMemoryJobQueue((job, jobId) =>
+        runtime.runJob(job, { jobId }).then(() => undefined),
+      )
+    }
+
+    const queue = createBullJobQueue()
+    const worker = startJobWorker(runtime)
+
+    return {
+      enqueue: queue.enqueue,
+      // Closed by `Noda.close()`, so a dev-server reload does not leave a
+      // worker behind consuming jobs for a runtime nobody can reach.
+      close: async () => {
+        await worker.close()
+        await queue.close()
+      },
+    }
+  }
 }
 
-export function createBullJobQueue(): JobQueue & { close: () => Promise<void> } {
+/**
+ * Whether this process has a Redis to run jobs against.
+ *
+ * The same variable that chooses storage, so an app is durable in one piece or
+ * in memory in one piece — never a durable queue writing into a thread log
+ * that forgets, which is the combination that looks like it works.
+ */
+function usingBull(): boolean {
+  return Boolean(process.env.REDIS_URL)
+}
+
+function createBullJobQueue(): JobQueue & { close: () => Promise<void> } {
   const queue = new Queue(QUEUE, { connection: connection() })
 
   // Without a handler an unreachable Redis takes the web server down with it,
@@ -51,6 +113,9 @@ export function createBullJobQueue(): JobQueue & { close: () => Promise<void> } 
     async enqueue(job, options) {
       const added = await queue.add(job.actionId, job, {
         ...(options.delayMs ? { delay: options.delayMs } : {}),
+        // Declared by this app above, so a plugin can ask for them by name.
+        ...(options.priority !== undefined ? { priority: options.priority } : {}),
+        ...(options.attempts !== undefined ? { attempts: options.attempts } : {}),
         // The key becomes BullMQ's job id, so an enqueue retried by the caller
         // does not schedule the work twice. It becomes the invocation's request
         // key when the job runs, which covers the other direction: a redelivery
@@ -79,7 +144,7 @@ export function createBullJobQueue(): JobQueue & { close: () => Promise<void> } 
  * backplane both processes share; the port exists, the Redis implementation
  * does not yet (see TODO.md).
  */
-export function startJobWorker(runtime: Runtime): Worker {
+function startJobWorker(runtime: Runtime): Worker {
   const worker = new Worker(
     QUEUE,
     async (job) => {
@@ -113,6 +178,6 @@ function reportOnce(error: Error): void {
   reported = true
   console.warn(
     `[jobs] Redis unavailable (${error.message}). Scheduling will fail until it is reachable — ` +
-      `start Redis, set REDIS_URL, or run with JOBS=memory to use the in-process queue.`,
+      `start Redis and set REDIS_URL, or unset it to run the whole app in memory.`,
   )
 }

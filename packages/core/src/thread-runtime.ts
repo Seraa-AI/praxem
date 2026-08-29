@@ -1,7 +1,6 @@
 import type { OutboundMessage, OutboundPart } from '@noda/protocol'
 import type { Principal } from './context'
-import type { PartRecord } from './part'
-import type { ThreadWriter } from './thread'
+import type { Thread } from './thread'
 import type { Runtime } from './runtime'
 import { RuntimeError } from './runtime'
 
@@ -10,20 +9,6 @@ import { RuntimeError } from './runtime'
  * then an assistant message built incrementally from typed parts while the
  * requested action runs. The action itself knows nothing about any of this.
  */
-/** What the app's handler is given when a message carries no command. */
-export interface ThreadMessageContext {
-  threadId: string
-  /** The assistant message being built. Write parts to it through `thread`. */
-  messageId: string
-  message: OutboundMessage
-  /** The text the user actually typed, already extracted. */
-  text: string
-  principal: Principal
-  signal: AbortSignal
-  /** Write parts into the assistant message — the same writer an action gets. */
-  thread: ThreadWriter<PartRecord>
-}
-
 /**
  * One thread's execution state.
  *
@@ -39,19 +24,6 @@ interface ThreadTurns {
 }
 
 export interface ThreadRuntimeOptions {
-  /**
-   * Where a message with no command goes.
-   *
-   * A command part is an explicit "run this action". A message without one is
-   * a request in words, and until now it had nowhere to land — the thread wrote
-   * the user message and then completed an empty assistant message.
-   *
-   * This is the slot an agent loop lives in. It stays a slot rather than a
-   * built-in loop because Noda has no business deciding which orchestrator the
-   * app uses; the handler is handed a writer and the principal and does the
-   * rest.
-   */
-  onMessage?: (context: ThreadMessageContext) => Promise<void>
   /**
    * How many turns may wait behind the one running, per thread.
    *
@@ -85,6 +57,8 @@ export class ThreadRuntime {
     threadId: string
     message: OutboundMessage
     principal: Principal
+    /** The kind of work, when this send is what creates the thread. */
+    definition?: string
   }): Promise<{ threadId: string; assistantMessageId: string }> {
     const state = this.stateFor(input.threadId)
 
@@ -118,6 +92,34 @@ export class ThreadRuntime {
     return turn
   }
 
+  /**
+   * Which kind of work a new thread is, from what the sender named.
+   *
+   * An app declaring exactly one kind need not say which — there is nothing to
+   * be ambiguous about, and making every client name it would be ceremony. An
+   * app declaring several must, because guessing which one a message belongs to
+   * would pick a security policy on the sender's behalf.
+   */
+  private resolveDefinition(named?: string): { definitionId: string } | undefined {
+    const declared = Object.keys(this.runtime.app.threads)
+
+    if (named) {
+      if (!this.runtime.app.threads[named]) {
+        throw new RuntimeError('bad_request', `No thread definition "${named}" in this app`)
+      }
+      return { definitionId: named }
+    }
+
+    if (declared.length === 1) return { definitionId: declared[0]! }
+    if (declared.length === 0) return undefined
+
+    throw new RuntimeError(
+      'bad_request',
+      `This app declares ${declared.length} thread definitions (${declared.join(', ')}), ` +
+        'so a send must name which kind of thread it is starting.',
+    )
+  }
+
   private stateFor(threadId: string): ThreadTurns {
     const existing = this.turns.get(threadId)
     if (existing) return existing
@@ -131,13 +133,55 @@ export class ThreadRuntime {
     threadId: string
     message: OutboundMessage
     principal: Principal
+    definition?: string
   }): Promise<{ threadId: string; assistantMessageId: string }> {
     const { threadId, message, principal } = input
 
+    // The kind is fixed when the thread is created and read back afterwards: a
+    // later send cannot redefine what a thread is, which is the difference
+    // between a declaration and a suggestion.
     const existing = await this.runtime.threadStore.get(threadId)
-    if (!existing) {
-      await this.runtime.threadStore.create({ id: threadId, orgId: principal.orgId })
+    const definitionId = existing?.definitionId ?? this.resolveDefinition(input.definition)?.definitionId
+    const definition = definitionId ? this.runtime.app.threads[definitionId] : undefined
+
+    // Decided against the thread as it would be, BEFORE anything is written.
+    // Creating first and authorizing after lets a refused caller reserve an id
+    // and bind it to an org and a definition — after which the legitimate
+    // creator cannot make the thread they meant, and the refusal has caused
+    // exactly the harm it was meant to prevent.
+    const prospective: Thread = existing ?? {
+      id: threadId,
+      orgId: principal.orgId,
+      ...(definitionId ? { definitionId } : {}),
+      createdAt: new Date().toISOString(),
     }
+
+    if (definition) {
+      const allowed = existing
+        ? await definition.access.participate({ thread: existing, principal })
+        : await (definition.access.create ?? definition.access.participate)({
+            thread: prospective,
+            principal,
+          })
+
+      if (!allowed) {
+        throw new RuntimeError(
+          'forbidden',
+          existing
+            ? `Not allowed to send to thread "${threadId}"`
+            : `Not allowed to start thread "${threadId}"`,
+        )
+      }
+    }
+
+    const thread =
+      existing ??
+      (await this.runtime.threadStore.create({
+        id: threadId,
+        orgId: principal.orgId,
+        ...(definitionId ? { definitionId } : {}),
+      }))
+    void thread
 
     await this.writeUserMessage(threadId, message)
 
@@ -169,21 +213,29 @@ export class ThreadRuntime {
         })
       }
 
-      // No command: the request is in words. Hand it to the app's handler, which
-      // is where an agent loop lives. Without one, the message is durable
-      // context and nothing more — which is the honest outcome, not an error.
-      if (commands.length === 0 && this.options.onMessage) {
-        await this.options.onMessage({
+      // No command: the request is in words, and the thread's own declaration
+      // says what answers it. An action, so a message answered by a model is
+      // validated, wrapped in middleware, committed and projected exactly like
+      // a button press. No declaration means the message is durable context and
+      // nothing more — the honest outcome, not an error.
+      const handler = definition?.messages?.action
+      if (commands.length === 0 && handler) {
+        await this.runCommand({
           threadId,
-          messageId: assistantMessageId,
-          message,
-          text: message.parts
-            .filter((part): part is Extract<OutboundPart, { type: 'text' }> => part.type === 'text')
-            .map((part) => part.text)
-            .join('\n'),
+          assistantMessageId,
+          command: {
+            action: handler.id,
+            input: {
+              text: message.parts
+                .filter(
+                  (part): part is Extract<OutboundPart, { type: 'text' }> => part.type === 'text',
+                )
+                .map((part) => part.text)
+                .join('\n'),
+            },
+          },
           principal,
           signal: controller.signal,
-          thread: this.runtime.threadWriter(threadId, assistantMessageId),
         })
       }
       await this.runtime.emitThreadEvent(threadId, {
@@ -218,11 +270,22 @@ export class ThreadRuntime {
    *
    * Takes a principal for the same reason `send` does: stopping work someone
    * else started is an act on a thread, not a consequence of knowing its id.
-   * Nothing checks it yet — there is no session behind a principal to check
-   * against — but the argument is where the check goes, and an API that never
-   * asked would have to change every caller the day it does.
+   * Asynchronous because answering that properly means loading the durable
+   * thread and asking a policy that may itself be async — a synchronous stop
+   * could only ever have been an unchecked one.
    */
-  stop(input: { threadId: string; principal: Principal }): boolean {
+  async stop(input: { threadId: string; principal: Principal }): Promise<boolean> {
+    const thread = await this.runtime.threadStore.get(input.threadId)
+    const definition = thread?.definitionId
+      ? this.runtime.app.threads[thread.definitionId]
+      : undefined
+
+    // Authorized before the state is even consulted, so a refused caller
+    // cannot learn whether there was anything running to stop.
+    if (thread && definition && !(await definition.access.stop({ thread, principal: input.principal }))) {
+      throw new RuntimeError('forbidden', `Not allowed to stop thread "${input.threadId}"`)
+    }
+
     const state = this.turns.get(input.threadId)
     if (!state) return false
 
