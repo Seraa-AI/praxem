@@ -18,6 +18,7 @@ Working architectural and product ideas. These are design inputs, not frozen spe
 - [Architecture notes](./noda-architecture-notes.md) — risks, validation questions, and the recommended falsification spike.
 - [Architecture correction guide](./noda-architecture-correction-guide.md) — restores the Resource/Action/Thread/Part compression boundary and identifies runtime mechanics that must move out of plugin code.
 - [Todo plugin compression redesign](./noda-todo-compression-redesign.md) — rewrites the reference Todo plugin in domain terms and maps the simpler API to the runtime guarantees required to make it correct.
+- [The execution journal](./noda-execution-journal.md) — borrowing transaction semantics without owning storage atomicity: attempts, epochs, a paused state, and the promise a runtime can actually make.
 - [Invocation lifecycle](./noda-invocation-lifecycle.md) — commit boundaries, projection durability, retries, concurrency, and client convergence.
 - [Invocation reconstruction](./noda-invocation-reconstruction.md) — the `prepare → transport ID → reconstruct → run` model for safely executing and resuming Actions in Temporal, BullMQ, SQS, or custom hosts.
 - [Runners and background execution](./noda-runners-and-background-execution.md) — hosted execution, fenced attempts, dispatch durability, and runner portability.
