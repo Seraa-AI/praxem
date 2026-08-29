@@ -69,17 +69,40 @@ export class ThreadRuntime {
       )
     }
 
-    // Captured now: a stop that lands while this turn is still waiting was
+    // The slot is taken before anything is awaited. Admission control that
+    // runs after an await is not admission control: every concurrent sender
+    // passes the check while the others are still opening the thread, and a
+    // refused sender would already have written a message nobody will answer.
+    //
+    // Captured here too: a stop that lands while this turn is still waiting was
     // meant for it as well, and it should not start afterwards.
     const generation = state.generation
     state.queued += 1
 
+    let thread: Thread
+    let userMessageId: string
+    try {
+      // Written on receipt, not when this turn gets its go. What somebody said
+      // is not work waiting to be done, and holding it back until the queue
+      // reached it made a message sent behind a long turn indistinguishable
+      // from one that was dropped — measured at twenty seconds of a thread
+      // showing nothing at all.
+      thread = await this.openThread(input)
+      userMessageId = await this.writeUserMessage(input.threadId, input.message)
+    } catch (error) {
+      state.queued -= 1
+      throw error
+    }
+
+    await this.publishStatus(input.threadId)
+
     const turn = state.tail.then(async () => {
       state.queued -= 1
       if (state.generation !== generation) {
+        await this.publishStatus(input.threadId)
         throw new RuntimeError('conflict', 'Stopped before this turn started')
       }
-      return this.runTurn(input)
+      return this.runTurn({ ...input, thread, userMessageId })
     })
 
     // The chain must survive a failed turn, or one error would wedge the thread
@@ -90,6 +113,79 @@ export class ThreadRuntime {
     )
 
     return turn
+  }
+
+  /**
+   * What the thread is doing, told rather than left to be inferred.
+   *
+   * Transient: it describes now, so it must not enter the log — a cursor for it
+   * would make a reconnecting client replay a status that has since changed.
+   */
+  private async publishStatus(threadId: string): Promise<void> {
+    const state = this.turns.get(threadId)
+    await this.runtime.publish(this.runtime.topics.thread(threadId), {
+      t: 'thread.status',
+      threadId,
+      status: {
+        running: state?.active !== undefined,
+        ...(state?.active ? { activeMessageId: state.active.invocationId } : {}),
+        queued: state?.queued ?? 0,
+      },
+    })
+  }
+
+  /**
+   * Resolve the thread, authorize the sender, and create it if this send is
+   * what brings it into existence.
+   *
+   * Ahead of the queue because a refused sender should be refused now, not
+   * after waiting behind a turn they were never allowed to follow.
+   */
+  private async openThread(input: {
+    threadId: string
+    principal: Principal
+    definition?: string
+  }): Promise<Thread> {
+    const { threadId, principal } = input
+
+    const existing = await this.runtime.threadStore.get(threadId)
+    const definitionId =
+      existing?.definitionId ?? this.resolveDefinition(input.definition)?.definitionId
+    const definition = definitionId ? this.runtime.app.threads[definitionId] : undefined
+
+    const prospective: Thread = existing ?? {
+      id: threadId,
+      orgId: principal.orgId,
+      ...(definitionId ? { definitionId } : {}),
+      createdAt: new Date().toISOString(),
+    }
+
+    if (definition) {
+      const allowed = existing
+        ? await definition.access.participate({ thread: existing, principal })
+        : await (definition.access.create ?? definition.access.participate)({
+            thread: prospective,
+            principal,
+          })
+
+      if (!allowed) {
+        throw new RuntimeError(
+          'forbidden',
+          existing
+            ? `Not allowed to send to thread "${threadId}"`
+            : `Not allowed to start thread "${threadId}"`,
+        )
+      }
+    }
+
+    return (
+      existing ??
+      (await this.runtime.threadStore.create({
+        id: threadId,
+        orgId: principal.orgId,
+        ...(definitionId ? { definitionId } : {}),
+      }))
+    )
   }
 
   /**
@@ -134,56 +230,19 @@ export class ThreadRuntime {
     message: OutboundMessage
     principal: Principal
     definition?: string
+    /** Resolved, authorized and created before this turn was queued. */
+    thread: Thread
+    /** The message this turn is answering, written when it was received. */
+    userMessageId: string
   }): Promise<{ threadId: string; assistantMessageId: string }> {
-    const { threadId, message, principal } = input
+    const { threadId, message, principal, thread } = input
 
-    // The kind is fixed when the thread is created and read back afterwards: a
+    // The kind was fixed when the thread was created and is read back here: a
     // later send cannot redefine what a thread is, which is the difference
     // between a declaration and a suggestion.
-    const existing = await this.runtime.threadStore.get(threadId)
-    const definitionId = existing?.definitionId ?? this.resolveDefinition(input.definition)?.definitionId
-    const definition = definitionId ? this.runtime.app.threads[definitionId] : undefined
-
-    // Decided against the thread as it would be, BEFORE anything is written.
-    // Creating first and authorizing after lets a refused caller reserve an id
-    // and bind it to an org and a definition — after which the legitimate
-    // creator cannot make the thread they meant, and the refusal has caused
-    // exactly the harm it was meant to prevent.
-    const prospective: Thread = existing ?? {
-      id: threadId,
-      orgId: principal.orgId,
-      ...(definitionId ? { definitionId } : {}),
-      createdAt: new Date().toISOString(),
-    }
-
-    if (definition) {
-      const allowed = existing
-        ? await definition.access.participate({ thread: existing, principal })
-        : await (definition.access.create ?? definition.access.participate)({
-            thread: prospective,
-            principal,
-          })
-
-      if (!allowed) {
-        throw new RuntimeError(
-          'forbidden',
-          existing
-            ? `Not allowed to send to thread "${threadId}"`
-            : `Not allowed to start thread "${threadId}"`,
-        )
-      }
-    }
-
-    const thread =
-      existing ??
-      (await this.runtime.threadStore.create({
-        id: threadId,
-        orgId: principal.orgId,
-        ...(definitionId ? { definitionId } : {}),
-      }))
-    void thread
-
-    await this.writeUserMessage(threadId, message)
+    const definition = thread.definitionId
+      ? this.runtime.app.threads[thread.definitionId]
+      : undefined
 
     const assistantMessageId = this.runtime.id('msg')
     await this.runtime.emitThreadEvent(threadId, {
@@ -197,6 +256,7 @@ export class ThreadRuntime {
     // Identified by the message it is producing rather than by its thread, so
     // clearing it later cannot clear somebody else's.
     state.active = { invocationId: assistantMessageId, controller }
+    await this.publishStatus(threadId)
 
     try {
       // A command part is what turns a message into work. Everything else in the
@@ -210,6 +270,7 @@ export class ThreadRuntime {
           command: { action: command.action, input: command.input },
           principal,
           signal: controller.signal,
+          answering: input.userMessageId,
         })
       }
 
@@ -236,6 +297,7 @@ export class ThreadRuntime {
           },
           principal,
           signal: controller.signal,
+          answering: input.userMessageId,
         })
       }
       await this.runtime.emitThreadEvent(threadId, {
@@ -260,6 +322,7 @@ export class ThreadRuntime {
       // would clear whichever turn happened to be running by then — after which
       // `stop` has nothing to cancel and the work runs on regardless.
       if (state.active?.invocationId === assistantMessageId) state.active = undefined
+      await this.publishStatus(threadId)
     }
 
     return { threadId, assistantMessageId }
@@ -282,7 +345,11 @@ export class ThreadRuntime {
 
     // Authorized before the state is even consulted, so a refused caller
     // cannot learn whether there was anything running to stop.
-    if (thread && definition && !(await definition.access.stop({ thread, principal: input.principal }))) {
+    if (
+      thread &&
+      definition &&
+      !(await definition.access.stop({ thread, principal: input.principal }))
+    ) {
       throw new RuntimeError('forbidden', `Not allowed to stop thread "${input.threadId}"`)
     }
 
@@ -297,10 +364,11 @@ export class ThreadRuntime {
     const active = state.active
     active?.controller.abort(new Error('Stopped by user'))
     state.active = undefined
+    await this.publishStatus(input.threadId)
     return Boolean(active)
   }
 
-  private async writeUserMessage(threadId: string, message: OutboundMessage): Promise<void> {
+  private async writeUserMessage(threadId: string, message: OutboundMessage): Promise<string> {
     const messageId = this.runtime.id('msg')
     await this.runtime.emitThreadEvent(threadId, {
       type: 'message.started',
@@ -320,6 +388,7 @@ export class ThreadRuntime {
     }
 
     await this.runtime.emitThreadEvent(threadId, { type: 'message.completed', messageId })
+    return messageId
   }
 
   private async runCommand(input: {
@@ -328,6 +397,8 @@ export class ThreadRuntime {
     command: { action: string; input?: unknown }
     principal: Principal
     signal: AbortSignal
+    /** The message this turn answers, so history can stop there. */
+    answering?: string
   }): Promise<void> {
     const { threadId, assistantMessageId, command, principal, signal } = input
     const callId = this.runtime.id('call')
@@ -346,7 +417,11 @@ export class ThreadRuntime {
       const { output } = await this.runtime.invoke(command.action, command.input, {
         principal,
         signal,
-        thread: { threadId, messageId: assistantMessageId },
+        thread: {
+          threadId,
+          messageId: assistantMessageId,
+          ...(input.answering ? { answering: input.answering } : {}),
+        },
         trace: { callId },
       })
       await writer.write({

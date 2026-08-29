@@ -25,6 +25,16 @@ export type Cursor = string
  */
 export type ResourceVersion = string | number
 
+/** What a thread is doing right now. */
+export interface ThreadStatusWire {
+  /** Whether a turn is executing in this thread, anywhere. */
+  running: boolean
+  /** The assistant message being built, when one is. */
+  activeMessageId?: string
+  /** Turns accepted and waiting their go. */
+  queued: number
+}
+
 /** What kind of replay a joining client received. */
 export type ResumeMode = 'offset' | 'full-replay' | 'none' | 'expired'
 
@@ -118,6 +128,16 @@ export type ServerFrame =
    * nothing for a reconnecting client to replay.
    */
   | { t: 'thread.event'; threadId: string; cursor?: Cursor; event: ThreadEvent; transient?: true }
+  /**
+   * What the thread is doing, as the server knows it.
+   *
+   * Transient by nature: it describes now, not what was said, so it never
+   * enters the log. Sent because a client cannot work it out — a thread whose
+   * last message is complete looks idle even while the server is mid-turn on a
+   * message this client has not been shown yet, and a message queued behind a
+   * long turn is indistinguishable from one that was dropped.
+   */
+  | { t: 'thread.status'; threadId: string; status: ThreadStatusWire }
   | { t: 'resource.updated'; resource: ResourceRefWire; data: unknown; version?: ResourceVersion }
   | { t: 'resource.deleted'; resource: ResourceRefWire; version?: ResourceVersion }
   /**

@@ -26,6 +26,7 @@ import { NormalizedCache } from './cache'
 import {
   addPendingMessage,
   applyThreadEvent,
+  applyThreadStatus,
   emptyThreadState,
   type ThreadState,
 } from './thread-state'
@@ -560,6 +561,15 @@ export class Client<A extends App<any>> {
         break
       case 'thread.event': {
         void this.applyThreadFrame(frame.threadId, frame.event, frame.cursor)
+        return
+      }
+      case 'thread.status': {
+        // Live state, never logged — so it is applied without touching the
+        // cursor a reconnect resumes from.
+        this.setThreadState(
+          frame.threadId,
+          applyThreadStatus(this.threads.get(frame.threadId) ?? emptyThreadState(), frame.status),
+        )
         break
       }
       case 'topic.ready': {

@@ -1,5 +1,11 @@
 import { cursorAtOrBefore } from '@noda/protocol'
-import type { Cursor, MessagePartWire, ThreadEvent, ThreadRole } from '@noda/protocol'
+import type {
+  Cursor,
+  MessagePartWire,
+  ThreadEvent,
+  ThreadRole,
+  ThreadStatusWire,
+} from '@noda/protocol'
 
 /**
  * Live view of one thread. Parts are keyed by id, so a progress part that
@@ -33,6 +39,22 @@ export interface ThreadMessageState {
 export interface ThreadState {
   messages: ThreadMessageState[]
   cursor: Cursor | undefined
+  /**
+   * What the server says the thread is doing.
+   *
+   * Told rather than inferred. A thread whose last message is complete looks
+   * idle from the client's side even while the server is mid-turn on a message
+   * this client has not been shown — and a message queued behind a long turn is
+   * indistinguishable from one that was dropped.
+   */
+  turn: ThreadTurnState
+}
+
+export interface ThreadTurnState {
+  running: boolean
+  activeMessageId?: string
+  /** Turns accepted and waiting their go, including this client's. */
+  queued: number
 }
 
 /**
@@ -60,10 +82,26 @@ export function addPendingMessage(
  * Shared instance: `useSyncExternalStore` compares snapshots by identity, so a
  * thread with no events yet must return the SAME empty state every read.
  */
-const EMPTY_THREAD_STATE: ThreadState = { messages: [], cursor: undefined }
+const EMPTY_THREAD_STATE: ThreadState = {
+  messages: [],
+  cursor: undefined,
+  turn: { running: false, queued: 0 },
+}
 
 export function emptyThreadState(): ThreadState {
   return EMPTY_THREAD_STATE
+}
+
+/** Replace the turn state with what the server just reported. */
+export function applyThreadStatus(state: ThreadState, status: ThreadStatusWire): ThreadState {
+  return {
+    ...state,
+    turn: {
+      running: status.running,
+      ...(status.activeMessageId ? { activeMessageId: status.activeMessageId } : {}),
+      queued: status.queued,
+    },
+  }
 }
 
 /**
@@ -200,7 +238,7 @@ export function applyThreadEvent(
 
   // A transient event leaves the cursor where it was: it holds no position in
   // the log, and claiming one would make a reconnect skip real events.
-  return { messages, cursor: cursor ?? state.cursor }
+  return { ...state, messages, cursor: cursor ?? state.cursor }
 }
 
 function upsertPart(parts: MessagePartWire[], part: MessagePartWire): MessagePartWire[] {

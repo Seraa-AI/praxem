@@ -90,7 +90,12 @@ export interface PluginDefinition<
    * Built last on purpose — resources, then parts, then actions, then threads —
    * so the references are real objects rather than a circular initialisation.
    */
-  threads?: Threads | ((thread: ThreadFactory, plugin: PluginShape<Stores, Resources, Parts, Topics, Actions>) => Threads)
+  threads?:
+    | Threads
+    | ((
+        thread: ThreadFactory,
+        plugin: PluginShape<Stores, Resources, Parts, Topics, Actions>,
+      ) => Threads)
   /**
    * Middleware for everything this plugin exposes — every action and every
    * discovery read. Typed with the plugin's stores, so an ownership check can

@@ -7,13 +7,7 @@ import type { Backplane, Subscription } from './backplane'
 import type { App, AnyPlugin } from './plugin'
 import type { PartRecord } from './part'
 import { baseContext } from './context'
-import type {
-  Invoke,
-  InvokeFromActionOptions,
-  Principal,
-  RuntimeEnv,
-  TraceMeta,
-} from './context'
+import type { Invoke, InvokeFromActionOptions, Principal, RuntimeEnv, TraceMeta } from './context'
 import type { ThreadStore, ThreadWrite, ThreadWriter } from './thread'
 import type { TopicScheme } from './topics'
 import {
@@ -157,7 +151,7 @@ export interface InvokeOptions {
   requestKey?: string
   signal?: AbortSignal
   /** Set when the invocation belongs to a thread's assistant message. */
-  thread?: { threadId: string; messageId: string }
+  thread?: { threadId: string; messageId: string; answering?: string }
   trace?: Partial<TraceMeta>
 }
 
@@ -332,14 +326,26 @@ export class Runtime {
    */
   async transcript(
     threadId: string,
-    options: { exclude?: string; limit?: number } = {},
+    options: { exclude?: string; before?: string; limit?: number } = {},
   ): Promise<TranscriptMessage[]> {
     const entries = await this.threadStore.readFrom(threadId)
     const messages = new Map<string, TranscriptMessage>()
 
+    // History is what this turn could legitimately have read.
+    //
+    // `before` names the question being answered, and every question from it
+    // onwards is one nobody has answered yet — feeding those in would have the
+    // model reply to all of them at once. Answers are kept regardless of where
+    // they sit in the log, because recording a message when it was said means
+    // the reply to an earlier question lands *after* a later question: cutting
+    // by position alone would hide the very exchange this turn follows.
+    let unanswered = false
+
     for (const { event } of entries) {
       if (event.type === 'message.started') {
-        if (event.messageId === options.exclude) continue
+        const question = event.role === 'user'
+        if (question && event.messageId === options.before) unanswered = true
+        if (event.messageId === options.exclude || (question && unanswered)) continue
         messages.set(event.messageId, {
           messageId: event.messageId,
           role: event.role === 'user' ? 'user' : 'assistant',
@@ -1023,7 +1029,7 @@ export class Runtime {
       principal: Principal
       signal: AbortSignal
       trace: TraceMeta
-      thread?: { threadId: string; messageId: string } | undefined
+      thread?: { threadId: string; messageId: string; answering?: string } | undefined
       /** Names the invocation in warnings — e.g. a write discarded outside a thread. */
       actionId?: string
       /** Scopes this invocation's writes to one transaction. */
@@ -1103,6 +1109,9 @@ export class Runtime {
           // The message being built is the one being answered; feeding it back
           // as history would show the model its own empty turn.
           exclude: call.thread.messageId,
+          // And the question itself is the input, not the history — everything
+          // from it onwards belongs to a turn that has not run yet.
+          ...(call.thread.answering ? { before: call.thread.answering } : {}),
           ...options,
         })
       },

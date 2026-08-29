@@ -13,6 +13,7 @@ export type {
   ServerFrame,
   ThreadEvent,
   ThreadRole,
+  ThreadStatusWire,
   WireError,
 } from './frames'
 

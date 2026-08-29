@@ -62,6 +62,9 @@ function createNoteStore() {
   return { notes: resourceStore('note', impl) }
 }
 
+/** What each turn was given as history, recorded by the fixture's reply. */
+const historySeen: Array<{ question: string; history: string[] }> = []
+
 /** Every operation permitted. Real policies are the point of the type. */
 const allowAll = {
   read: () => true,
@@ -162,6 +165,10 @@ function buildApp() {
       reply: action.with(threadContext(parts))({
         input: z.object({ text: z.string() }),
         execute: async (input, ctx) => {
+          historySeen.push({
+            question: input.text,
+            history: (await ctx.transcript()).map((message) => message.text),
+          })
           await ctx.thread.text(`heard: ${input.text}`)
           return { answered: true }
         },
@@ -857,15 +864,50 @@ describe('thread turns', () => {
         : [],
     )
 
-    // A thread is a conversation, so its turns are ordered. Interleaved turns
-    // produce a transcript nobody said.
+    // A thread is a conversation, so its turns are answered in order.
     expect(order).toEqual(['first', 'second'])
 
     const roles = events.flatMap(({ event }) =>
       event.type === 'message.started' ? [event.role] : [],
     )
-    // user, assistant, user, assistant — not user, user, assistant, assistant.
-    expect(roles).toEqual(['user', 'assistant', 'user', 'assistant'])
+
+    // Both messages are recorded when they were said, so a second line typed
+    // before the first is answered appears immediately rather than twenty
+    // seconds later. Somebody who typed twice did say two things in a row;
+    // holding the second back to make the transcript alternate meant a thread
+    // that showed nothing at all while it waited.
+    expect(roles).toEqual(['user', 'user', 'assistant', 'assistant'])
+  })
+
+  it('answers the first message without having read the second', async () => {
+    const { runtime } = setup()
+    const threads = createThreadRuntime(runtime)
+    historySeen.length = 0
+
+    // Both typed before either is answered, so both are recorded immediately.
+    await Promise.all([
+      threads.send({
+        threadId: 'thread_context',
+        principal,
+        message: { parts: [{ type: 'text', text: 'first question' }] },
+      }),
+      threads.send({
+        threadId: 'thread_context',
+        principal,
+        message: { parts: [{ type: 'text', text: 'second question' }] },
+      }),
+    ])
+
+    expect(historySeen.map((turn) => turn.question)).toEqual(['first question', 'second question'])
+
+    // The first turn's history stops at the question it answers. Recording the
+    // second message the moment it arrived must not mean answering the first as
+    // though the second had already been read.
+    expect(historySeen[0]?.history).toEqual([])
+
+    // The second turn opened later, so everything before it is legitimately
+    // its history — including the first exchange.
+    expect(historySeen[1]?.history).toEqual(['first question', 'heard: first question'])
   })
 })
 
