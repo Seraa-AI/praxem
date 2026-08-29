@@ -503,3 +503,43 @@ describe('Custom service kinds', () => {
     expect(inlineRunner().kind).toBe('runner')
   })
 })
+
+describe('An embedded host in a split deployment', () => {
+  it('mounts as a server that consumes nothing', async () => {
+    const order: string[] = []
+    const noda = runtimeFor(defineApp({ plugins: [], runners: { background: recordingRunner(order) } }))
+
+    const host = await noda.mount({ tag: 'tanstack' }, { role: 'server', signals: [] })
+
+    expect(host).toEqual({ tag: 'tanstack' })
+    expect(noda.role).toBe('server')
+    // The runner is open so the process can enqueue; nothing takes work off it.
+    expect(order).toEqual(['start runner'])
+    await noda.close()
+  })
+
+  it('agrees with another entry point that chose the same role', async () => {
+    // Both halves of a dev server touch one runtime — the plugin that attaches
+    // sockets and the framework entry that mounts the handler. They must agree,
+    // and before `role` existed on mount they could not: mount was always
+    // combined, so pairing it with a non-consuming `start()` was a conflict the
+    // runtime refused and the app could not run split at all.
+    const noda = runtimeFor(defineApp({ plugins: [], runners: { background: recordingRunner([]) } }))
+
+    await noda.start()
+    await noda.mount({ tag: 'host' }, { role: 'server', signals: [] })
+
+    expect(noda.role).toBe('server')
+    await noda.close()
+  })
+
+  it('still refuses two entry points that disagree', async () => {
+    const noda = runtimeFor(defineApp({ plugins: [], runners: { background: recordingRunner([]) } }))
+
+    await noda.start()
+    await expect(noda.mount({ tag: 'host' }, { signals: [] })).rejects.toThrow(
+      /already started as server .* cannot also start as combined/,
+    )
+    await noda.close()
+  })
+})

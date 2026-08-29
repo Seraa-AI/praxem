@@ -96,6 +96,12 @@ offers. With `projection: 'on-commit'` this is observable in memory — an actio
 that writes and then throws publishes projections for writes that were rolled
 back, repaired by invalidations arriving behind them.
 
+Measured rather than argued, now that the store is real: `todos.execute` took
+**24.5 seconds** in the worker. A runner spanning the invocation would have held
+a Postgres connection for all of it — past Prisma's five-second interactive
+transaction timeout, and pinning a connection under any concurrency. That is the
+case for moving the boundary, in one number.
+
 The execution-state design is decided: state is a log with a reduction and the
 journal replaces `IdempotencyStore` as a port. The publication boundary remains
 an implementation gate, not a solved consequence: publication must tail the

@@ -82,9 +82,22 @@ the one that quietly diverged would be the one nobody runs — the same defect t
 `redis(url ?? null)` switch exists to refuse. Without `DATABASE_URL` the app
 fails at boot and says what to start.
 
-With `REDIS_URL` set, `pnpm --filter todo-start worker:dev` runs a second
-process that consumes jobs. Same app graph, same storage, one verb of
-difference.
+With `REDIS_URL` set the app can run split — a web process that serves and
+enqueues, and a worker that consumes:
+
+```bash
+NODA_SPLIT=1 pnpm --filter todo-start dev    # serves, consumes nothing
+pnpm --filter todo-start worker:dev          # consumes, serves nothing
+pnpm --filter todo-start prove:split         # checks the claim
+```
+
+Same app graph, same storage, same runtime; one verb of difference at the entry
+point. `prove:split` is a client of the *web* process that schedules work and
+waits for the projection — so a transition it observes has crossed a process
+boundary through the Redis backplane. The last run: the web process logged
+`todos.create` and `todos.schedule` and no job executions at all, the worker
+logged a 24.5-second `todos.execute`, and the client saw
+`pending -> running -> completed`.
 
 ## What a plugin looks like
 

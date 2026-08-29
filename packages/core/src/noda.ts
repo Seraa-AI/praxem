@@ -270,6 +270,20 @@ export interface ConsumerOptions {
 export interface MountOptions extends ConsumerOptions {
   /** Process signals that close the mounted runtime. Defaults to SIGTERM and SIGINT. */
   signals?: readonly ShutdownSignal[]
+  /**
+   * What this process is, when a framework owns the loop.
+   *
+   * `combined` — the default and the day-one shape — serves and runs its own
+   * scheduled work. `server` serves and consumes nothing, which is what the web
+   * half of a split deployment wants.
+   *
+   * Without this an embedded host could only ever be combined, which is the
+   * same hole `startCombined()` filled for `start()`: a framework entry in a
+   * split deployment had no way to say it does not consume, and pairing it with
+   * a `start()` elsewhere in the same process is a role conflict the runtime
+   * refuses.
+   */
+  role?: Extract<ProcessRole, 'combined' | 'server'>
 }
 
 const REGISTRY = '__noda_runtimes__'
@@ -633,7 +647,9 @@ export function createNoda(options: NodaOptions): Noda {
       }
 
       try {
-        await noda.startCombined(mountOptions)
+        await (mountOptions.role === 'server'
+          ? noda.start(mountOptions)
+          : noda.startCombined(mountOptions))
         return host
       } catch (error) {
         detachMountedSignals()

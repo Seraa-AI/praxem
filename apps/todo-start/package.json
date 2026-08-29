@@ -14,7 +14,8 @@
     "worker": "node dist/worker/worker.js",
     "worker:dev": "tsx src/server/worker.ts",
     "db:push": "prisma db push",
-    "postinstall": "prisma generate"
+    "postinstall": "prisma generate",
+    "prove:split": "tsx prove-split.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.41",
