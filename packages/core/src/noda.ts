@@ -36,6 +36,15 @@ export interface Storage {
    * stores answer, which is where a database-backed runner already lives.
    */
   transactions?: TransactionRunner
+  /**
+   * Open connections this storage needs. Called by `Noda.start()`, before any
+   * plugin hook, so a plugin that reaches for a store finds one that works.
+   *
+   * Where a storage that cannot be reached fails the boot rather than the first
+   * request — which is the difference between a deploy that does not come up
+   * and one that comes up broken.
+   */
+  start?(): Promise<void>
   /** Release connections this storage opened. Called by `Noda.close()`. */
   close?(): Promise<void>
 }
@@ -244,6 +253,9 @@ export function createNoda(options: NodaOptions): Noda {
     async start() {
       if (closing || closed) throw new Error('Cannot start a Noda runtime after close() has begun.')
       try {
+        // Framework ports first: a plugin's hook may use a store, and a store
+        // that is not connected yet would fail it for no reason it can see.
+        await storage.start?.()
         await lifecycle.start(runtime, hooks, (error, name) =>
           warn(
             `Rolling back "${name}" failed: ${error instanceof Error ? error.message : String(error)}`,

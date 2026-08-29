@@ -96,6 +96,7 @@ export type { BoundStore, Change, ResourceStore, StoreRecord, StoreRegistry } fr
 // Threads (brief §6)
 export { nullThreadWriter } from './thread'
 export type {
+  ResumeFacts,
   Thread,
   ThreadMessage,
   ThreadStore,

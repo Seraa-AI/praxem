@@ -2926,3 +2926,46 @@ describe('Lifecycle', () => {
     await noda.close()
   })
 })
+
+describe('Storage lifecycle', () => {
+  it('opens storage before any plugin hook runs', async () => {
+    const order: string[] = []
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [
+          definePlugin({
+            id: 'needs-storage',
+            onStart: () => void order.push('plugin'),
+          }),
+        ],
+      }),
+      singleton: false,
+      onWarning: () => {},
+      storage: { ...memoryStorage(), start: async () => void order.push('storage') },
+    })
+
+    await noda.start()
+    // A plugin reaching for a store must not find an unconnected one.
+    expect(order).toEqual(['storage', 'plugin'])
+    await noda.close()
+  })
+
+  it('fails the boot when storage cannot be opened', async () => {
+    const noda = createNoda({
+      app: defineApp({ plugins: [] }),
+      singleton: false,
+      onWarning: () => {},
+      storage: {
+        ...memoryStorage(),
+        start: async () => {
+          throw new Error('redis unreachable')
+        },
+      },
+    })
+
+    // Better than coming up and failing the first request: a deploy that does
+    // not start is visible, one that starts broken is not.
+    await expect(noda.start()).rejects.toThrow(/redis unreachable/)
+    expect(noda.running).toBe(false)
+  })
+})
