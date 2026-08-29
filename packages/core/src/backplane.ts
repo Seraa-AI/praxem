@@ -6,9 +6,22 @@ import type { Thread, ThreadStore } from './thread'
  * Distribution for live projections. One process uses the in-memory
  * implementation; multiple processes use a Redis-backed one (brief §14).
  */
+/**
+ * What a control topic carries: one process asking another to act on a thread
+ * it is running. Never sent to a client, and never written to a log.
+ */
+export type ControlMessage = { t: 'thread.cancel'; threadId: string; reason?: string }
+
+/**
+ * The backplane distributes to other processes, and what needs distributing is
+ * not only what a client sees. A cancellation has to reach the process holding
+ * the turn, which is exactly the same problem as reaching a browser.
+ */
+export type BackplaneMessage = ServerFrame | ControlMessage
+
 export interface Backplane {
-  publish(topic: Topic, frame: ServerFrame): Promise<void>
-  subscribe(topic: Topic, handler: (frame: ServerFrame) => void): Promise<Subscription>
+  publish(topic: Topic, message: BackplaneMessage): Promise<void>
+  subscribe(topic: Topic, handler: (message: BackplaneMessage) => void): Promise<Subscription>
 }
 
 export interface Subscription {
@@ -16,7 +29,7 @@ export interface Subscription {
 }
 
 export function createMemoryBackplane(): Backplane {
-  const handlers = new Map<Topic, Set<(frame: ServerFrame) => void>>()
+  const handlers = new Map<Topic, Set<(message: BackplaneMessage) => void>>()
 
   return {
     async publish(topic, frame) {

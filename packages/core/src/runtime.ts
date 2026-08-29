@@ -3,7 +3,7 @@ import type { Action, ActionEffect } from './action'
 import type { Resource, ResourceListInput, ResourceListResult } from './resource'
 import { chainMiddleware } from './middleware'
 import type { InvocationMeta, Middleware, MiddlewareContext } from './middleware'
-import type { Backplane, Subscription } from './backplane'
+import type { Backplane, BackplaneMessage, Subscription } from './backplane'
 import type { App, AnyPlugin } from './plugin'
 import type { PartRecord } from './part'
 import { baseContext } from './context'
@@ -981,11 +981,11 @@ export class Runtime {
     return this.projections.drain()
   }
 
-  publish(topic: Topic, frame: ServerFrame): Promise<void> {
-    return this.options.backplane.publish(topic, frame)
+  publish(topic: Topic, message: BackplaneMessage): Promise<void> {
+    return this.options.backplane.publish(topic, message)
   }
 
-  subscribe(topic: Topic, handler: (frame: ServerFrame) => void): Promise<Subscription> {
+  subscribe(topic: Topic, handler: (message: BackplaneMessage) => void): Promise<Subscription> {
     return this.options.backplane.subscribe(topic, handler)
   }
 

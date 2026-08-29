@@ -159,6 +159,17 @@ function buildApp() {
           throw new Error('nope')
         },
       }),
+      // Runs until the invocation's signal is aborted — how a turn that is
+      // still in flight is held still long enough to be cancelled.
+      forever: action.with(threadContext(parts))({
+        execute: async (_input, ctx) => {
+          await ctx.thread.write(parts.progress({ step: 1 }))
+          await new Promise((_resolve, reject) => {
+            ctx.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+          })
+          return { done: true }
+        },
+      }),
       // What answers a message carrying no command. An ordinary action, which
       // is the whole point: it is validated, wrapped and committed like any
       // other.
@@ -240,6 +251,7 @@ describe('actions', () => {
       { id: 'notes.boom', describe: undefined, effect: 'mutate' },
       { id: 'notes.peek', describe: undefined, effect: 'read' },
       { id: 'notes.markThenFail', describe: undefined, effect: 'mutate' },
+      { id: 'notes.forever', describe: undefined, effect: 'mutate' },
       { id: 'notes.reply', describe: undefined, effect: 'mutate' },
     ])
   })
@@ -1506,9 +1518,9 @@ describe('commit-safe delivery', () => {
       app: buildApp(),
       threads: createMemoryThreadStore(),
       backplane: {
-        publish: async (_topic, frame) => {
+        publish: async (_topic, message) => {
           if (broken) throw new Error('backplane down')
-          delivered.push(frame)
+          if (message.t !== 'thread.cancel') delivered.push(message)
         },
         subscribe: createMemoryBackplane().subscribe,
       },
@@ -3120,5 +3132,101 @@ describe('Storage lifecycle', () => {
     // not start is visible, one that starts broken is not.
     await expect(noda.start()).rejects.toThrow(/redis unreachable/)
     expect(noda.running).toBe(false)
+  })
+})
+
+describe('Cancellation across processes', () => {
+  /**
+   * Two runtimes over one backplane and one thread store — a web instance and a
+   * worker. The stop arrives at the instance that is *not* running the turn,
+   * which is the arrangement from the moment a worker leaves the web process.
+   */
+  function twoProcesses() {
+    const backplane = createMemoryBackplane()
+    const threads = createMemoryThreadStore()
+    const build = () => createRuntime({ app: buildApp(), backplane, threads, onWarning: () => {} })
+
+    const worker = build()
+    const web = build()
+    return {
+      worker: { runtime: worker, threads: createThreadRuntime(worker) },
+      web: { runtime: web, threads: createThreadRuntime(web) },
+    }
+  }
+
+  const started = async (runtime: Runtime, threadId: string) =>
+    vi.waitFor(async () => {
+      const events = await runtime.threadStore.readFrom(threadId)
+      expect(events.some(({ event }) => event.type === 'message.part')).toBe(true)
+    })
+
+  it('stops a turn running in another process', async () => {
+    const { worker, web } = twoProcesses()
+
+    const running = worker.threads.send({
+      threadId: 'thread_remote',
+      principal,
+      message: { parts: [{ type: 'command', action: 'notes.forever', input: {} }] },
+    })
+    await started(worker.runtime, 'thread_remote')
+
+    // The web instance holds no turn for this thread in its own map. Before
+    // cancellation crossed the backplane this stopped nothing, silently.
+    await expect(web.threads.stop({ threadId: 'thread_remote', principal })).resolves.toBe(false)
+    await running
+
+    const events = await web.runtime.threadStore.readFrom('thread_remote')
+    const statuses = events.flatMap(({ event }) =>
+      event.type === 'message.part' && event.part.name === 'action'
+        ? [(event.part.data as { status: string }).status]
+        : [],
+    )
+    expect(statuses.at(-1)).toBe('failed')
+  })
+
+  it('reaches only the thread it names', async () => {
+    const { worker, web } = twoProcesses()
+
+    const running = worker.threads.send({
+      threadId: 'thread_untouched',
+      principal,
+      message: { parts: [{ type: 'command', action: 'notes.forever', input: {} }] },
+    })
+    await started(worker.runtime, 'thread_untouched')
+
+    await web.threads.stop({ threadId: 'thread_elsewhere', principal })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    const events = await web.runtime.threadStore.readFrom('thread_untouched')
+    expect(events.some(({ event }) => event.type === 'message.failed')).toBe(false)
+
+    await web.threads.stop({ threadId: 'thread_untouched', principal })
+    await running
+  })
+
+  it('never lets a client observe the control plane', async () => {
+    const { web } = twoProcesses()
+    const frames: ServerFrame[] = []
+    const session = createSession({
+      runtime: web.runtime,
+      threads: web.threads,
+      principal,
+      send: (frame) => frames.push(frame),
+    })
+
+    // Not a policy decision: a control topic carries instructions between
+    // processes, and joining it would reveal when work is cancelled and by whom.
+    await session.handle({
+      t: 'topic.join',
+      topic: web.runtime.topics.control('thread_control'),
+    })
+
+    expect(frames).toEqual([
+      {
+        t: 'error',
+        code: 'forbidden',
+        message: 'Not allowed to observe "control/thread/thread_control"',
+      },
+    ])
   })
 })

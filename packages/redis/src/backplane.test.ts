@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import type { ServerFrame } from '@noda/protocol'
+import type { BackplaneMessage } from '@noda/core'
 import { createRedisBackplane } from './backplane'
 import { connect, keyspace, type RedisClient } from './client'
 
@@ -107,7 +108,7 @@ it('cleans up every waiter when the shared Redis subscription fails', async () =
 describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis backplane', () => {
   it('delivers a published frame to a subscriber', async () => {
     const plane = backplane()
-    const received: ServerFrame[] = []
+    const received: BackplaneMessage[] = []
     const subscription = await plane.subscribe('todo/1', (f) => void received.push(f))
 
     await plane.publish('todo/1', frame('todo_1'))
@@ -119,7 +120,7 @@ describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis backplane', () => {
 
   it('does not lose a frame published immediately after subscribing', async () => {
     const plane = backplane()
-    const received: ServerFrame[] = []
+    const received: BackplaneMessage[] = []
 
     // `subscribe` must be settled before it returns, or this publish lands
     // while the subscription is still in flight and is dropped — the same race
@@ -133,8 +134,8 @@ describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis backplane', () => {
 
   it('gives every subscriber to one topic the frame, over one subscription', async () => {
     const plane = backplane()
-    const a: ServerFrame[] = []
-    const b: ServerFrame[] = []
+    const a: BackplaneMessage[] = []
+    const b: BackplaneMessage[] = []
 
     const first = await plane.subscribe('todo/3', (f) => void a.push(f))
     const second = await plane.subscribe('todo/3', (f) => void b.push(f))
@@ -153,7 +154,7 @@ describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis backplane', () => {
 
   it('stops delivering after the last subscription closes', async () => {
     const plane = backplane()
-    const received: ServerFrame[] = []
+    const received: BackplaneMessage[] = []
     const subscription = await plane.subscribe('todo/4', (f) => void received.push(f))
 
     subscription.close()
@@ -166,7 +167,7 @@ describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis backplane', () => {
   it('keeps delivering to the others when one handler throws', async () => {
     const errors: unknown[] = []
     const plane = backplane((error) => void errors.push(error))
-    const received: ServerFrame[] = []
+    const received: BackplaneMessage[] = []
 
     const bad = await plane.subscribe('todo/5', () => {
       throw new Error('renderer blew up')
@@ -189,7 +190,7 @@ describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis backplane', () => {
       onError: (error) => void errors.push(error),
     })
 
-    const received: ServerFrame[] = []
+    const received: BackplaneMessage[] = []
     const subscription = await plane.subscribe('todo/6', (f) => void received.push(f))
 
     await publisher.publish(key('topic', 'todo/6'), 'not json')

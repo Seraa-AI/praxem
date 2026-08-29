@@ -272,6 +272,24 @@ export class ThreadRuntime {
     // Identified by the message it is producing rather than by its thread, so
     // clearing it later cannot clear somebody else's.
     state.active = { invocationId: assistantMessageId, controller }
+
+    // Listening only while a turn is running here. A process that holds no turn
+    // for this thread has nothing to cancel, and subscribing anyway would put
+    // every instance on every thread's control topic.
+    const control = await this.runtime.subscribe(
+      this.runtime.topics.control(threadId),
+      (message) => {
+        if (message.t !== 'thread.cancel') return
+        // Whoever published it already decided the caller may stop this thread.
+        // A control topic is reachable only by processes, and re-checking here
+        // would need a principal that was never serialized onto the message.
+        state.generation += 1
+        state.active?.controller.abort(new Error(message.reason ?? 'Stopped by user'))
+        state.active = undefined
+        void this.publishStatus(threadId)
+      },
+    )
+
     await this.publishStatus(threadId)
 
     try {
@@ -338,6 +356,7 @@ export class ThreadRuntime {
       // would clear whichever turn happened to be running by then — after which
       // `stop` has nothing to cancel and the work runs on regardless.
       if (state.active?.invocationId === assistantMessageId) state.active = undefined
+      control.close()
       await this.publishStatus(threadId)
     }
 
@@ -370,18 +389,32 @@ export class ThreadRuntime {
     }
 
     const state = this.turns.get(input.threadId)
+
+    // Read before publishing. A backplane that delivers synchronously hands the
+    // message straight back to this process, which clears the active turn — and
+    // then the answer to "was anything running" would be no, because we had
+    // just stopped it ourselves.
+    const wasRunning = Boolean(state?.active)
+
+    // Published, not only applied here. The turn may be running in another
+    // process — a worker that took the job — and a stop that reached into this
+    // process's own map would silently do nothing, which is the failure that
+    // arrives the day the worker moves out of the web process.
+    await this.runtime.publish(this.runtime.topics.control(input.threadId), {
+      t: 'thread.cancel',
+      threadId: input.threadId,
+    })
+
     if (!state) return false
 
-    // Bumping the generation stops what is queued as well as what is running.
-    // Cancelling only the running turn would look, from the outside, like stop
-    // did nothing — the next queued turn would start immediately.
+    // Applied locally as well, because the subscription exists only while a
+    // turn is running here — and a stop must also cancel turns that are queued
+    // and have subscribed to nothing yet.
     state.generation += 1
-
-    const active = state.active
-    active?.controller.abort(new Error('Stopped by user'))
+    state.active?.controller.abort(new Error('Stopped by user'))
     state.active = undefined
     await this.publishStatus(input.threadId)
-    return Boolean(active)
+    return wasRunning
   }
 
   private async writeUserMessage(threadId: string, message: OutboundMessage): Promise<string> {
