@@ -27,14 +27,17 @@ beforeAll(async () => {
 })
 
 afterEach(async () => {
-  if (reachable) await client.flushdb()
+  if (reachable) {
+    const keys = await client.keys('noda:test_thread_store:*')
+    if (keys.length > 0) await client.del(...keys)
+  }
 })
 
 afterAll(async () => {
   if (client) await client.quit().catch(() => {})
 })
 
-const store = () => createRedisThreadStore(client, { key: keyspace('test') })
+const store = () => createRedisThreadStore(client, { key: keyspace('test_thread_store') })
 
 describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis thread store', () => {
   it('round-trips a thread record', async () => {

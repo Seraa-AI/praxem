@@ -14,14 +14,15 @@ beforeAll(async () => {
 })
 
 afterEach(async () => {
-  await client.flushdb()
+  const keys = await client.keys('noda:test_durability:*')
+  if (keys.length > 0) await client.del(...keys)
 })
 
 afterAll(async () => {
   await client.quit().catch(() => {})
 })
 
-const key = keyspace('test')
+const key = keyspace('test_durability')
 const record = (id: string): ProjectionRecord => ({
   id,
   topic: `todo/${id}`,

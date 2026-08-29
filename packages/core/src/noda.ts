@@ -44,7 +44,7 @@ export interface Storage {
    * request — which is the difference between a deploy that does not come up
    * and one that comes up broken.
    */
-  start?(): Promise<void>
+  start?(signal?: AbortSignal): Promise<void>
   /** Release connections this storage opened. Called by `Noda.close()`. */
   close?(): Promise<void>
 }
@@ -208,13 +208,6 @@ export function createNoda(options: NodaOptions): Noda {
       : {}),
   })
 
-  queue = typeof options.jobs === 'function' ? options.jobs(runtime) : options.jobs
-
-  // A delivery that failed would otherwise stay pending until some unrelated
-  // invocation happened past it. The retry loop is what makes the outbox a
-  // guarantee rather than an intention.
-  if (options.projectionRetryMs !== 0) runtime.startProjectionRetries(options.projectionRetryMs)
-
   const resolvePrincipal = options.principal ?? (() => ({ orgId: 'default' }))
 
   const routes = createRouteHandlers(runtime, {
@@ -226,7 +219,10 @@ export function createNoda(options: NodaOptions): Noda {
   const lifecycle = new Lifecycle()
   let closing = false
   let closed = false
+  let startPromise: Promise<void> | undefined
+  let storageStartPromise: Promise<void> | undefined
   let closePromise: Promise<void> | undefined
+  const storageStartup = new AbortController()
 
   // The app's hooks wrap every plugin's, the same nesting its middleware
   // already has: the outer thing opens first and closes last.
@@ -250,38 +246,67 @@ export function createNoda(options: NodaOptions): Noda {
     get running() {
       return lifecycle.running
     },
-    async start() {
-      if (closing || closed) throw new Error('Cannot start a Noda runtime after close() has begun.')
-      try {
-        // Framework ports first: a plugin's hook may use a store, and a store
-        // that is not connected yet would fail it for no reason it can see.
-        await storage.start?.()
-        await lifecycle.start(runtime, hooks, (error, name) =>
-          warn(
-            `Rolling back "${name}" failed: ${error instanceof Error ? error.message : String(error)}`,
-            {},
-          ),
-        )
-      } catch (error) {
-        // Queue workers and projection retries are owned by Noda rather than a
-        // plugin hook. A failed boot is terminal and must release those too.
-        await noda
-          .close()
-          .catch((closeError) =>
+    start() {
+      if (closing || closed)
+        return Promise.reject(new Error('Cannot start a Noda runtime after close() has begun.'))
+      if (startPromise) return startPromise
+
+      startPromise = (async () => {
+        try {
+          // Framework ports first: a plugin's hook may use a store, and a store
+          // that is not connected yet would fail it for no reason it can see.
+          storageStartPromise ??= Promise.resolve(storage.start?.(storageStartup.signal))
+          await storageStartPromise
+          if (closing) throw new Error('Startup was stopped while storage was opening.')
+
+          // These own workers and timers, so construction must not start them:
+          // importing an application is not a lifecycle event. Storage comes
+          // first because either facility may use it.
+          queue ??= typeof options.jobs === 'function' ? options.jobs(runtime) : options.jobs
+          if (options.projectionRetryMs !== 0)
+            runtime.startProjectionRetries(options.projectionRetryMs)
+
+          await lifecycle.start(runtime, hooks, (error, name) =>
             warn(
-              `Cleanup after failed startup also failed: ${closeError instanceof Error ? closeError.message : String(closeError)}`,
+              `Rolling back "${name}" failed: ${error instanceof Error ? error.message : String(error)}`,
               {},
             ),
           )
-        throw error
-      }
+        } catch (error) {
+          // Queue workers and projection retries are owned by Noda rather than a
+          // plugin hook. A failed boot is terminal and must release those too.
+          await noda
+            .close()
+            .catch((closeError) =>
+              warn(
+                `Cleanup after failed startup also failed: ${closeError instanceof Error ? closeError.message : String(closeError)}`,
+                {},
+              ),
+            )
+          throw error
+        }
+      })()
+      return startPromise
     },
     close() {
       if (closePromise) return closePromise
       closing = true
+      storageStartup.abort(new Error('Noda is closing'))
       if (key !== false) cacheFor().delete(key)
 
       closePromise = (async () => {
+        // Storage startup is outside plugin hooks because plugins depend on it.
+        // If close races it, wait for that acquisition to settle before trying
+        // to release the connection, and never let startup continue into hooks.
+        if (storageStartPromise) {
+          try {
+            await storageStartPromise
+          } catch {
+            // A failed acquisition is still followed by close: a Redis start
+            // may have opened one of its two connections before the other failed.
+          }
+        }
+
         // Plugins release what they hold before the ports they hold it through
         // are closed, or a hook's last write goes to a connection already gone.
         await lifecycle.stop(runtime, (error, name) =>

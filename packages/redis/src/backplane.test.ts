@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { EventEmitter } from 'node:events'
 import type { ServerFrame } from '@noda/protocol'
 import { createRedisBackplane } from './backplane'
 import { connect, keyspace, type RedisClient } from './client'
@@ -43,6 +44,36 @@ const frame = (id: string): ServerFrame => ({
 const eventually = async (check: () => boolean) => {
   await vi.waitFor(() => expect(check()).toBe(true), { timeout: 2000, interval: 10 })
 }
+
+it('makes every local subscriber wait for the shared Redis subscription', async () => {
+  let release!: () => void
+  const subscribed = new Promise<number>((resolve) => {
+    release = () => resolve(1)
+  })
+  const fakeSubscriber = Object.assign(new EventEmitter(), {
+    subscribe: vi.fn(() => subscribed),
+    unsubscribe: vi.fn(async () => 0),
+  }) as unknown as RedisClient
+  const fakePublisher = { publish: vi.fn(async () => 1) } as unknown as RedisClient
+  const plane = createRedisBackplane(fakePublisher, fakeSubscriber, {
+    key: keyspace('shared-readiness'),
+  })
+
+  const first = plane.subscribe('todo/shared', () => {})
+  const second = plane.subscribe('todo/shared', () => {})
+  let secondReady = false
+  void second.then(() => {
+    secondReady = true
+  })
+  await Promise.resolve()
+  expect(secondReady).toBe(false)
+  await vi.waitFor(() => expect(fakeSubscriber.subscribe).toHaveBeenCalledTimes(1))
+
+  release()
+  const subscriptions = await Promise.all([first, second])
+  expect(secondReady).toBe(true)
+  for (const subscription of subscriptions) subscription.close()
+})
 
 describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis backplane', () => {
   it('delivers a published frame to a subscriber', async () => {

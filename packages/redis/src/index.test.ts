@@ -5,6 +5,13 @@ import { redis } from './index'
 const url = process.env.NODA_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379'
 
 describe('redis storage', () => {
+  it('does not connect a URL-owned client until readiness is requested', async () => {
+    const connection = connect(url)
+    expect(connection.client.status).toBe('wait')
+    await connection.ready()
+    await connection.client.quit()
+  })
+
   it('runs in memory when asked for nothing', async () => {
     const storage = redis(null)
 

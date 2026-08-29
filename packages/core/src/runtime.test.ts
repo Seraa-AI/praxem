@@ -2132,6 +2132,8 @@ describe('createNoda', () => {
       },
     })
 
+    expect(seen).toHaveLength(0)
+    await noda.start()
     expect(seen).toHaveLength(1)
     expect(seen[0]).toBe(noda.runtime)
 
@@ -2228,6 +2230,7 @@ describe('createNoda', () => {
       projectionRetryMs: 5,
     })
 
+    await noda.start()
     await noda.runtime.invoke('notes.create', { title: 'retried' }, { principal })
 
     // Nothing else calls the runtime: the loop is what gets this delivered.
@@ -2247,6 +2250,7 @@ describe('createNoda', () => {
       jobs: () => ({ enqueue: async () => 'job_1', close: async () => void closed.push('jobs') }),
     })
 
+    await noda.start()
     await noda.close()
     expect(closed).toEqual(['jobs', 'storage'])
 
@@ -2763,6 +2767,74 @@ describe('Lifecycle', () => {
     await noda.close()
   })
 
+  it('starts storage once and includes it in the shared readiness barrier', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let starts = 0
+    const storage: Storage = {
+      ...memoryStorage(),
+      start: async () => {
+        starts += 1
+        await gate
+      },
+    }
+    const noda = createNoda({
+      app: defineApp({ plugins: [] }),
+      storage,
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    const first = noda.start()
+    const second = noda.start()
+    expect(starts).toBe(1)
+    release()
+    await Promise.all([first, second])
+    expect(starts).toBe(1)
+    await noda.close()
+  })
+
+  it('aborts storage startup and never enters plugin hooks when close races it', async () => {
+    const events: string[] = []
+    const storage: Storage = {
+      ...memoryStorage(),
+      start: (signal) =>
+        new Promise<void>((_resolve, reject) => {
+          signal?.addEventListener(
+            'abort',
+            () => {
+              events.push('storage:aborted')
+              reject(signal.reason)
+            },
+            { once: true },
+          )
+        }),
+      close: async () => void events.push('storage:closed'),
+    }
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [
+          definePlugin({
+            id: 'must-not-start',
+            onStart: () => void events.push('plugin:started'),
+          }),
+        ],
+      }),
+      storage,
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    const starting = noda.start()
+    const closing = noda.close()
+    await expect(starting).rejects.toThrow(/closing/i)
+    await closing
+    expect(events).toEqual(['storage:aborted', 'storage:closed'])
+    expect(noda.running).toBe(false)
+  })
+
   it('waits for an in-flight start to unwind before close completes', async () => {
     let release!: () => void
     let entered!: () => void
@@ -2837,6 +2909,7 @@ describe('Lifecycle', () => {
       } as JobQueue,
     })
 
+    await noda.start()
     const first = noda.close()
     const second = noda.close()
     let closed = false

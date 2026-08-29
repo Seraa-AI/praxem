@@ -1,4 +1,6 @@
 import { attachNodeSockets } from '@noda/node-ws'
+import type { IncomingMessage } from 'node:http'
+import type { Duplex } from 'node:stream'
 import type { Plugin } from 'vite'
 import { noda } from './runtime'
 
@@ -14,9 +16,12 @@ import { noda } from './runtime'
 export function nodaServer(): Plugin {
   let sockets: ReturnType<typeof attachNodeSockets> | undefined
   let shutdown: Promise<void> | undefined
+  let detachUpgrade: (() => void) | undefined
 
   const close = () => {
     if (shutdown) return shutdown
+    detachUpgrade?.()
+    detachUpgrade = undefined
     sockets?.close()
     sockets = undefined
     shutdown = noda.close()
@@ -37,13 +42,16 @@ export function nodaServer(): Plugin {
       // agree about who is asking — they did not when this passed its own.
       const adapter = attachNodeSockets(noda)
       sockets = adapter
-
-      server.httpServer?.on('upgrade', (request, socket, head) => {
-        const url = new URL(request.url ?? '/', 'http://localhost')
-        // Leave Vite's HMR socket alone.
-        if (url.pathname !== adapter.path) return
-        adapter.handleUpgrade(request, socket, head)
-      })
+      const http = server.httpServer
+      if (http) {
+        const upgrade = (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+          const url = new URL(request.url ?? '/', 'http://localhost')
+          if (url.pathname !== adapter.path) return
+          adapter.handleUpgrade(request, socket, head)
+        }
+        http.on('upgrade', upgrade)
+        detachUpgrade = () => http.off('upgrade', upgrade)
+      }
     },
     // Vite invokes the bundler close hook during dev-server shutdown. Closing
     // here matters because waiting for the HTTP server's `close` event can be a

@@ -18,7 +18,7 @@ export interface Connection {
    * so nothing runs before Redis is reachable — and a Redis that is not
    * reachable fails the boot rather than the first request.
    */
-  ready: () => Promise<void>
+  ready: (signal?: AbortSignal) => Promise<void>
   /**
    * Whether closing the storage should close this client.
    *
@@ -38,36 +38,56 @@ export interface ConnectionOptions {
 
 export function connect(source: string | RedisClient, options: ConnectionOptions = {}): Connection {
   if (typeof source !== 'string') {
-    return { client: source, owned: false, ready: () => ready(source) }
+    return { client: source, owned: false, ready: (signal) => ready(source, signal) }
   }
 
   const client = new Redis(source, {
+    ...options.redisOptions,
+    // Construction is not startup. Noda.start() owns the connection boundary,
+    // so merely importing a composition root must not open a socket.
+    lazyConnect: true,
     // Fail an operation rather than queue it forever. The alternative is a
     // thread write that never resolves and a request that never answers,
     // which reads as a hang rather than as a broken Redis.
     enableOfflineQueue: false,
     maxRetriesPerRequest: 2,
-    ...options.redisOptions,
   })
 
-  return { client, owned: true, ready: () => ready(client) }
+  return { client, owned: true, ready: (signal) => ready(client, signal) }
 }
 
-function ready(client: RedisClient): Promise<void> {
+function ready(client: RedisClient, signal?: AbortSignal): Promise<void> {
   if (client.status === 'ready') return Promise.resolve()
+  if (signal?.aborted) return Promise.reject(signal.reason)
 
   return new Promise((resolve, reject) => {
+    let settled = false
     const settle = (error?: unknown) => {
+      if (settled) return
+      settled = true
       client.off('ready', onReady)
       client.off('error', onError)
+      client.off('end', onEnd)
+      signal?.removeEventListener('abort', onAbort)
       if (error) reject(error)
       else resolve()
     }
     const onReady = () => settle()
     const onError = (error: unknown) => settle(error)
+    const onEnd = () => settle(new Error('Redis connection ended before becoming ready'))
+    const onAbort = () => settle(signal?.reason ?? new Error('Redis startup was aborted'))
 
     client.once('ready', onReady)
     client.once('error', onError)
+    client.once('end', onEnd)
+    signal?.addEventListener('abort', onAbort, { once: true })
+
+    if (client.status === 'wait' || client.status === 'end') {
+      void client.connect().catch(settle)
+    }
+    // Close the check/listen race: EventEmitter delivery is synchronous, so
+    // readiness may have changed between the check above and listener setup.
+    if (client.status === 'ready') settle()
   })
 }
 

@@ -43,7 +43,23 @@ export function createRedisBackplane(
    * subscription per tab per topic, and Redis counts those.
    */
   const handlers = new Map<string, Set<(frame: ServerFrame) => void>>()
+  const operations = new Map<string, Promise<void>>()
   let listening = false
+
+  const serialize = (channel: string, operation: () => Promise<unknown>): Promise<void> => {
+    const previous = operations.get(channel) ?? Promise.resolve()
+    const next = previous
+      .catch(() => {})
+      .then(operation)
+      .then(() => undefined)
+    operations.set(channel, next)
+    void next
+      .finally(() => {
+        if (operations.get(channel) === next) operations.delete(channel)
+      })
+      .catch(() => {})
+    return next
+  }
 
   const listen = () => {
     if (listening) return
@@ -93,7 +109,22 @@ export function createRedisBackplane(
       // subscribing does not lose the message to a subscription still in
       // flight. That race is the one the thread join boundary exists to close,
       // and it must not reappear one layer down.
-      if (!existing) await subscriber.subscribe(channel)
+      if (!existing) {
+        try {
+          // Serialized with unsubscribe too. Without that, a last listener can
+          // leave while a new first listener joins and the old UNSUBSCRIBE may
+          // land after the new SUBSCRIBE, silently cutting the new listener off.
+          await serialize(channel, () => subscriber.subscribe(channel))
+        } catch (error) {
+          listeners.delete(handler)
+          if (listeners.size === 0) handlers.delete(channel)
+          throw error
+        }
+      } else {
+        // The first local listener installs the set before Redis acknowledges
+        // SUBSCRIBE. Every later listener must share that readiness barrier.
+        await operations.get(channel)
+      }
 
       let closed = false
       return {
@@ -108,7 +139,9 @@ export function createRedisBackplane(
           // Nothing here listens any more. Unsubscribing is fire-and-forget:
           // a failure leaves an idle subscription, which costs a little memory
           // and delivers to nobody.
-          void subscriber.unsubscribe(channel).catch((error) => onError(error, channel))
+          void serialize(channel, () => subscriber.unsubscribe(channel)).catch((error) =>
+            onError(error, channel),
+          )
         },
       }
     },
