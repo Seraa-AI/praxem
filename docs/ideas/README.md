@@ -24,6 +24,7 @@ Working architectural and product ideas. These are design inputs, not frozen spe
 - [Plugin registry and versioning](./noda-plugin-registry-and-versioning.md) — registry integrity, naming rules, a thread registry slot, and schema versioning for replayed logs.
 - [Thread protocol](./noda-thread-protocol.md) — owning the frames and the client state machine: tool calls as invocations, the quadratic text defect, live resource parts, and what an adapter is allowed to be.
 - [Thread definition migration](./noda-thread-definition-migration.md) — adds plugin-declared kinds of interactive work, separates definitions from instances, and migrates Todo without introducing a Workflow abstraction.
+- [A chat client that belongs to the application](./noda-chat-client.md) — borrowing the AI SDK's internals instead of depending on it, and the reactive thread that a transcript model cannot express.
 - [Streaming lessons](./noda-streaming-lessons.md) — what a production turn runtime and the AI SDK already know: the transport seam, chunk lifecycles, durable replay, and the failure modes that only appear in production.
 - [Client runtime](./noda-client-runtime.md) — scoped normalized state, race-free reconciliation, ordered threads, overlays, and recovery guarantees.
 - [Resource persistence and database schema](./noda-resource-persistence-and-schema.md) — define Resources once, derive ORM artifacts, use normal migrations, and verify deployed schema compatibility.
