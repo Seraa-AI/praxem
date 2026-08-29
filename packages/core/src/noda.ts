@@ -8,7 +8,8 @@ import type { IdempotencyStore } from './idempotency'
 import type { EnqueueOptions, Job, JobQueue } from './jobs'
 import { createMemoryOutbox } from './outbox'
 import type { Outbox } from './outbox'
-import type { App } from './plugin'
+import type { AnyPlugin, App } from './plugin'
+import { Lifecycle } from './lifecycle'
 import { createRuntime, Runtime } from './runtime'
 import type { RuntimeOptions } from './runtime'
 import type { ThreadStore } from './thread'
@@ -117,7 +118,23 @@ export interface Noda {
   readonly handler: (request: Request) => Promise<Response>
   /** The one principal resolver, for hosts that need it themselves. */
   principal(request: Request): Promise<Principal>
+  /**
+   * Run every `onStart` — the app's, then each plugin's — and open what they
+   * open.
+   *
+   * Separate from construction because a hook can be async and a constructor
+   * cannot: a plugin opening a pool needs somewhere to await, and a host needs
+   * somewhere to find out that it failed. Idempotent, so two entry points
+   * importing the same module get one running runtime.
+   *
+   * A failed start leaves nothing running: whatever had already started is
+   * stopped before the error is thrown.
+   */
+  start(): Promise<void>
+  /** Stop everything `start()` opened, then release the runtime's own ports. */
   close(): Promise<void>
+  /** Whether `start()` has completed. */
+  readonly running: boolean
 }
 
 const REGISTRY = '__noda_runtimes__'
@@ -197,6 +214,19 @@ export function createNoda(options: NodaOptions): Noda {
     ...(options.onError ? { onError: options.onError } : {}),
   })
 
+  const lifecycle = new Lifecycle()
+
+  // The app's hooks wrap every plugin's, the same nesting its middleware
+  // already has: the outer thing opens first and closes last.
+  const hooks = [
+    { name: `app`, onStart: options.app.onStart, onStop: options.app.onStop },
+    ...options.app.plugins.map((plugin: AnyPlugin) => ({
+      name: plugin.id,
+      onStart: plugin.onStart,
+      onStop: plugin.onStop,
+    })),
+  ]
+
   const noda: Noda = {
     runtime,
     threads: createThreadRuntime(runtime, {
@@ -205,8 +235,20 @@ export function createNoda(options: NodaOptions): Noda {
     routes,
     handler: routes.handler,
     principal: async (request) => resolvePrincipal(request),
+    get running() {
+      return lifecycle.running
+    },
+    start: () => lifecycle.start(runtime, hooks),
     async close() {
       if (key !== false) cacheFor().delete(key)
+      // Plugins release what they hold before the ports they hold it through
+      // are closed, or a hook's last write goes to a connection already gone.
+      await lifecycle.stop(runtime, (error, name) =>
+        warn(
+          `Stopping "${name}" failed: ${error instanceof Error ? error.message : String(error)}`,
+          {},
+        ),
+      )
       await runtime.close()
       await closeIfPossible(queue)
       await storage.close?.()

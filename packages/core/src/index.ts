@@ -140,6 +140,7 @@ export type {
 } from './runtime'
 
 export { createNoda, memoryStorage } from './noda'
+export type { LifecycleContext, LifecycleHooks } from './lifecycle'
 export type { Noda, NodaOptions, Storage } from './noda'
 
 export { createHttpHandler, createRouteHandlers } from './http'

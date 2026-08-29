@@ -14,7 +14,14 @@ import { noda } from './runtime'
 export function nodaServer(): Plugin {
   return {
     name: 'noda-websocket',
-    configureServer(server) {
+    async configureServer(server) {
+      // Opens whatever the app and its plugins declared, before the first
+      // request can arrive. A dev server is a host like any other: it is the
+      // thing that knows when the process is coming up and going down, so it
+      // is the thing that says so.
+      await noda.start()
+      server.httpServer?.on('close', () => void noda.close())
+
       // The runtime resolves the principal, so the socket and the HTTP surface
       // agree about who is asking — they did not when this passed its own.
       const sockets = attachNodeSockets(noda)

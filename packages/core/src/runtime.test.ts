@@ -2655,3 +2655,151 @@ describe('Provisional join boundary', () => {
     expect(new Set(cursors).size).toBe(cursors.length)
   })
 })
+
+describe('Lifecycle', () => {
+  const order: string[] = []
+
+  function plugin(id: string, hooks: { fail?: boolean } = {}) {
+    return definePlugin({
+      id,
+      actions: (action) => ({ noop: action({ effect: 'read', execute: async () => true }) }),
+      onStart: async () => {
+        if (hooks.fail) throw new Error(`${id} could not open`)
+        order.push(`start:${id}`)
+      },
+      onStop: async () => void order.push(`stop:${id}`),
+    })
+  }
+
+  beforeEach(() => {
+    order.length = 0
+  })
+
+  it('starts the app before its plugins and stops it after', async () => {
+    const app = defineApp({
+      plugins: [plugin('one'), plugin('two')],
+      onStart: async () => void order.push('start:app'),
+      onStop: async () => void order.push('stop:app'),
+    })
+
+    const noda = createNoda({ app, singleton: false, onWarning: () => {} })
+    expect(noda.running).toBe(false)
+
+    await noda.start()
+    expect(noda.running).toBe(true)
+    await noda.close()
+
+    // Outer opens first and closes last, the same nesting the app's middleware
+    // already has.
+    expect(order).toEqual([
+      'start:app',
+      'start:one',
+      'start:two',
+      'stop:two',
+      'stop:one',
+      'stop:app',
+    ])
+    expect(noda.running).toBe(false)
+  })
+
+  it('leaves nothing running when a start hook fails', async () => {
+    const app = defineApp({
+      plugins: [plugin('one'), plugin('broken', { fail: true }), plugin('three')],
+    })
+    const noda = createNoda({ app, singleton: false, onWarning: () => {} })
+
+    await expect(noda.start()).rejects.toThrow(/Starting "broken" failed, so nothing is running/)
+
+    // The one that did start was stopped; the one after never started.
+    expect(order).toEqual(['start:one', 'stop:one'])
+    expect(noda.running).toBe(false)
+    await noda.close()
+  })
+
+  it('starts once when the host starts twice', async () => {
+    const noda = createNoda({
+      app: defineApp({ plugins: [plugin('once')] }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    await Promise.all([noda.start(), noda.start()])
+    await noda.start()
+
+    expect(order).toEqual(['start:once'])
+    await noda.close()
+  })
+
+  it('keeps stopping after a stop hook throws', async () => {
+    const noisy = definePlugin({
+      id: 'noisy',
+      actions: (action) => ({ noop: action({ effect: 'read', execute: async () => true }) }),
+      onStop: async () => {
+        throw new Error('release failed')
+      },
+    })
+
+    const warnings: string[] = []
+    const noda = createNoda({
+      app: defineApp({ plugins: [plugin('first'), noisy] }),
+      singleton: false,
+      onWarning: (message) => warnings.push(message),
+    })
+
+    await noda.start()
+    await noda.close()
+
+    // One plugin failing to release must not strand the rest, or the process
+    // never exits.
+    expect(order).toEqual(['start:first', 'stop:first'])
+    expect(warnings.some((message) => message.includes('Stopping "noisy" failed'))).toBe(true)
+  })
+
+  it('aborts the shutdown signal so long-lived work can unwind', async () => {
+    let signalled = false
+    const watching = definePlugin({
+      id: 'watching',
+      actions: (action) => ({ noop: action({ effect: 'read', execute: async () => true }) }),
+      onStart: ({ signal }) => {
+        signal.addEventListener('abort', () => {
+          signalled = true
+        })
+      },
+    })
+
+    const noda = createNoda({
+      app: defineApp({ plugins: [watching] }),
+      singleton: false,
+      onWarning: () => {},
+    })
+    await noda.start()
+    expect(signalled).toBe(false)
+
+    await noda.close()
+    expect(signalled).toBe(true)
+  })
+
+  it('hands a hook the runtime, and no ambient identity', async () => {
+    let seen: unknown
+    const seeding = definePlugin({
+      id: 'seeding',
+      actions: (action) => ({ noop: action({ effect: 'read', execute: async () => 'ran' }) }),
+      onStart: async ({ runtime }) => {
+        // A hook doing domain work names who it runs as. Nothing supplies one.
+        seen = await runtime.invoke('seeding.noop', undefined, {
+          principal: { orgId: 'system' },
+        })
+      },
+    })
+
+    const noda = createNoda({
+      app: defineApp({ plugins: [seeding] }),
+      singleton: false,
+      onWarning: () => {},
+    })
+    await noda.start()
+
+    expect(seen).toMatchObject({ output: 'ran' })
+    await noda.close()
+  })
+})
