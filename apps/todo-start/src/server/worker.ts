@@ -6,7 +6,10 @@
  * and — since the job driver moved onto the app — no queue configuration
  * either. One verb is the entire difference.
  *
- *     REDIS_URL=redis://127.0.0.1:6379 pnpm worker
+ * Development runs the source entry; production runs the emitted worker:
+ *
+ *     REDIS_URL=redis://127.0.0.1:6379 pnpm worker:dev
+ *     pnpm build && REDIS_URL=redis://127.0.0.1:6379 pnpm worker
  *
  * That symmetry is the claim being tested: work scheduled here projects to a
  * browser connected to the web process, a stop sent to the web process reaches

@@ -18,6 +18,8 @@ importers:
         specifier: ^5.7.2
         version: 5.9.3
 
+  apps/docker: {}
+
   apps/todo-start:
     dependencies:
       '@ai-sdk/anthropic':
@@ -62,6 +64,9 @@ importers:
       react-dom:
         specifier: ^19.2.0
         version: 19.2.8(react@19.2.8)
+      srvx:
+        specifier: ^0.11.22
+        version: 0.11.22
       zod:
         specifier: ^3.24.1
         version: 3.25.76

@@ -42,6 +42,15 @@ describe('defineService', () => {
 
     expect(anything.name).toBe('prisma')
   })
+
+  it('keeps diagnostic metadata immutable at runtime', () => {
+    const db = defineService({ name: 'postgres', kind: 'database', start: () => ({}) })
+
+    expect(Reflect.set(db, 'name', 'other')).toBe(false)
+    expect(Reflect.set(db, 'kind', 'runner')).toBe(false)
+    expect(db.name).toBe('postgres')
+    expect(db.kind).toBe('database')
+  })
 })
 
 describe('service lifecycle', () => {
@@ -58,13 +67,7 @@ describe('service lifecycle', () => {
 
     await noda.start()
 
-    expect(order).toEqual([
-      'start storage',
-      'start db',
-      'start mail',
-      'start app',
-      'start plugin',
-    ])
+    expect(order).toEqual(['start storage', 'start db', 'start mail', 'start app', 'start plugin'])
     await noda.close()
   })
 
@@ -238,6 +241,62 @@ describe('service lifecycle', () => {
     const second = runtimeFor(defineApp({ services: { db }, plugins: [] }))
     await second.start()
     expect(db()).toBe('warm')
+    await second.close()
+  })
+
+  it('waits for the previous value to close before opening another', async () => {
+    let finishStop!: () => void
+    const stopGate = new Promise<void>((resolve) => {
+      finishStop = resolve
+    })
+    const order: string[] = []
+    const db = defineService({
+      name: 'database',
+      start: () => {
+        order.push('start')
+        return {}
+      },
+      stop: async () => {
+        order.push('stopping')
+        await stopGate
+        order.push('stopped')
+      },
+    })
+    const app = defineApp({ services: { db }, plugins: [] })
+    const first = runtimeFor(app)
+    const second = runtimeFor(app)
+
+    await first.start()
+    const closing = first.close()
+    while (!order.includes('stopping')) await Promise.resolve()
+
+    const restarting = second.start()
+    await Promise.resolve()
+    expect(order).toEqual(['start', 'stopping'])
+
+    finishStop()
+    await Promise.all([closing, restarting])
+    expect(order).toEqual(['start', 'stopping', 'stopped', 'start'])
+    await second.close()
+  })
+
+  it('does not replace a resource whose stop failed', async () => {
+    let starts = 0
+    const db = defineService({
+      name: 'database',
+      start: () => ({ generation: ++starts }),
+      stop: () => {
+        throw new Error('still open')
+      },
+    })
+    const app = defineApp({ services: { db }, plugins: [] })
+    const first = runtimeFor(app)
+    const second = runtimeFor(app)
+
+    await first.start()
+    await first.close()
+    await expect(second.start()).rejects.toThrow(/previous stop failed/)
+    expect(starts).toBe(1)
     await second.close()
   })
 })

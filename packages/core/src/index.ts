@@ -148,7 +148,16 @@ export type {
 
 export { createNoda, memoryStorage } from './noda'
 export type { LifecycleContext, LifecycleHooks } from './lifecycle'
-export type { Noda, NodaOptions, ProcessRole, RunOptions, ShutdownSignal, Storage } from './noda'
+export type {
+  ConsumerOptions,
+  MountOptions,
+  Noda,
+  NodaOptions,
+  ProcessRole,
+  RunOptions,
+  ShutdownSignal,
+  Storage,
+} from './noda'
 
 export { createHttpHandler, createRouteHandlers } from './http'
 export type { HttpHandlerOptions, RouteHandlers, RouteInput, WireChange } from './http'

@@ -247,7 +247,7 @@ Three reasons, in the order they convinced:
 claim becomes `attempt.started` with a fence, a completion becomes
 `attempt.completed`, and `IdempotencyStore` stops existing as a separate port.
 If it cannot, the journal is a fourth log wearing a good name." A record with
-transitions does not subsume the idempotency store — it *is* the idempotency
+transitions does not subsume the idempotency store — it _is_ the idempotency
 store with more columns, and Noda would keep five durable structures instead of
 four. Only the log version retires a port.
 
@@ -290,6 +290,23 @@ uncommitted action, and no invocation state machine catches it. What catches it
 is the commit boundary and the rule that a transition is projected from a
 committed outcome.
 
+It also does not make two durable systems atomic. Replacing
+`IdempotencyStore` removes one mutable execution record; it does not make a
+Postgres domain transaction, a Redis journal append, and an outbox write commit
+together. Any implementation must choose and document one of these boundaries:
+
+1. the journal and projection intent share one transactional store;
+2. the journal is itself the publication source and publishers resume from a
+   durable cursor; or
+3. a reconciler derives missing intent idempotently from journal events and
+   committed domain versions.
+
+Writing `attempt.completed` and then separately writing an outbox record is not
+an implementation of the decision. A crash between them recreates the dual
+write this design exists to remove. Resource stores living in another database
+remain a separate consistency boundary; the journal makes attempts observable
+and fenced, not cross-database transactions possible.
+
 ## The six, answered
 
 The note said: if the design answers all six in prose, it is ready to build.
@@ -302,7 +319,7 @@ otherwise — this is the third row of the promise table. What the plugin gets i
 the attempt id and the count: `ctx.attempt` carries `{ id, number, epoch }`, so
 an action that calls a payment provider can pass an idempotency key downstream
 and a first-attempt-only branch is expressible. The runtime's job is to make the
-retry *visible*, not to prevent it.
+retry _visible_, not to prevent it.
 
 **2. Attempt 1 is slow, its lease lapses, attempt 2 completes, attempt 1
 returns.** Attempt 1's `attempt.completed` names epoch 7; the invocation is at 8.
@@ -331,10 +348,13 @@ id. A cancel racing a resume is settled by the epoch: one appends, the other is
 refused and told why.
 
 **5. A journal write succeeds and its publication fails.** The next reader sees
-the same state the publisher would have described, because the reader reduces
-the log rather than reading a cache the publisher was supposed to update. This
-is the property a record does not have for free — a record plus an outbox has
-two places to be stale, a log plus an outbox has one, and the outbox retries.
+the same execution state because it reduces the log rather than reading a cache
+the publisher was supposed to update. Live delivery is recoverable only if the
+publisher tails the journal from a durable cursor, or if projection intent was
+written atomically with the event. A separately appended outbox record leaves a
+crash window and does not satisfy this scenario. Publication is idempotent by
+event id, so replaying from the last acknowledged cursor cannot duplicate a
+visible transition.
 
 **6. Two hosts claim the same invocation in the same millisecond.** Exactly one
 `attempt.started` is accepted at the current epoch; the append is conditional,
@@ -343,7 +363,7 @@ which host holds it and at what epoch — it does not guess, and it does not
 retry blindly into a lease it cannot win.
 
 Scenario 1 was called the one that decides whether the promise is stated
-correctly. It does, and the answer is that the promise must name the *runtime's*
+correctly. It does, and the answer is that the promise must name the _runtime's_
 advancement rather than the domain's effect — which is the sentence at the top of
 this note, and the reason it is worth building.
 

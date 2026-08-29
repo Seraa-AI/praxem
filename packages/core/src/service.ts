@@ -32,12 +32,12 @@ export interface Service<Value> extends LifecycleHooks {
 /**
  * What sort of long-lived thing a service is.
  *
- * Open on purpose. Core gives special meaning to exactly one kind — `runner`,
- * which it knows how to consume from — and treats every other kind as something
- * to open and close on the application's behalf. A collaboration server, a
- * search index, a feature-flag client, a mail transport: if it has a start and
- * a stop, the runtime can manage it, and it does not need core to have heard of
- * it first.
+ * Open on purpose and descriptive only. Behaviour is always structural: a
+ * runner is consumable because it implements `Runner.consume`, not because a
+ * string says `runner`; a database participates in transactions through its
+ * store contract, not because a string says `database`. A collaboration
+ * server, search index, feature-flag client, or mail transport therefore needs
+ * no recognition from core before the runtime can manage its lifetime.
  *
  * The named kinds are conventions rather than a closed set, so an application
  * can say `kind: 'documents'` and have the composition root, the lifecycle
@@ -50,9 +50,8 @@ export interface ServiceDefinition<Value> {
   /**
    * What sort of thing this is. Defaults to `'service'`.
    *
-   * Descriptive, not behavioural — with one exception, `runner`, which
-   * `defineRunner` sets and which tells the runtime this is something a
-   * consuming process can take work from.
+   * Descriptive, never behavioural. `defineRunner` uses `runner` for useful
+   * diagnostics, while the `Runner` interface supplies the actual behaviour.
    */
   kind?: ServiceKind
   start(context: LifecycleContext): Value | Promise<Value>
@@ -84,6 +83,11 @@ export function defineService<Value>(definition: ServiceDefinition<Value>): Serv
   // on failure so a later attempt is a real retry rather than the same rejection
   // handed out forever.
   let starting: Promise<void> | undefined
+  // A new owner must never open the replacement while the previous value is
+  // still closing. Besides briefly creating two pools, an old `stop` can tear
+  // down process-global state the new value has already begun using.
+  let stopping: Promise<void> | undefined
+  let stopFailure: unknown
 
   const service = (() => {
     if (!opened) {
@@ -109,9 +113,20 @@ export function defineService<Value>(definition: ServiceDefinition<Value>): Serv
     enumerable: true,
     writable: false,
   })
-  service.kind = definition.kind ?? 'service'
+  Object.defineProperty(service, 'kind', {
+    value: definition.kind ?? 'service',
+    enumerable: true,
+    writable: false,
+  })
 
   service.onStart = async (context: LifecycleContext) => {
+    if (stopping) await stopping
+    if (stopFailure) {
+      throw new Error(
+        `Service "${definition.name}" cannot restart because its previous stop failed.`,
+        { cause: stopFailure },
+      )
+    }
     if (opened) {
       users += 1
       return
@@ -147,7 +162,16 @@ export function defineService<Value>(definition: ServiceDefinition<Value>): Serv
     const released = value
     opened = false
     value = undefined as Value
-    await definition.stop?.(released, context)
+    stopping = Promise.resolve()
+      .then(() => definition.stop?.(released, context))
+      .catch((error: unknown) => {
+        stopFailure = error
+        throw error
+      })
+      .finally(() => {
+        stopping = undefined
+      })
+    await stopping
   }
 
   return service as Service<Value>

@@ -130,6 +130,14 @@ export interface Noda {
   /** The one principal resolver, for hosts that need it themselves. */
   principal(request: Request): Promise<Principal>
   /**
+   * Open Noda alongside an embedded HTTP host and return that host unchanged.
+   *
+   * Framework server entries use this instead of reproducing lifecycle and
+   * signal wiring. Local runners are consumed by default, matching the normal
+   * one-process application shape.
+   */
+  mount<Host>(host: Host, options?: MountOptions & LifecycleHooks): Promise<Host>
+  /**
    * Run every `onStart` — the app's, then each plugin's — and open what they
    * open.
    *
@@ -147,6 +155,15 @@ export interface Noda {
    * process that should also run its own work wants `run()`.
    */
   start(hooks?: LifecycleHooks): Promise<void>
+  /**
+   * Open the application and start its local runners without taking ownership
+   * of the process loop.
+   *
+   * Embedded full-stack hosts use this: Vite, TanStack Start, Next, and similar
+   * servers already decide how long the process lives, but the application
+   * should still run its own background work until it is deliberately split.
+   */
+  startCombined(options?: ConsumerOptions & LifecycleHooks): Promise<void>
   /**
    * Serve and consume: open everything, take jobs off the queue, and stay
    * running until something asks the process to stop.
@@ -241,6 +258,18 @@ export interface RunOptions {
    * Pass an empty array to stop only on `signal`.
    */
   signals?: readonly ShutdownSignal[]
+  /** Runner classes this process consumes. Omit to consume every local runner. */
+  runners?: readonly string[]
+}
+
+export interface ConsumerOptions {
+  /** Runner classes this process consumes. Omit to consume every local runner. */
+  runners?: readonly string[]
+}
+
+export interface MountOptions extends ConsumerOptions {
+  /** Process signals that close the mounted runtime. Defaults to SIGTERM and SIGINT. */
+  signals?: readonly ShutdownSignal[]
 }
 
 const REGISTRY = '__noda_runtimes__'
@@ -323,6 +352,7 @@ export function createNoda(options: NodaOptions): Noda {
   let role: ProcessRole | undefined
   let storageStartPromise: Promise<void> | undefined
   let closePromise: Promise<void> | undefined
+  let detachMountedSignals: (() => void) | undefined
   const storageStartup = new AbortController()
 
   // The app's hooks wrap every plugin's, the same nesting its middleware
@@ -365,21 +395,42 @@ export function createNoda(options: NodaOptions): Noda {
    * application can see it.
    */
   const consumers = new Map<string, JobConsumer>()
-  const consumerHooks = runners
-    .filter(([, runner]) => runner.consume)
-    .map(([className, runner]) => ({
-      name: `consumer ${className}`,
-      onStart: async () => {
-        const consumer = await runner.consume?.((job, jobId) =>
-          runtime.runJob(job, { jobId }).then(() => undefined),
-        )
-        if (consumer) consumers.set(className, consumer)
-      },
-      onStop: async () => {
-        await consumers.get(className)?.close()
-        consumers.delete(className)
-      },
-    }))
+  function consumerHooksFor(selected: readonly string[] | undefined) {
+    const requested = selected ? new Set(selected) : undefined
+
+    if (requested) {
+      for (const className of requested) {
+        const runner = options.app.runners[className]
+        if (!runner) {
+          throw new Error(
+            `Cannot consume runner "${className}": this app declares ` +
+              `${runners.length > 0 ? runners.map(([name]) => name).join(', ') : 'no runners'}.`,
+          )
+        }
+        if (!runner.consume) {
+          throw new Error(
+            `Cannot consume runner "${className}": it is enqueue-only and has no consumer.`,
+          )
+        }
+      }
+    }
+
+    return runners
+      .filter(([className, runner]) => runner.consume && (!requested || requested.has(className)))
+      .map(([className, runner]) => ({
+        name: `consumer ${className}`,
+        onStart: async () => {
+          const consumer = await runner.consume?.((job, jobId) =>
+            runtime.runJob(job, { jobId }).then(() => undefined),
+          )
+          if (consumer) consumers.set(className, consumer)
+        },
+        onStop: async () => {
+          await consumers.get(className)?.close()
+          consumers.delete(className)
+        },
+      }))
+  }
 
   /**
    * Open everything this role needs. One implementation, three entry points.
@@ -388,62 +439,88 @@ export function createNoda(options: NodaOptions): Noda {
    * runtime — and the first caller's role is the one that stands, because the
    * second is not starting anything to have a role about.
    */
-  function open(processRole: ProcessRole, hooks: LifecycleHooks): Promise<void> {
-      if (closing || closed)
-        return Promise.reject(new Error('Cannot start a Noda runtime after close() has begun.'))
-      if (startPromise) return startPromise
+  let openedAs: { role: ProcessRole; runners: readonly string[] } | undefined
 
-      role = processRole
+  function open(
+    processRole: ProcessRole,
+    hooks: LifecycleHooks,
+    selectedRunners?: readonly string[],
+  ): Promise<void> {
+    if (closing || closed)
+      return Promise.reject(new Error('Cannot start a Noda runtime after close() has begun.'))
 
-      startPromise = (async () => {
-        try {
-          // Framework ports first: a plugin's hook may use a store, and a store
-          // that is not connected yet would fail it for no reason it can see.
-          storageStartPromise ??= Promise.resolve(storage.start?.(storageStartup.signal))
-          await storageStartPromise
-          if (closing) throw new Error('Startup was stopped while storage was opening.')
+    const runnerNames =
+      processRole === 'server'
+        ? []
+        : (selectedRunners ?? runners.filter(([, runner]) => runner.consume).map(([name]) => name))
+    if (startPromise) {
+      const sameRole = openedAs?.role === processRole
+      const sameRunners =
+        openedAs?.runners.length === runnerNames.length &&
+        openedAs.runners.every((name, index) => name === runnerNames[index])
+      if (sameRole && sameRunners) return startPromise
+      return Promise.reject(
+        new Error(
+          `This Noda runtime already started as ${openedAs?.role ?? 'another role'} ` +
+            `with runners [${openedAs?.runners.join(', ') ?? ''}]; it cannot also start as ` +
+            `${processRole} with runners [${runnerNames.join(', ')}]. Create a separate process ` +
+            `for a separate role.`,
+        ),
+      )
+    }
 
-          // Owns timers, so construction must not start them: importing an
-          // application is not a lifecycle event.
-          if (options.projectionRetryMs !== 0)
-            runtime.startProjectionRetries(options.projectionRetryMs)
+    role = processRole
+    openedAs = { role: processRole, runners: runnerNames }
 
-          // The host's own hooks run outside the app's, the same nesting host
-          // middleware already has: whatever this process is — a worker
-          // consuming a queue, a metrics endpoint, a cron — opens first and
-          // closes last, around an application that does not know which
-          // process it is running in.
-          // A consuming role appends the consumer, and that is the whole of
-          // what a role changes. Nothing above this line differs between a web
-          // process and a worker — same app, same services, same queue.
-          await lifecycle.start(
-            runtime,
-            [
-              { name: 'host', ...hooks },
-              ...appHooks,
-              ...(processRole === 'server' ? [] : consumerHooks),
-            ],
-            (error, name) =>
-              warn(
-                `Rolling back "${name}" failed: ${error instanceof Error ? error.message : String(error)}`,
-                {},
-              ),
+    startPromise = (async () => {
+      try {
+        // Framework ports first: a plugin's hook may use a store, and a store
+        // that is not connected yet would fail it for no reason it can see.
+        storageStartPromise ??= Promise.resolve(storage.start?.(storageStartup.signal))
+        await storageStartPromise
+        if (closing) throw new Error('Startup was stopped while storage was opening.')
+
+        // Owns timers, so construction must not start them: importing an
+        // application is not a lifecycle event.
+        if (options.projectionRetryMs !== 0)
+          runtime.startProjectionRetries(options.projectionRetryMs)
+
+        // The host's own hooks run outside the app's, the same nesting host
+        // middleware already has: whatever this process is — a worker
+        // consuming a queue, a metrics endpoint, a cron — opens first and
+        // closes last, around an application that does not know which
+        // process it is running in.
+        // A consuming role appends the consumer, and that is the whole of
+        // what a role changes. Nothing above this line differs between a web
+        // process and a worker — same app, same services, same queue.
+        await lifecycle.start(
+          runtime,
+          [
+            { name: 'host', ...hooks },
+            ...appHooks,
+            ...(processRole === 'server' ? [] : consumerHooksFor(selectedRunners)),
+          ],
+          (error, name) =>
+            warn(
+              `Rolling back "${name}" failed: ${error instanceof Error ? error.message : String(error)}`,
+              {},
+            ),
+        )
+      } catch (error) {
+        // Queue workers and projection retries are owned by Noda rather than a
+        // plugin hook. A failed boot is terminal and must release those too.
+        await noda
+          .close()
+          .catch((closeError) =>
+            warn(
+              `Cleanup after failed startup also failed: ${closeError instanceof Error ? closeError.message : String(closeError)}`,
+              {},
+            ),
           )
-        } catch (error) {
-          // Queue workers and projection retries are owned by Noda rather than a
-          // plugin hook. A failed boot is terminal and must release those too.
-          await noda
-            .close()
-            .catch((closeError) =>
-              warn(
-                `Cleanup after failed startup also failed: ${closeError instanceof Error ? closeError.message : String(closeError)}`,
-                {},
-              ),
-            )
-          throw error
-        }
-      })()
-      return startPromise
+        throw error
+      }
+    })()
+    return startPromise
   }
 
   /**
@@ -455,62 +532,70 @@ export function createNoda(options: NodaOptions): Noda {
     processRole: ProcessRole,
     runOptions: RunOptions & LifecycleHooks,
   ): Promise<void> {
-      // Structural rather than `NodeJS.Process`: this package has no Node types
-      // and should not acquire them for two method signatures.
-      const host = globalThis as {
-        process?: {
-          on?: (signal: string, handler: () => void) => unknown
-          off?: (signal: string, handler: () => void) => unknown
-        }
+    // Structural rather than `NodeJS.Process`: this package has no Node types
+    // and should not acquire them for two method signatures.
+    const host = globalThis as {
+      process?: {
+        on?: (signal: string, handler: () => void) => unknown
+        off?: (signal: string, handler: () => void) => unknown
       }
+    }
 
-      const signals = runOptions.signals ?? DEFAULT_SIGNALS
-      const listening = host.process?.on ? signals : []
+    const signals = runOptions.signals ?? DEFAULT_SIGNALS
+    const listening = host.process?.on ? signals : []
 
-      // A run with nothing that can stop it is a configuration mistake, and
-      // feature detection turns it into an invisible hang: the process sits
-      // there having started everything, waiting for an event that cannot
-      // arrive. Better to say so than to look like it is working.
-      if (listening.length === 0 && !runOptions.signal) {
-        throw new Error(
-          `Noda.${processRole === 'worker' ? 'work' : 'run'}() has no way to be stopped: this ` +
-            'runtime has no `process` to take signals from, and no `signal` was passed. Pass ' +
-            '`{ signal }`, or call `start()` and `close()` yourself.',
-        )
-      }
+    // A run with nothing that can stop it is a configuration mistake, and
+    // feature detection turns it into an invisible hang: the process sits
+    // there having started everything, waiting for an event that cannot
+    // arrive. Better to say so than to look like it is working.
+    if (listening.length === 0 && !runOptions.signal) {
+      throw new Error(
+        `Noda.${processRole === 'worker' ? 'work' : 'run'}() has no way to be stopped: this ` +
+          'runtime has no `process` to take signals from, and no `signal` was passed. Pass ' +
+          '`{ signal }`, or call `start()` and `close()` yourself.',
+      )
+    }
 
-      const stop = () => requestShutdown()
+    const stop = () => requestShutdown()
 
-      // Installed BEFORE starting. A signal arriving while Redis connects or a
-      // plugin opens a pool would otherwise meet Node's default handler and
-      // kill the process outright — no rollback, no close, and the grace period
-      // an orchestrator granted for exactly this spent on nothing.
-      for (const name of listening) host.process?.on?.call(host.process, name, stop)
-      if (runOptions.signal?.aborted) stop()
-      else runOptions.signal?.addEventListener('abort', stop, { once: true })
+    // A pending promise does not keep Node alive. A worker with an inline
+    // runner and no scheduled jobs otherwise exits immediately with an
+    // unsettled top-level await, before it can ever receive SIGTERM. The
+    // long-running entry point owns this handle and releases it with its signal
+    // listeners; embedded `start` and `mount` calls never create one.
+    const keepAlive = listening.length > 0 ? setInterval(() => {}, 2_147_483_647) : undefined
 
+    // Installed BEFORE starting. A signal arriving while Redis connects or a
+    // plugin opens a pool would otherwise meet Node's default handler and
+    // kill the process outright — no rollback, no close, and the grace period
+    // an orchestrator granted for exactly this spent on nothing.
+    for (const name of listening) host.process?.on?.call(host.process, name, stop)
+    if (runOptions.signal?.aborted) stop()
+    else runOptions.signal?.addEventListener('abort', stop, { once: true })
+
+    try {
+      const started = open(processRole, runOptions, runOptions.runners)
+      // A shutdown during startup resolves the race, and `close()` below is
+      // what unwinds the half-started runtime. Without this the failure would
+      // also surface as an unhandled rejection nobody is waiting for.
+      started.catch(() => {})
+
+      await Promise.race([started, shutdownRequested])
+      // Startup won the race, so now wait to be told to stop.
+      await shutdownRequested
+    } finally {
+      // The listeners stay attached through the whole of this. Removing them
+      // when the first signal arrives hands the second one back to Node's
+      // default handler, which terminates immediately — killing the cleanup
+      // that the first signal started.
       try {
-        const started = open(processRole, runOptions)
-        // A shutdown during startup resolves the race, and `close()` below is
-        // what unwinds the half-started runtime. Without this the failure would
-        // also surface as an unhandled rejection nobody is waiting for.
-        started.catch(() => {})
-
-        await Promise.race([started, shutdownRequested])
-        // Startup won the race, so now wait to be told to stop.
-        await shutdownRequested
+        await noda.close()
       } finally {
-        // The listeners stay attached through the whole of this. Removing them
-        // when the first signal arrives hands the second one back to Node's
-        // default handler, which terminates immediately — killing the cleanup
-        // that the first signal started.
-        try {
-          await noda.close()
-        } finally {
-          for (const name of listening) host.process?.off?.call(host.process, name, stop)
-          runOptions.signal?.removeEventListener('abort', stop)
-        }
+        for (const name of listening) host.process?.off?.call(host.process, name, stop)
+        runOptions.signal?.removeEventListener('abort', stop)
+        if (keepAlive) clearInterval(keepAlive)
       }
+    }
   }
 
   const noda: Noda = {
@@ -524,6 +609,38 @@ export function createNoda(options: NodaOptions): Noda {
     routes,
     handler: routes.handler,
     principal: async (request) => principal(request),
+    async mount(host, mountOptions = {}) {
+      const processHost = globalThis as {
+        process?: {
+          on?: (signal: string, handler: () => void) => unknown
+          off?: (signal: string, handler: () => void) => unknown
+        }
+      }
+      const signals = processHost.process?.on ? (mountOptions.signals ?? DEFAULT_SIGNALS) : []
+      const stop = () => {
+        void noda.close().catch((error: unknown) => {
+          warn(
+            `Mounted runtime failed to close: ${error instanceof Error ? error.message : String(error)}`,
+            {},
+          )
+        })
+      }
+
+      for (const signal of signals) processHost.process?.on?.call(processHost.process, signal, stop)
+      detachMountedSignals = () => {
+        for (const signal of signals)
+          processHost.process?.off?.call(processHost.process, signal, stop)
+      }
+
+      try {
+        await noda.startCombined(mountOptions)
+        return host
+      } catch (error) {
+        detachMountedSignals()
+        detachMountedSignals = undefined
+        throw error
+      }
+    },
     get running() {
       return lifecycle.running
     },
@@ -532,6 +649,9 @@ export function createNoda(options: NodaOptions): Noda {
     },
     run: (runOptions = {}) => stayRunning('combined', runOptions),
     work: (runOptions = {}) => stayRunning('worker', runOptions),
+    startCombined(startOptions = {}) {
+      return open('combined', startOptions, startOptions.runners)
+    },
     start(hooks: LifecycleHooks = {}) {
       return open('server', hooks)
     },
@@ -582,7 +702,10 @@ export function createNoda(options: NodaOptions): Noda {
         closing = false
         if (errors.length > 0)
           throw new AggregateError(errors, 'One or more Noda resources failed to close')
-      })()
+      })().finally(() => {
+        detachMountedSignals?.()
+        detachMountedSignals = undefined
+      })
       return closePromise
     },
   }

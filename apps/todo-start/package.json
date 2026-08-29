@@ -7,11 +7,12 @@
   },
   "scripts": {
     "dev": "vite dev --configLoader bundle --port 3010",
-    "build": "vite build --configLoader bundle",
-    "start": "node .output/server/index.mjs",
+    "build": "vite build --configLoader bundle && vite build --config vite.worker.config.ts --configLoader bundle",
+    "start": "srvx serve --prod --static=../client --entry=dist/server/server.js",
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf .output .nitro .tanstack dist .turbo",
-    "worker": "tsx src/server/worker.ts"
+    "worker": "node dist/worker/worker.js",
+    "worker:dev": "tsx src/server/worker.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.41",
@@ -28,6 +29,7 @@
     "ioredis": "^6.0.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
+    "srvx": "^0.11.22",
     "zod": "^3.24.1"
   },
   "devDependencies": {

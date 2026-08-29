@@ -190,8 +190,8 @@ export interface RunnerDefinition<Value> {
  *
  * It is a service — same counted starts, same lifecycle, same use-before-start
  * error — with two things a plain service does not have: somewhere to put work,
- * and somewhere to take it from. `kind: 'runner'` is what tells the runtime it
- * is the second sort of thing.
+ * and somewhere to take it from. `kind: 'runner'` improves diagnostics;
+ * `enqueue` and `consume` are what give it behaviour.
  *
  * On the app rather than the deployment because `runJob` resolves an action id
  * against the whole app: a consumer takes any job and may execute any action,

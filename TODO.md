@@ -22,27 +22,19 @@ server still returns raw internal exception text to clients, though a
 is bounded — replay buffers live frames without a ceiling, `node-ws` ignores socket
 backpressure, and the client's outbound queue can grow without limit.
 
-**The worker has no production entry.** `pnpm worker` runs `worker.ts` through
-`tsx`, from source, which is a development convenience. `pnpm build` emits only
-the web output, so there is no built artifact a container could run as a worker
-— the multi-process split is real in the runtime and dev-only in the app. It
-needs a second build entry, and until it has one the deployment story is one
-process.
-
-This is now the *only* thing between the reference app and a real split.
-`worker.ts` is one line — `await noda.work()` — and nothing in `app.ts` or the
-job driver knows a worker exists. The gap is entirely in the build.
-
 **The application's own data is in memory.** Runtime durability is done —
 `@noda/redis` implements all four ports, and `storage: redis(REDIS_URL ?? null)`
-switches the whole of it in one place. What has not moved is the *Todo store*,
+switches the whole of it in one place. What has not moved is the _Todo store_,
 which is still `memoryStore`.
 
-That is what stops the multi-process proof from finishing: the worker consumes
-and runs the invocation with full middleware, and then `todos.execute` fails with
-"No todo with id todo_1" because the row only ever existed in the web process's
-heap. It is the app's boundary rather than Noda's, and it is roughly sixty lines
-against the existing `ResourceStore` interface.
+That is now the *only* thing stopping the multi-process proof from finishing.
+The worker has a production entry — `vite.worker.config.ts` emits
+`dist/worker/worker.js`, and `pnpm worker` runs the artifact rather than `tsx`
+over source — so a container can run it. It consumes and runs the invocation
+with full middleware, and then `todos.execute` fails with "No todo with id
+todo_1" because the row only ever existed in the web process's heap. It is the
+app's boundary rather than Noda's, and it is roughly sixty lines against the
+existing `ResourceStore` interface.
 
 `defineService` now gives the pool somewhere to open, and `serves` will hold the
 Postgres store to `TodoSchema` the same way it holds the memory one. `apps/docker`
@@ -123,11 +115,13 @@ offers. With `projection: 'on-commit'` this is observable in memory — an actio
 that writes and then throws publishes projections for writes that were rolled
 back, repaired by invalidations arriving behind them.
 
-The design is now decided rather than researched: state is a log with a
-reduction, the journal replaces `IdempotencyStore` as a port, and the boundary
-moves from the database to the invocation. The six falsification scenarios are
-answered in prose. What remains is the build, which is the expensive part —
-retiring a durable port touches core and `@noda/redis` together.
+The execution-state design is decided: state is a log with a reduction and the
+journal replaces `IdempotencyStore` as a port. The publication boundary remains
+an implementation gate, not a solved consequence: publication must tail the
+journal from a durable cursor, join the journal append atomically, or be
+reconstructed by an idempotent reconciler. A separate journal append followed
+by an outbox append retains the same crash window. Retiring the durable port
+touches core and `@noda/redis` together.
 → `docs/ideas/noda-execution-journal.md`, item 6 of `noda-api-shape.md`
 
 **Runner options are one global type for every driver.** `JobOptions` is widened

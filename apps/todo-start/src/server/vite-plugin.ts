@@ -35,7 +35,10 @@ export function nodaServer(): Plugin {
       // request can arrive. A dev server is a host like any other: it is the
       // thing that knows when the process is coming up and going down, so it
       // is the thing that says so.
-      await noda.start()
+      // Vite owns the process loop, so this is the non-blocking full-stack
+      // entry: open the app and consume its local jobs. A split production web
+      // process uses `start()` instead and leaves consumption to `work()`.
+      await noda.startCombined()
       server.httpServer?.once('close', () => void close().catch(console.error))
 
       // The runtime resolves the principal, so the socket and the HTTP surface

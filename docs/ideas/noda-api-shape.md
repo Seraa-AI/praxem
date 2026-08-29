@@ -76,11 +76,20 @@ export const noda = createNoda({ app, storage: redis(process.env.REDIS_URL ?? nu
 await noda.run() // serves and consumes: the day-one default
 ```
 
+The process, when a framework owns the loop rather than Noda:
+
+```ts
+// server.ts — TanStack owns HTTP; Noda opens the app mounted inside it
+export default await noda.mount(createServerEntry({ fetch: handler.fetch }))
+```
+
 Splitting later adds one file and changes one call, and touches nothing above it:
 
 ```ts
 // worker.ts
 await noda.work()
+// or, for a worker that takes only one class:
+await noda.work({ runners: ['durable'] })
 // and the server entry calls noda.start(), which consumes nothing
 ```
 
@@ -227,7 +236,9 @@ Not removed: a transaction runner that spans an inference call. That is item 6.
 - `defineRunner` with `consume` alongside `enqueue`, `runners` and
   `defaultRunner` on `defineApp`, and `{ runner }` on a schedule.
 - `principal` on `defineApp`, with `createNoda({ principal })` as the override.
-- `start()` / `run()` / `work()`, and `noda.role` reporting which one opened it.
+- `start()` / `run()` / `work()` / `startCombined()` / `mount()`, and `noda.role`
+  reporting which one opened it. A runtime refuses a second entry point asking
+  it to change role or runner set, rather than silently keeping the first.
 - `serves` on a store, and the compile-time guarantee that follows from it.
 
 ---
@@ -253,6 +264,15 @@ Settled since this was written:
   combined default. `run()` and `work()` are mechanically identical — Noda never
   served the HTTP — and both are kept because the name is what puts the process's
   role in the entry point where a reader looks for it.
+- **An embedded host needs a non-blocking combined role**, which the first cut
+  of these verbs did not have. Vite, TanStack Start and Next already own the
+  process loop, so `run()` cannot be awaited and `start()` consumes nothing —
+  leaving the day-one default unreachable for exactly the hosts most
+  applications use. `startCombined()` opens and consumes without taking the
+  loop; `mount(host)` wraps it, wires signals, and hands the host back.
+- **A worker may take a subset of runners.** `work({ runners: ['durable'] })`,
+  validated against the app so an unknown or enqueue-only class is an error at
+  the entry point rather than a process that starts and consumes nothing.
 
 ---
 
@@ -265,8 +285,18 @@ Settled since this was written:
 | 3 | The job driver to `defineApp` | built as `runners`, plural, keyed by execution class |
 | 4 | Roles | built — `start()` / `run()` / `work()`, and `noda.role` |
 | 5 | The store/resource relationship | built at the store, via `serves` |
-| 6 | The invocation-oriented transaction | **not built** |
+| 6 | The invocation-oriented transaction | **not built** — decided, see below |
 
 Item 6 is last for the reason given when this was written: it changes what the
 runtime promises rather than where a thing is declared, and it wants the
-execution journal decided first. → `noda-execution-journal.md`
+execution journal decided first. That decision is now made — state is a log with
+a reduction, and the journal replaces `IdempotencyStore` as a port.
+
+What the decision does **not** settle, and what gates the build: the journal
+does not make two durable systems atomic. Appending `attempt.completed` and then
+separately appending an outbox record recreates the dual write the design exists
+to remove. An implementation must pick one publication boundary — the journal
+and projection intent in one transactional store, the journal as the publication
+source with publishers resuming from a durable cursor, or an idempotent
+reconciler deriving missing intent from journal events and committed versions.
+→ `noda-execution-journal.md`

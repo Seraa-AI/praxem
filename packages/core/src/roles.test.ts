@@ -54,7 +54,9 @@ async function runBriefly(noda: Noda, verb: 'run' | 'work'): Promise<void> {
 describe('Process roles', () => {
   it('does not consume under start()', async () => {
     const order: string[] = []
-    const noda = runtimeFor(defineApp({ plugins: [], runners: { background: recordingRunner(order) } }))
+    const noda = runtimeFor(
+      defineApp({ plugins: [], runners: { background: recordingRunner(order) } }),
+    )
 
     await noda.start()
 
@@ -71,13 +73,50 @@ describe('Process roles', () => {
       ['work', 'worker'],
     ] as const) {
       const order: string[] = []
-      const noda = runtimeFor(defineApp({ plugins: [], runners: { background: recordingRunner(order) } }))
+      const noda = runtimeFor(
+        defineApp({ plugins: [], runners: { background: recordingRunner(order) } }),
+      )
 
       await runBriefly(noda, verb)
 
       expect(order).toEqual(['start runner', 'consume', 'stop consumer', 'stop runner'])
       expect(noda.role).toBe(expected)
     }
+  })
+
+  it('starts a combined embedded host without owning its process loop', async () => {
+    const order: string[] = []
+    const noda = runtimeFor(
+      defineApp({ plugins: [], runners: { background: recordingRunner(order) } }),
+    )
+
+    await noda.startCombined()
+
+    expect(noda.role).toBe('combined')
+    expect(order).toEqual(['start runner', 'consume'])
+    await noda.close()
+    expect(order).toEqual(['start runner', 'consume', 'stop consumer', 'stop runner'])
+  })
+
+  it('mounts an embedded host without exposing lifecycle wiring', async () => {
+    const order: string[] = []
+    const noda = runtimeFor(
+      defineApp({ plugins: [], runners: { background: recordingRunner(order) } }),
+    )
+    const host = { fetch: async () => new Response('ok') }
+
+    await expect(noda.mount(host, { signals: [] })).resolves.toBe(host)
+    expect(noda.role).toBe('combined')
+    expect(order).toEqual(['start runner', 'consume'])
+    await noda.close()
+  })
+
+  it('rejects a second entry point that asks one runtime to change roles', async () => {
+    const noda = runtimeFor(defineApp({ plugins: [], runners: { background: inlineRunner() } }))
+
+    await noda.start()
+    await expect(noda.startCombined()).rejects.toThrow(/already started as server/)
+    await noda.close()
   })
 
   it('reports no role until an entry point opens it', async () => {
@@ -223,11 +262,7 @@ describe('defineRunner', () => {
     const noda = runtimeFor(defineApp({ plugins: [], runners: { background: runner } }))
     await runBriefly(noda, 'work')
 
-    expect(events).toEqual([
-      'consume on connection',
-      'close consumer',
-      'stop connection',
-    ])
+    expect(events).toEqual(['consume on connection', 'close consumer', 'stop connection'])
   })
 
   it('refuses to enqueue before the queue has opened', async () => {
@@ -329,10 +364,39 @@ describe('Several runners in one app', () => {
     expect(order.lastIndexOf('stop consumer durable')).toBeLessThan(order.indexOf('stop durable'))
   })
 
+  it('lets a dedicated worker consume only its assigned execution class', async () => {
+    const order: string[] = []
+    const noda = runtimeFor(twoRunnerApp(order, 'background'))
+    const running = noda.work({
+      runners: ['durable'],
+      signals: [],
+      signal: new AbortController().signal,
+    })
+    while (!noda.running) await new Promise((resolve) => setTimeout(resolve, 1))
+
+    expect(order.filter((entry) => entry.startsWith('consume'))).toEqual(['consume durable'])
+    await noda.close()
+    await running
+  })
+
+  it('rejects an unknown or enqueue-only worker assignment', async () => {
+    const enqueueOnly: Runner = { enqueue: async () => 'job_1' }
+    const noda = runtimeFor(defineApp({ plugins: [], runners: { external: enqueueOnly } }))
+
+    await expect(noda.startCombined({ runners: ['missing'] })).rejects.toThrow(
+      /Cannot consume runner "missing"/,
+    )
+
+    const another = runtimeFor(defineApp({ plugins: [], runners: { external: enqueueOnly } }))
+    await expect(another.startCombined({ runners: ['external'] })).rejects.toThrow(/enqueue-only/)
+  })
+
   it('refuses more than one runner with no default, at boot', () => {
     // Not at the call site at 3am, and not "whichever was written first" —
     // an app that gained a second runner would silently keep using the first.
-    expect(() => twoRunnerApp([])).toThrow(/declares 2 runners \(background, durable\) and no defaultRunner/)
+    expect(() => twoRunnerApp([])).toThrow(
+      /declares 2 runners \(background, durable\) and no defaultRunner/,
+    )
   })
 
   it('refuses a default that names no runner', () => {
