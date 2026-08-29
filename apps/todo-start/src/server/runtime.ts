@@ -23,7 +23,11 @@ export const noda = createNoda({
   // half-built reference to close the cycle. BullMQ when REDIS_URL is set, an
   // in-process timer otherwise — the same switch as storage, so the app is
   // durable in one piece or in memory in one piece.
-  jobs: todoJobs(),
+  //
+  // `NODA_ROLE=worker` is the only thing that differs between this process and
+  // the worker: same app, same storage, same runtime, one of them consuming.
+  // A plugin cannot tell which it is running in, which is the point.
+  jobs: todoJobs({ consume: process.env.NODA_ROLE === 'worker' }),
   principal: principalFor,
   prefix: '/api',
   onError: (error) => console.error('[noda:http]', error),

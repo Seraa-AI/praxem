@@ -146,10 +146,43 @@ export interface Noda {
    * stopped before the error is thrown.
    */
   start(): Promise<void>
+  /**
+   * Start, then stay running until something asks the process to stop.
+   *
+   * What a worker's entry point is, and the reason it exists here rather than
+   * in every host: the twelve lines it replaces are the same twelve lines every
+   * time, and they are easy to get subtly wrong — exiting before `close()` has
+   * finished, closing twice because two signals arrived, or leaving a shutdown
+   * failure as an unhandled rejection.
+   *
+   *     import { noda } from './runtime'
+   *     await noda.run()
+   *
+   * Resolves once shutdown is complete, so the process can exit on its own
+   * rather than being killed while still releasing things.
+   */
+  run(options?: RunOptions): Promise<void>
   /** Stop everything `start()` opened, then release the runtime's own ports. */
   close(): Promise<void>
   /** Whether `start()` has completed. */
   readonly running: boolean
+}
+
+export interface RunOptions {
+  /**
+   * Stop when this aborts, in addition to the process signals.
+   *
+   * For a host that already has its own shutdown signal — a test, a supervisor,
+   * a parent runtime — and wants this one to follow it.
+   */
+  signal?: AbortSignal
+  /**
+   * Process signals to stop on. Defaults to `SIGTERM` and `SIGINT`: the one a
+   * container sends and the one a keyboard sends.
+   *
+   * Pass an empty array to stop only on `signal`.
+   */
+  signals?: readonly string[]
 }
 
 const REGISTRY = '__noda_runtimes__'
@@ -256,6 +289,47 @@ export function createNoda(options: NodaOptions): Noda {
     principal: async (request) => resolvePrincipal(request),
     get running() {
       return lifecycle.running
+    },
+    async run(runOptions: RunOptions = {}) {
+      await noda.start()
+
+      await new Promise<void>((resolve) => {
+        const signals = runOptions.signals ?? ['SIGTERM', 'SIGINT']
+        // Structural rather than `NodeJS.Process`: this package has no Node
+        // types and should not acquire them for two method signatures.
+        const host = globalThis as {
+          process?: {
+            on?: (signal: string, handler: () => void) => unknown
+            off?: (signal: string, handler: () => void) => unknown
+          }
+        }
+
+        let stopping = false
+        const stop = () => {
+          // Repeated signals are ignored rather than racing: an impatient
+          // second Ctrl-C must not start a second shutdown, and `close()`
+          // being idempotent is not the same as being called once.
+          if (stopping) return
+          stopping = true
+          for (const name of listening) host.process?.off?.call(host.process, name, stop)
+          runOptions.signal?.removeEventListener('abort', stop)
+          resolve()
+        }
+
+        // Feature-detected rather than assumed, the same way timers are: this
+        // package runs in workers, in tests and in runtimes that have no
+        // `process` at all.
+        const on = host.process?.on
+        const listening = on ? signals : []
+        for (const name of listening) on?.call(host.process, name, stop)
+
+        if (runOptions.signal?.aborted) stop()
+        else runOptions.signal?.addEventListener('abort', stop, { once: true })
+      })
+
+      // Awaited, so a caller that exits when this resolves exits after the
+      // connections are released rather than during.
+      await noda.close()
     },
     start() {
       if (closing || closed)

@@ -3469,3 +3469,69 @@ describe('Turn lease', () => {
     expect(events.some(({ event }) => event.type === 'message.failed')).toBe(true)
   })
 })
+
+describe('Noda.run', () => {
+  it('starts, waits, and closes when its signal aborts', async () => {
+    const order: string[] = []
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [
+          definePlugin({
+            id: 'served',
+            onStart: () => void order.push('start'),
+            onStop: () => void order.push('stop'),
+          }),
+        ],
+      }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    const controller = new AbortController()
+    const running = noda.run({ signal: controller.signal, signals: [] })
+
+    await vi.waitFor(() => expect(noda.running).toBe(true))
+    expect(order).toEqual(['start'])
+
+    controller.abort()
+    await running
+
+    // Resolves only once shutdown is complete, so a caller that exits when this
+    // returns exits after the connections are released rather than during.
+    expect(order).toEqual(['start', 'stop'])
+    expect(noda.running).toBe(false)
+  })
+
+  it('returns immediately when its signal has already aborted', async () => {
+    const noda = createNoda({
+      app: defineApp({ plugins: [] }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    await noda.run({ signal: AbortSignal.abort(), signals: [] })
+    expect(noda.running).toBe(false)
+  })
+
+  it('shuts down once when told to stop twice', async () => {
+    let stops = 0
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [definePlugin({ id: 'twice', onStop: () => void (stops += 1) })],
+      }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    const controller = new AbortController()
+    const running = noda.run({ signal: controller.signal, signals: [] })
+    await vi.waitFor(() => expect(noda.running).toBe(true))
+
+    // An impatient second Ctrl-C must not start a second shutdown.
+    controller.abort()
+    controller.abort()
+    await running
+
+    expect(stops).toBe(1)
+  })
+})
