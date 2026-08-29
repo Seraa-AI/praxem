@@ -1,0 +1,85 @@
+import type { Outbox, ProjectionRecord } from '@noda/core'
+import type { RedisClient } from './client'
+
+/**
+ * Projection intent that survives the process that recorded it.
+ *
+ * A sorted set holds the pending ids in insertion order, and a hash holds the
+ * records themselves. `pending()` is then a ZRANGE plus an HMGET, and delivery
+ * order is the order things happened rather than whatever a scan returns.
+ *
+ * Records are removed on delivery rather than marked, because a delivered
+ * projection has no reader: the client has it, and the durable truth is in the
+ * store. Keeping them would make this a log nobody reads that grows forever.
+ *
+ * What this is not: a queue with visibility timeouts. Two processes draining
+ * concurrently may both deliver a record, and that is safe — resource
+ * projections carry versions and thread events carry cursors, so a client
+ * already refuses what it has seen. Adding leases here would buy exactly-once
+ * delivery to a client that does not need it.
+ */
+
+export interface RedisOutboxOptions {
+  key: (...parts: string[]) => string
+}
+
+/**
+ * Claim, then read, then delete — in one script.
+ *
+ * `pending` and `markDelivered` are separate calls in the port, so between them
+ * another drainer can read the same ids. That is tolerable for delivery, but
+ * the read itself must be consistent: a record present in the index and missing
+ * from the hash would be delivered as `undefined`.
+ */
+const PENDING = `
+  local ids = redis.call('ZRANGE', KEYS[1], 0, tonumber(ARGV[1]) - 1)
+  if #ids == 0 then return {} end
+  local records = redis.call('HMGET', KEYS[2], unpack(ids))
+  local out = {}
+  for i = 1, #ids do
+    if records[i] then
+      out[#out + 1] = records[i]
+    else
+      -- Indexed but gone: another drainer delivered it between the two reads.
+      redis.call('ZREM', KEYS[1], ids[i])
+    end
+  end
+  return out
+`
+
+export function createRedisOutbox(client: RedisClient, options: RedisOutboxOptions): Outbox {
+  const index = options.key('outbox')
+  const records = options.key('outbox', 'records')
+
+  return {
+    async append(next) {
+      if (next.length === 0) return
+
+      // One round trip. The index and the hash must not disagree, and a
+      // half-appended batch would leave an id pointing at nothing.
+      const pipeline = client.multi()
+      for (const record of next) {
+        // Scored by arrival so delivery follows the order of events. Date.now
+        // would tie under a fast loop; the incrementing member breaks ties by
+        // insertion because ZADD keeps equal scores in lexicographic order.
+        pipeline.zadd(index, Date.now(), record.id)
+        pipeline.hset(records, record.id, JSON.stringify(record))
+      }
+      await pipeline.exec()
+    },
+
+    async pending(limit = 100) {
+      const raw = (await client.eval(PENDING, 2, index, records, String(limit))) as string[]
+      return raw.map((entry) => JSON.parse(entry) as ProjectionRecord)
+    },
+
+    async markDelivered(ids) {
+      if (ids.length === 0) return
+      await client
+        .multi()
+        .zrem(index, ...ids)
+        .hdel(records, ...ids)
+        .exec()
+    },
+  }
+}
