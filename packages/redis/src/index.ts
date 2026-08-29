@@ -1,4 +1,11 @@
 import { memoryStorage, type Storage } from '@noda/core'
+import type { RedisClient } from './client'
+export { connect, keyspace } from './client'
+export type { Connection, ConnectionOptions, RedisClient } from './client'
+export { createRedisThreadStore } from './thread-store'
+export type { RedisThreadStoreOptions } from './thread-store'
+export { createRedisBackplane } from './backplane'
+export type { RedisBackplaneOptions } from './backplane'
 
 /**
  * Redis-backed storage, and the one switch between developing and deploying.
@@ -13,12 +20,6 @@ import { memoryStorage, type Storage } from '@noda/core'
  * application decides how durable it is, and it should read as a fact rather
  * than as plumbing.
  */
-
-/** The narrow surface used here — any ioredis-compatible client satisfies it. */
-export interface RedisClient {
-  quit?(): Promise<unknown>
-  disconnect?(): void
-}
 
 export interface RedisStorageOptions {
   /**
