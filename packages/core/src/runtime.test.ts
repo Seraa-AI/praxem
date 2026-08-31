@@ -14,6 +14,8 @@ import { definePart } from './part'
 import { defineApp, definePlugin } from './plugin'
 import { defineResource } from './resource'
 import { createHttpHandler } from './http'
+import { silentSink } from './logger'
+import type { LogRecord } from './logger'
 import { createNoda, memoryStorage, type Storage } from './noda'
 import { spreadIf } from './optional'
 import { textStream, type TextChunk } from './stream'
@@ -222,7 +224,7 @@ function setup(options: Partial<RuntimeOptions> = {}): {
     app: buildApp(),
     backplane: recording,
     threads: createMemoryThreadStore(),
-    onWarning: () => {},
+    log: silentSink,
     // Rollback is real here rather than simulated: the fixture's state is a
     // Map, so a snapshot is a copy and a restore puts it back. Without a runner
     // a failed action would leave its writes behind, which is the thing under
@@ -320,7 +322,7 @@ describe('discovery', () => {
       app,
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
     })
 
     await expect(runtime.list('thing', {}, { principal })).rejects.toThrow(/not searchable/)
@@ -406,16 +408,20 @@ describe('resource envelopes', () => {
 
 describe('output schemas', () => {
   it('warns once at construction about actions with no output schema', () => {
-    const warnings: string[] = []
-    setup({ onWarning: (message) => warnings.push(message) })
+    const records: LogRecord[] = []
+    setup({ log: (record) => records.push(record) })
 
-    const unchecked = warnings.filter((warning) => warning.includes('No output schema'))
+    const unchecked = records.filter((record) => record.event === 'runtime.unchecked-output')
     expect(unchecked).toHaveLength(1)
-    expect(unchecked[0]).toContain('notes.run')
-    expect(unchecked[0]).toContain('notes.boom')
+
+    // Named in a field rather than spliced into the sentence, so a collector can
+    // group on them instead of parsing prose.
+    const named = unchecked[0]!.fields['actionIds'] as string[]
+    expect(named).toContain('notes.run')
+    expect(named).toContain('notes.boom')
     // These two declare output, so they must not be named.
-    expect(unchecked[0]).not.toContain('notes.list')
-    expect(unchecked[0]).not.toContain('notes.create')
+    expect(named).not.toContain('notes.list')
+    expect(named).not.toContain('notes.create')
   })
 
   it('throws when a read returns something its schema rejects', async () => {
@@ -438,7 +444,7 @@ describe('output schemas', () => {
       app,
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
     })
 
     await expect(runtime.invoke('bad.read', undefined, { principal })).rejects.toThrow(
@@ -466,7 +472,7 @@ describe('output schemas', () => {
       app,
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      onWarning: (message) => warnings.push(message),
+      log: (record) => warnings.push(record.message),
     })
 
     // The write already happened; failing the caller would lose more than it
@@ -615,7 +621,7 @@ describe('middleware', () => {
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
       middleware: [label('host')],
-      onWarning: () => {},
+      log: silentSink,
     })
 
     await runtime.invoke('guarded.run', undefined, { principal })
@@ -727,7 +733,7 @@ describe('middleware', () => {
       }),
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
     })
 
     const anonymous = { orgId: 'test' }
@@ -794,7 +800,7 @@ describe('middleware', () => {
       app: defineApp({ plugins: [plugin] }),
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
     })
 
     await expect(runtime.invoke('owned.touch', { id: 'missing' }, { principal })).rejects.toThrow(
@@ -805,8 +811,8 @@ describe('middleware', () => {
 
 describe('threads', () => {
   it('reports the first write discarded outside a thread', async () => {
-    const warnings: string[] = []
-    const { runtime } = setup({ onWarning: (message) => warnings.push(message) })
+    const records: LogRecord[] = []
+    const { runtime } = setup({ log: (record) => records.push(record) })
 
     const created = await runtime.invoke<{ note: Note }>(
       'notes.create',
@@ -818,8 +824,13 @@ describe('threads', () => {
     // the action directly instead of sending it through a thread.
     await runtime.invoke('notes.run', { id: created.output.note.id }, { principal })
 
-    expect(warnings.filter((warning) => warning.includes('outside a thread'))).toHaveLength(1)
-    expect(warnings.find((warning) => warning.includes('outside a thread'))).toContain('notes.run')
+    const discarded = records.filter((record) => record.event === 'thread.write-discarded')
+    expect(discarded).toHaveLength(1)
+    // The action is bound context now rather than a prefix spliced onto the
+    // sentence, which is what lets this line be tied to the invocation that
+    // produced it instead of only read.
+    expect(discarded[0]!.fields['actionId']).toBe('notes.run')
+    expect(discarded[0]!.fields['invocationId']).toEqual(expect.any(String))
   })
 })
 
@@ -1003,7 +1014,7 @@ describe('stopping a thread', () => {
       app,
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
     })
     const threads = createThreadRuntime(runtime)
 
@@ -1035,7 +1046,7 @@ describe('stopping a thread', () => {
       app,
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
     })
     const threads = createThreadRuntime(runtime)
 
@@ -1064,7 +1075,7 @@ describe('stopping a thread', () => {
       app,
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
     })
     const threads = createThreadRuntime(runtime, { maxQueuedTurns: 2 })
 
@@ -1170,7 +1181,7 @@ describe('joining a live topic', () => {
       app: buildApp(),
       backplane: createMemoryBackplane(),
       threads,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     await runtime.emitThreadEvent('t1', {
@@ -1222,7 +1233,7 @@ describe('join lifecycle', () => {
     const runtime = createRuntime({
       app: buildApp(),
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
       backplane: {
         publish: inner.publish.bind(inner),
         async subscribe(topic, handler) {
@@ -1545,7 +1556,7 @@ describe('commit-safe delivery', () => {
         subscribe: createMemoryBackplane().subscribe,
       },
       // The failure is the subject of this test, not a surprise.
-      onWarning: () => {},
+      log: silentSink,
     })
 
     // The write commits and the caller succeeds, even though nobody can be told.
@@ -1579,7 +1590,7 @@ describe('idempotency', () => {
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
       idempotency: createMemoryIdempotencyStore(),
-      onWarning: () => {},
+      log: silentSink,
     })
 
   it('runs once for a repeated request key and returns the first result', async () => {
@@ -1805,7 +1816,7 @@ describe('threads', () => {
     const runtime = createRuntime({
       app,
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
       backplane: {
         publish: async (_topic, frame) => {
           if (frame.t === 'thread.event') published.push(frame.transient ? 'transient' : 'durable')
@@ -1834,6 +1845,7 @@ describe('context composition', () => {
         expect(ctx.principal.orgId).toBe('test')
         expect(Object.keys(ctx).sort()).toEqual([
           'invoke',
+          'log',
           'principal',
           'schedule',
           'signal',
@@ -1850,7 +1862,7 @@ describe('context composition', () => {
       app,
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
     })
 
     await expect(runtime.invoke('bare.check', undefined, { principal })).resolves.toMatchObject({
@@ -1995,7 +2007,7 @@ describe('Message routing', () => {
       app: defineApp({ plugins: [silent] }),
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
     })
     const threads = createThreadRuntime(runtime)
 
@@ -2044,7 +2056,7 @@ describe('Message routing', () => {
       app: defineApp({ plugins: [kinds] }),
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
     })
 
     await expect(
@@ -2111,7 +2123,7 @@ describe('Message routing', () => {
       app: defineApp({ plugins: [guarded] }),
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
     })
 
     await expect(
@@ -2153,7 +2165,7 @@ describe('Scheduling by Action object', () => {
       app: defineApp({ plugins: [scheduling] }),
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
       runners: {
         background: {
           enqueue: async (job, options) => {
@@ -2204,7 +2216,7 @@ describe('Scheduling by Action object', () => {
       app: defineApp({ plugins: [scheduling] }),
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
       runners: { background: { enqueue: async () => 'job_1' } },
       defaultRunner: 'background',
     })
@@ -2219,16 +2231,16 @@ describe('createNoda', () => {
   const anonymous = new Request('http://localhost/api/actions/notes.list', { method: 'POST' })
 
   it('returns the same runtime for the same singleton key', () => {
-    const first = createNoda({ app: buildApp(), singleton: 'reuse', onWarning: () => {} })
-    const second = createNoda({ app: buildApp(), singleton: 'reuse', onWarning: () => {} })
+    const first = createNoda({ app: buildApp(), singleton: 'reuse', log: silentSink })
+    const second = createNoda({ app: buildApp(), singleton: 'reuse', log: silentSink })
 
     expect(second).toBe(first)
     return first.close()
   })
 
   it('builds a fresh runtime when the singleton is declined', async () => {
-    const first = createNoda({ app: buildApp(), singleton: false, onWarning: () => {} })
-    const second = createNoda({ app: buildApp(), singleton: false, onWarning: () => {} })
+    const first = createNoda({ app: buildApp(), singleton: false, log: silentSink })
+    const second = createNoda({ app: buildApp(), singleton: false, log: silentSink })
 
     expect(second).not.toBe(first)
     await first.close()
@@ -2242,7 +2254,7 @@ describe('createNoda', () => {
       // callback into Noda when it starts consuming.
       app: buildApp({ enqueue: async () => 'job_1' }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     await noda.start()
@@ -2263,7 +2275,7 @@ describe('createNoda', () => {
     const noda = createNoda({
       app: buildApp(),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
       principal: (request) =>
         request.headers.get('x-anonymous') === '1'
           ? { orgId: 'org_1' }
@@ -2286,7 +2298,7 @@ describe('createNoda', () => {
     const noda = createNoda({
       app: buildApp(),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
       prefix: '/noda',
       principal: () => principal,
     })
@@ -2307,7 +2319,7 @@ describe('createNoda', () => {
     const noda = createNoda({
       app: buildApp(),
       singleton: false,
-      onWarning: (message) => warnings.push(message),
+      log: (record) => warnings.push(record.message),
     })
 
     expect(warnings.filter((message) => message.includes('No storage'))).toHaveLength(1)
@@ -2336,7 +2348,7 @@ describe('createNoda', () => {
       app: buildApp(),
       singleton: false,
       storage,
-      onWarning: () => {},
+      log: silentSink,
       projectionRetryMs: 5,
     })
 
@@ -2359,7 +2371,7 @@ describe('createNoda', () => {
       }),
       singleton: 'closing',
       storage,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     await noda.start()
@@ -2368,7 +2380,7 @@ describe('createNoda', () => {
 
     // And the key is released, so the next call builds rather than handing back
     // a runtime whose connections are gone.
-    const next = createNoda({ app: buildApp(), singleton: 'closing', onWarning: () => {} })
+    const next = createNoda({ app: buildApp(), singleton: 'closing', log: silentSink })
     expect(next).not.toBe(noda)
     await next.close()
   })
@@ -2413,7 +2425,7 @@ describe('Orchestrator facilities', () => {
       app: defineApp({ plugins: [inspecting] }),
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
     })
 
     await withTools.invoke('inspect.look', undefined, { principal })
@@ -2441,7 +2453,7 @@ describe('Orchestrator facilities', () => {
       app: defineApp({ plugins: [asking] }),
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
     })
 
     // Not an error: the same action has to stay runnable from a job and a cron.
@@ -2538,7 +2550,7 @@ describe('Thread access', () => {
       app: defineApp({ plugins: [guarded] }),
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
     })
   }
 
@@ -2724,7 +2736,7 @@ describe('Provisional join boundary', () => {
       app: defineApp({ plugins: [plugin] }),
       backplane: createMemoryBackplane(),
       threads: racing,
-      onWarning: () => {},
+      log: silentSink,
     })
     const threads = createThreadRuntime(runtime)
     const caller = { orgId: 'org_1', userId: 'someone' }
@@ -2798,7 +2810,7 @@ describe('Lifecycle', () => {
       onStop: async () => void order.push('stop:app'),
     })
 
-    const noda = createNoda({ app, singleton: false, onWarning: () => {} })
+    const noda = createNoda({ app, singleton: false, log: silentSink })
     expect(noda.running).toBe(false)
 
     await noda.start()
@@ -2822,7 +2834,7 @@ describe('Lifecycle', () => {
     const app = defineApp({
       plugins: [plugin('one'), plugin('broken', { fail: true }), plugin('three')],
     })
-    const noda = createNoda({ app, singleton: false, onWarning: () => {} })
+    const noda = createNoda({ app, singleton: false, log: silentSink })
 
     await expect(noda.start()).rejects.toThrow(/Starting "broken" failed, so nothing is running/)
 
@@ -2836,7 +2848,7 @@ describe('Lifecycle', () => {
     const noda = createNoda({
       app: defineApp({ plugins: [plugin('once')] }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     await Promise.all([noda.start(), noda.start()])
@@ -2861,7 +2873,7 @@ describe('Lifecycle', () => {
         ],
       }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     const first = noda.start()
@@ -2896,7 +2908,7 @@ describe('Lifecycle', () => {
       app: defineApp({ plugins: [] }),
       storage,
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     const first = noda.start()
@@ -2936,7 +2948,7 @@ describe('Lifecycle', () => {
       }),
       storage,
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     const starting = noda.start()
@@ -2970,7 +2982,7 @@ describe('Lifecycle', () => {
         ],
       }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     const starting = noda.start()
@@ -3000,7 +3012,7 @@ describe('Lifecycle', () => {
     const storageStarted = new Promise<void>((resolve) => {
       storageEntered = resolve
     })
-    const warnings: string[] = []
+    const records: LogRecord[] = []
     const noda = createNoda({
       // The queue stops through the lifecycle now, so a driver that refuses to
       // close is warned about and stepped over — the same treatment a plugin's
@@ -3014,7 +3026,7 @@ describe('Lifecycle', () => {
         },
       }),
       singleton: false,
-      onWarning: (message) => void warnings.push(message),
+      log: (record) => void records.push(record),
       storage: {
         ...memoryStorage(),
         close: async () => {
@@ -3037,7 +3049,12 @@ describe('Lifecycle', () => {
     // The queue released before storage, and its failure did not stop storage
     // from being tried — which is the property that keeps a process exiting.
     expect(released).toEqual(['jobs', 'storage'])
-    expect(warnings.some((message) => /jobs would not close/.test(message))).toBe(true)
+    // The cause travels as `error` rather than being flattened into the
+    // sentence, so a sink can keep the stack and a collector can group on the
+    // event without parsing prose.
+    const failed = records.find((record) => record.event === 'lifecycle.stop-failed')
+    expect(failed?.fields['resource']).toBe('runner background')
+    expect((failed?.error as Error).message).toBe('jobs would not close')
     expect(closed).toBe(false)
 
     releaseStorage()
@@ -3059,7 +3076,7 @@ describe('Lifecycle', () => {
     const noda = createNoda({
       app: defineApp({ plugins: [plugin('first'), noisy] }),
       singleton: false,
-      onWarning: (message) => warnings.push(message),
+      log: (record) => warnings.push(record.message),
     })
 
     await noda.start()
@@ -3086,7 +3103,7 @@ describe('Lifecycle', () => {
     const noda = createNoda({
       app: defineApp({ plugins: [watching] }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
     await noda.start()
     expect(signalled).toBe(false)
@@ -3111,7 +3128,7 @@ describe('Lifecycle', () => {
     const noda = createNoda({
       app: defineApp({ plugins: [seeding] }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
     await noda.start()
 
@@ -3133,7 +3150,7 @@ describe('Storage lifecycle', () => {
         ],
       }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
       storage: { ...memoryStorage(), start: async () => void order.push('storage') },
     })
 
@@ -3147,7 +3164,7 @@ describe('Storage lifecycle', () => {
     const noda = createNoda({
       app: defineApp({ plugins: [] }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
       storage: {
         ...memoryStorage(),
         start: async () => {
@@ -3172,7 +3189,7 @@ describe('Cancellation across processes', () => {
   function twoProcesses() {
     const backplane = createMemoryBackplane()
     const threads = createMemoryThreadStore()
-    const build = () => createRuntime({ app: buildApp(), backplane, threads, onWarning: () => {} })
+    const build = () => createRuntime({ app: buildApp(), backplane, threads, log: silentSink })
 
     const worker = build()
     const web = build()
@@ -3245,13 +3262,13 @@ describe('Cancellation across processes', () => {
       app: buildApp(),
       backplane: withoutControlNotifications,
       threads: store,
-      onWarning: () => {},
+      log: silentSink,
     })
     const webRuntime = createRuntime({
       app: buildApp(),
       backplane: withoutControlNotifications,
       threads: store,
-      onWarning: () => {},
+      log: silentSink,
     })
     const worker = createThreadRuntime(workerRuntime, { cancellationPollMs: 5 })
     const web = createThreadRuntime(webRuntime)
@@ -3287,7 +3304,7 @@ describe('Cancellation across processes', () => {
       app: buildApp(),
       backplane,
       threads: createMemoryThreadStore(),
-      onWarning: () => {},
+      log: silentSink,
     })
 
     await createThreadRuntime(runtime).send({
@@ -3337,7 +3354,7 @@ describe('Turn lease', () => {
     const backplane = createMemoryBackplane()
     const store = createMemoryThreadStore()
     const build = () =>
-      createRuntime({ app: buildApp(), backplane, threads: store, onWarning: () => {} })
+      createRuntime({ app: buildApp(), backplane, threads: store, log: silentSink })
 
     const a = build()
     const b = build()
@@ -3470,7 +3487,7 @@ describe('Turn lease', () => {
       app: buildApp(),
       backplane: createMemoryBackplane(),
       threads: losesTheLease,
-      onWarning: () => {},
+      log: silentSink,
     })
     const threads = createThreadRuntime(runtime, { turnLeaseMs: 30 })
 
@@ -3502,7 +3519,7 @@ describe('Noda.run', () => {
         ],
       }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     const controller = new AbortController()
@@ -3524,7 +3541,7 @@ describe('Noda.run', () => {
     const noda = createNoda({
       app: defineApp({ plugins: [] }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     await noda.run({ signal: AbortSignal.abort(), signals: [] })
@@ -3538,7 +3555,7 @@ describe('Noda.run', () => {
         plugins: [definePlugin({ id: 'twice', onStop: () => void (stops += 1) })],
       }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     const controller = new AbortController()
@@ -3559,7 +3576,7 @@ describe('Noda.run shutdown sources', () => {
     const noda = createNoda({
       app: defineApp({ plugins: [definePlugin({ id: 'external' })] }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     const running = noda.run({ signal: new AbortController().signal, signals: [] })
@@ -3577,7 +3594,7 @@ describe('Noda.run shutdown sources', () => {
     const noda = createNoda({
       app: defineApp({ plugins: [] }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     // Feature detection turns a configuration mistake into an invisible hang:
@@ -3611,7 +3628,7 @@ describe('Noda.run shutdown sources', () => {
         ],
       }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     const running = noda.run({ signal: controller.signal, signals: [] })
@@ -3649,7 +3666,7 @@ describe('Noda.run shutdown sources', () => {
           plugins: [definePlugin({ id: 'slow-stop', onStop: () => slowStop })],
         }),
         singleton: false,
-        onWarning: () => {},
+        log: silentSink,
       })
 
       const running = noda.run()
@@ -3691,7 +3708,7 @@ describe('Host lifecycle hooks', () => {
         onStop: () => void order.push('app stop'),
       }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     // Whatever this process is — a worker consuming a queue, a metrics
@@ -3718,7 +3735,7 @@ describe('Host lifecycle hooks', () => {
     const noda = createNoda({
       app: defineApp({ plugins: [] }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     await noda.start({
@@ -3742,7 +3759,7 @@ describe('Host lifecycle hooks', () => {
     const noda = createNoda({
       app: defineApp({ plugins: [] }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     const controller = new AbortController()
@@ -3767,7 +3784,7 @@ describe('Host lifecycle hooks', () => {
         plugins: [definePlugin({ id: 'never', onStart: () => void order.push('plugin') })],
       }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     // The host opens first, so a host that cannot open means the application
@@ -3795,7 +3812,7 @@ describe('Principal resolution', () => {
         principal: () => ({ orgId: 'acme', userId: 'u1' }),
       }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     expect(await noda.principal(request)).toEqual({ orgId: 'acme', userId: 'u1' })
@@ -3808,7 +3825,7 @@ describe('Principal resolution', () => {
       // the app graph — the same nesting host middleware has over the app's.
       principal: () => ({ orgId: 'admin', userId: 'root' }),
       singleton: false,
-      onWarning: () => {},
+      log: silentSink,
     })
 
     expect(await noda.principal(request)).toEqual({ orgId: 'admin', userId: 'root' })
@@ -3819,7 +3836,7 @@ describe('Principal resolution', () => {
     const noda = createNoda({
       app: defineApp({ plugins: [] }),
       singleton: false,
-      onWarning: (message) => void warnings.push(message),
+      log: (record) => void warnings.push(record.message),
     })
 
     expect(warnings.some((message) => /No principal resolver/.test(message))).toBe(true)
@@ -3831,7 +3848,7 @@ describe('Principal resolution', () => {
     createNoda({
       app: defineApp({ plugins: [], principal: () => ({ orgId: 'acme' }) }),
       singleton: false,
-      onWarning: (message) => void warnings.push(message),
+      log: (record) => void warnings.push(record.message),
     })
 
     // The warning exists to catch an app with no identity at all. An app that

@@ -22,7 +22,12 @@ export function createTodoNoda(): Noda {
     // No `runners` and no `principal`: both are the application's, declared in
     // `app.ts`. What is left here is what a deployment actually decides.
     prefix: '/api',
-    onError: (error) => console.error('[noda:http]', error),
+
+    // No `log` either. The default sink already shows everything while
+    // developing, drops `debug` in production, writes JSON where a collector is
+    // reading, and takes `NODA_LOG_LEVEL` when you need more from something
+    // already running. A deployment that wants a different one passes it here.
+    onError: (error) => noda.runtime.log.error('http.failed', 'An HTTP request failed.', { error }),
 
     // One runtime per process. The web process and the worker are separate
     // processes, so they no longer need distinct keys to avoid colliding —

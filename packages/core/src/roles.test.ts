@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { defineApp, definePlugin } from './plugin'
 import type { App } from './plugin'
+import { silentSink } from './logger'
 import { createNoda, memoryStorage } from './noda'
 import type { Noda } from './noda'
 import { defineRunner, inlineRunner } from './jobs'
@@ -30,7 +31,7 @@ function recordingRunner(order: string[]): Runner & { jobs: Job[] } {
 }
 
 function runtimeFor(app: App<any, any>) {
-  return createNoda({ app, singleton: false, onWarning: () => {}, storage: memoryStorage() })
+  return createNoda({ app, singleton: false, log: silentSink, storage: memoryStorage() })
 }
 
 /**

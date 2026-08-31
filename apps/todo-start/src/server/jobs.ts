@@ -1,6 +1,6 @@
 import { Queue, Worker, type ConnectionOptions } from 'bullmq'
 import { defineRunner, inlineRunner, spreadIf } from '@noda/core'
-import type { Job, Runner } from '@noda/core'
+import type { Job, Logger, Runner } from '@noda/core'
 
 /**
  * What this driver accepts beyond what Noda knows about.
@@ -72,16 +72,20 @@ export const background: Runner = usingBull()
   ? defineRunner({
       name: 'bullmq:noda-jobs',
 
-      start: () => {
+      // The logger is captured here and threaded into every other method, which
+      // is what `defineRunner` passing the started value along is for. A driver
+      // is built before the runtime exists, so this is the first moment it can
+      // reach the one sink — and a second logger would be a second format.
+      start: ({ log }) => {
         const queue = new Queue(QUEUE, { connection: connection() })
         // Without a handler an unreachable Redis takes the web server down with
         // it, which is a poor trade: the queue is one feature, and the app
         // should say so rather than refusing to boot.
-        queue.on('error', reportOnce)
-        return queue
+        queue.on('error', (error) => reportOnce(log, error))
+        return { queue, log }
       },
 
-      enqueue: async (queue, job, options) => {
+      enqueue: async ({ queue }, job, options) => {
         const added = await queue.add(job.actionId, job, {
           ...spreadIf('delay', options.delayMs),
           // Declared by this app above, so a plugin can ask for them by name.
@@ -109,24 +113,32 @@ export const background: Runner = usingBull()
        * `run` arrives from the runtime at the moment this process starts
        * consuming, so this file never holds a runtime of its own.
        */
-      consume: (_queue, run) => {
+      consume: ({ log }, run) => {
         const worker = new Worker(QUEUE, (job) => run(job.data as Job, String(job.id)), {
           connection: connection(),
           concurrency: 4,
         })
 
-        worker.on('error', reportOnce)
+        worker.on('error', (error) => reportOnce(log, error))
         worker.on('failed', (job, error) => {
-          console.warn(`[jobs] ${job?.name ?? 'job'} failed: ${error.message}`)
+          log.warn('runner.job-failed', 'BullMQ reported a failed job.', {
+            error,
+            actionId: job?.name,
+            jobId: job?.id,
+            attempt: job?.attemptsMade,
+          })
         })
         worker.on('completed', (job) => {
-          console.info(`[jobs] ${job.name} ran (job ${job.id})`)
+          log.info('runner.job-ran', 'BullMQ finished a job.', {
+            actionId: job.name,
+            jobId: job.id,
+          })
         })
 
         return { close: () => worker.close() }
       },
 
-      stop: (queue) => queue.close(),
+      stop: ({ queue }) => queue.close(),
     })
   : // One process, one timer: it enqueues and runs its own work, because there
     // is nowhere else for the work to go.
@@ -148,11 +160,13 @@ function usingBull(): boolean {
  * otherwise, and a log that repeats teaches people to stop reading it.
  */
 let reported = false
-function reportOnce(error: Error): void {
+function reportOnce(log: Logger, error: Error): void {
   if (reported) return
   reported = true
-  console.warn(
-    `[jobs] Redis unavailable (${error.message}). Scheduling will fail until it is reachable — ` +
-      `start Redis and set REDIS_URL, or unset it to run the whole app in memory.`,
+  log.error(
+    'runner.unreachable',
+    'Redis is unavailable. Scheduling will fail until it is reachable — start Redis and set ' +
+      'REDIS_URL, or unset it to run the whole app in memory.',
+    { error },
   )
 }

@@ -26,16 +26,20 @@ const auditMutations: Middleware = async (ctx, next) => {
   const startedAt = Date.now()
   try {
     const result = await next()
-    console.info(
-      `[audit] ${ctx.invocation.id} by ${ctx.principal.userId} (${Date.now() - startedAt}ms)`,
-    )
+    // No ids repeated: `ctx.log` is already bound to the invocation, the action,
+    // the plugin and the principal. What this line adds is the duration and the
+    // fact that it was a mutation.
+    ctx.log.info('audit.mutation', 'A mutation completed.', {
+      effect: ctx.invocation.effect,
+      durationMs: Date.now() - startedAt,
+    })
     return result
   } catch (error) {
-    console.warn(
-      `[audit] ${ctx.invocation.id} by ${ctx.principal.userId} FAILED: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    )
+    ctx.log.warn('audit.mutation-failed', 'A mutation failed.', {
+      error,
+      effect: ctx.invocation.effect,
+      durationMs: Date.now() - startedAt,
+    })
     throw error
   }
 }

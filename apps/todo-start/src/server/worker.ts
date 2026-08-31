@@ -17,6 +17,6 @@
  */
 import { noda } from './runtime'
 
-console.info('[worker] starting — consuming jobs, no HTTP surface')
+noda.log.info('worker.starting', 'Consuming jobs; no HTTP surface.', { role: 'worker' })
 await noda.work()
-console.info('[worker] stopped')
+noda.log.info('worker.stopped', 'The worker shut down cleanly.')

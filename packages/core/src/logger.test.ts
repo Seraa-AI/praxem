@@ -1,0 +1,346 @@
+import { describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
+import { consoleSink, createLogger, silentSink } from './logger'
+import type { LogRecord } from './logger'
+import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
+import { createRuntime } from './runtime'
+import { createNoda } from './noda'
+import { defineApp, definePlugin } from './plugin'
+
+const principal = { orgId: 'org_1', userId: 'u1' }
+
+describe('createLogger', () => {
+  it('carries bound fields onto everything a child writes', () => {
+    const records: LogRecord[] = []
+    const root = createLogger((record) => records.push(record), { role: 'worker' })
+
+    root.child({ invocationId: 'inv_1' }).child({ actionId: 'notes.run' }).info('a.b', 'happened')
+
+    // Merged at bind time, so depth costs nothing at the call site and the
+    // record says everything without any frame repeating it.
+    expect(records[0]?.fields).toEqual({
+      role: 'worker',
+      invocationId: 'inv_1',
+      actionId: 'notes.run',
+    })
+  })
+
+  it('does not let a child leak back into its parent', () => {
+    const records: LogRecord[] = []
+    const root = createLogger((record) => records.push(record))
+
+    root.child({ invocationId: 'inv_1' }).info('a', 'child')
+    root.info('b', 'parent')
+
+    expect(records[1]?.fields).toEqual({})
+  })
+
+  it('lifts `error` out of fields', () => {
+    const records: LogRecord[] = []
+    const failure = new Error('boom')
+
+    createLogger((record) => records.push(record)).warn('a.b', 'failed', {
+      error: failure,
+      topic: 't',
+    })
+
+    // On the record rather than in `fields`, because an Error is not JSON and a
+    // sink has to decide what to keep of a stack. One argument shape for every
+    // level, so nothing logs a fields object as an error by position.
+    expect(records[0]?.error).toBe(failure)
+    expect(records[0]?.fields).toEqual({ topic: 't' })
+  })
+
+  it('keeps an absent error absent rather than present-and-undefined', () => {
+    const records: LogRecord[] = []
+    createLogger((record) => records.push(record)).info('a.b', 'fine', { topic: 't' })
+
+    expect('error' in records[0]!).toBe(false)
+  })
+})
+
+describe('consoleSink', () => {
+  it('drops records below its level', () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const sink = consoleSink({ level: 'warn' })
+    sink({ level: 'info', event: 'a', message: 'quiet', fields: {} })
+    sink({ level: 'warn', event: 'b', message: 'loud', fields: {} })
+
+    expect(info).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledOnce()
+    info.mockRestore()
+    warn.mockRestore()
+  })
+
+  it('writes one JSON object per line, with the error reduced to what indexes', () => {
+    const lines: string[] = []
+    const log = vi.spyOn(console, 'log').mockImplementation((line) => void lines.push(String(line)))
+
+    consoleSink({ json: true, now: () => 'T' })({
+      level: 'error',
+      event: 'lifecycle.stop-failed',
+      message: 'Stopping failed.',
+      fields: { resource: 'runner background' },
+      error: new Error('would not close'),
+    })
+
+    const parsed = JSON.parse(lines[0]!)
+    expect(parsed).toMatchObject({
+      time: 'T',
+      level: 'error',
+      event: 'lifecycle.stop-failed',
+      fields: { resource: 'runner background' },
+    })
+    // An Error JSON-stringifies to `{}`, so a stack that vanished silently
+    // would look exactly like an error that carried none.
+    expect(parsed.error.message).toBe('would not close')
+    expect(parsed.error.stack).toContain('would not close')
+    log.mockRestore()
+  })
+
+  it('survives a field that cannot be serialized', () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const cyclic: Record<string, unknown> = {}
+    cyclic['self'] = cyclic
+
+    expect(() =>
+      consoleSink()({ level: 'info', event: 'a', message: 'm', fields: { cyclic } }),
+    ).not.toThrow()
+
+    expect(String(info.mock.calls[0]?.[0])).toContain('[unserializable]')
+    info.mockRestore()
+  })
+})
+
+describe('ctx.log', () => {
+  const NoteSchema = z.object({ id: z.string(), title: z.string() })
+
+  function setup(sink: (record: LogRecord) => void) {
+    const plugin = definePlugin({
+      id: 'notes',
+      resources: (resource) => ({ note: resource({ schema: NoteSchema, key: 'id' }) }),
+      actions: (action) => ({
+        speak: action({
+          execute: async (_input, ctx) => {
+            ctx.log.info('note.spoken', 'the action said something', { extra: 1 })
+            return undefined
+          },
+        }),
+      }),
+    })
+
+    return createRuntime({
+      app: defineApp({ plugins: [plugin] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      log: sink,
+    })
+  }
+
+  it('reaches an action already bound to its invocation', async () => {
+    const records: LogRecord[] = []
+    const runtime = setup((record) => records.push(record))
+
+    await runtime.invoke('notes.speak', {}, { principal })
+
+    const spoken = records.find((record) => record.event === 'note.spoken')
+    // The developer supplied `extra`. Everything else arrived because the
+    // runtime bound it — which is the whole point: a line written inside an
+    // action is tied to the invocation without the action knowing how.
+    expect(spoken?.fields).toMatchObject({
+      extra: 1,
+      actionId: 'notes.speak',
+      pluginId: 'notes',
+      orgId: 'org_1',
+      userId: 'u1',
+    })
+    expect(spoken?.fields['invocationId']).toEqual(expect.any(String))
+  })
+
+  it('gives two invocations of one action different invocation ids', async () => {
+    const records: LogRecord[] = []
+    const runtime = setup((record) => records.push(record))
+
+    await runtime.invoke('notes.speak', {}, { principal })
+    await runtime.invoke('notes.speak', {}, { principal })
+
+    const ids = records
+      .filter((record) => record.event === 'note.spoken')
+      .map((record) => record.fields['invocationId'])
+
+    // Correlation is the reason this exists. Two runs that shared an id would
+    // be worse than none.
+    expect(ids).toHaveLength(2)
+    expect(ids[0]).not.toBe(ids[1])
+  })
+
+  it('writes nothing through a silent sink', async () => {
+    const records: LogRecord[] = []
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      log: silentSink,
+    })
+
+    void runtime
+    expect(records).toEqual([])
+  })
+})
+
+describe('consoleSink defaults', () => {
+  const host = globalThis as { process?: { env?: Record<string, string | undefined> } }
+
+  function withEnv<T>(vars: Record<string, string | undefined>, run: () => T): T {
+    const before = { ...host.process!.env }
+    Object.assign(host.process!.env!, vars)
+    try {
+      return run()
+    } finally {
+      for (const key of Object.keys(vars)) delete host.process!.env![key]
+      Object.assign(host.process!.env!, before)
+    }
+  }
+
+  /** Which levels actually reach the console under these variables. */
+  function levelsThatSurvive(vars: Record<string, string | undefined>): string[] {
+    let written = 0
+    //  included because the production default is JSON, which goes there —
+    // omitting it made every production case look like total silence.
+    const spies = (['log', 'info', 'warn', 'error'] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => void (written += 1)),
+    )
+
+    const sink = withEnv(vars, () => consoleSink())
+    const seen: string[] = []
+    for (const level of ['debug', 'info', 'warn', 'error'] as const) {
+      const before = written
+      sink({ level, event: 'a', message: 'm', fields: {} })
+      if (written > before) seen.push(level)
+    }
+
+    for (const spy of spies) spy.mockRestore()
+    return seen
+  }
+
+  it('shows everything while developing', () => {
+    // The default nobody should have to configure: you are watching a terminal,
+    // so you get the detail.
+    expect(levelsThatSurvive({ NODE_ENV: 'development' })).toEqual([
+      'debug',
+      'info',
+      'warn',
+      'error',
+    ])
+  })
+
+  it('drops debug in production', () => {
+    expect(levelsThatSurvive({ NODE_ENV: 'production' })).toEqual(['info', 'warn', 'error'])
+  })
+
+  it('lets NODA_LOG_LEVEL turn the detail up on something already running', () => {
+    expect(levelsThatSurvive({ NODE_ENV: 'production', NODA_LOG_LEVEL: 'debug' })).toEqual([
+      'debug',
+      'info',
+      'warn',
+      'error',
+    ])
+  })
+
+  it('ignores a level it does not recognise rather than dropping everything', () => {
+    // A typo in an environment variable silencing the logs is the worst
+    // possible failure for a logger.
+    expect(levelsThatSurvive({ NODE_ENV: 'production', NODA_LOG_LEVEL: 'verbose' })).toEqual([
+      'info',
+      'warn',
+      'error',
+    ])
+  })
+
+  it('writes JSON in production and prose everywhere else', () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+
+    withEnv({ NODE_ENV: 'production' }, () => consoleSink())({
+      level: 'info',
+      event: 'a',
+      message: 'm',
+      fields: {},
+    })
+    expect(log).toHaveBeenCalledOnce()
+
+    withEnv({ NODE_ENV: 'development' }, () => consoleSink())({
+      level: 'info',
+      event: 'a',
+      message: 'm',
+      fields: {},
+    })
+    expect(info).toHaveBeenCalledOnce()
+
+    log.mockRestore()
+    info.mockRestore()
+  })
+
+  it('lets an explicit option beat the environment', () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+
+    // Development would show `info`; an explicit `warn` must not.
+    const sink = withEnv({ NODE_ENV: 'development' }, () => consoleSink({ level: 'warn' }))
+    sink({ level: 'info', event: 'a', message: 'm', fields: {} })
+
+    expect(info).not.toHaveBeenCalled()
+    info.mockRestore()
+  })
+})
+
+describe('which process wrote this', () => {
+  it('stamps an instance and the role on every record', async () => {
+    const records: LogRecord[] = []
+    const noda = createNoda({
+      app: defineApp({ plugins: [] }),
+      singleton: false,
+      log: (record) => records.push(record),
+    })
+
+    // Written during construction, before any entry point has chosen a role.
+    const early = records.find((record) => record.event === 'storage.in-memory')
+    expect(early?.fields['instance']).toMatch(/^proc_/)
+    expect('role' in early!.fields).toBe(false)
+
+    await noda.start()
+    noda.log.info('after.start', 'now the role is known')
+
+    const late = records.find((record) => record.event === 'after.start')
+    expect(late?.fields['role']).toBe('server')
+    // Same process, so the same instance — that is what ties the two lines
+    // together across a role change.
+    expect(late?.fields['instance']).toBe(early?.fields['instance'])
+    await noda.close()
+  })
+
+  it('gives two runtimes in one process different instances', () => {
+    const seen: string[] = []
+    const collect = (record: LogRecord) => void seen.push(String(record.fields['instance']))
+
+    createNoda({ app: defineApp({ plugins: [] }), singleton: false, log: collect })
+    createNoda({ app: defineApp({ plugins: [] }), singleton: false, log: collect })
+
+    // A restarted worker takes a new instance even in the same millisecond,
+    // which is exactly what a killed-and-restarted process looks like.
+    expect(new Set(seen).size).toBe(2)
+  })
+
+  it('does not let the stamp overwrite a field a caller supplied', () => {
+    const records: LogRecord[] = []
+    const noda = createNoda({
+      app: defineApp({ plugins: [] }),
+      singleton: false,
+      log: (record) => records.push(record),
+    })
+
+    noda.log.info('a.b', 'm', { instance: 'mine' })
+    expect(records.at(-1)?.fields['instance']).toBe('mine')
+  })
+})

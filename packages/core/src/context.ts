@@ -1,3 +1,4 @@
+import type { Logger } from './logger'
 import type { Schedule } from './jobs'
 import type { Action, ActionInputOf, ActionOutputOf } from './action'
 import type { PartRecord } from './part'
@@ -90,6 +91,7 @@ export interface RuntimeEnv {
   transcript: (options?: { limit?: number }) => Promise<TranscriptMessage[]>
   stores: StoreRegistry
   thread: ThreadWriter<PartRecord>
+  log: Logger
 }
 
 /** Always present, whatever the action composed. */
@@ -101,6 +103,22 @@ export interface BaseContext {
   schedule: Schedule
   tools: RuntimeEnv['tools']
   transcript: RuntimeEnv['transcript']
+  /**
+   * Say something about this invocation.
+   *
+   * Already bound to it — the invocation id, the action, the plugin, the
+   * principal and the process role travel on every record without any call site
+   * repeating them. So a line written four frames deep inside an action can be
+   * tied to the request that caused it and to whichever process ran it, which
+   * is the difference between a log and a pile of sentences.
+   *
+   *     ctx.log.info('todo.executed', 'finished the run', { todoId: todo.id })
+   *
+   * Which levels survive is the deployment's choice, made once where the sink
+   * is configured — `debug` locally, `info` in production — rather than by an
+   * `if` at every call site.
+   */
+  log: Logger
 }
 
 export interface ContextProvider<T extends object> {
@@ -203,5 +221,6 @@ export function baseContext(env: RuntimeEnv): BaseContext {
     schedule: env.schedule,
     tools: env.tools,
     transcript: env.transcript,
+    log: env.log,
   }
 }

@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
+import { silentSink } from '@noda/core'
 import { createNoda, defineApp, memoryStorage } from '@noda/core'
 import { attachNodeSockets } from './index'
 
@@ -26,7 +27,7 @@ function noda() {
   const instance = createNoda({
     app: defineApp({ plugins: [] }),
     singleton: false,
-    onWarning: () => {},
+    log: silentSink,
     storage: memoryStorage(),
   })
   runtimes.push(instance)

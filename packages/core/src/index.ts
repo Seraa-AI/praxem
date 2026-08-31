@@ -186,6 +186,17 @@ export type { ResumeMode, ResumeRequest, ResumeResolution } from './resume'
 export { Session, createSession } from './session'
 export type { SessionOptions } from './session'
 
+export { consoleSink, createLogger, silentSink } from './logger'
+export type {
+  ConsoleSinkOptions,
+  LogFields,
+  LogFieldsWithError,
+  Logger,
+  LogLevel,
+  LogRecord,
+  LogSink,
+} from './logger'
+
 export { definedEntries, spreadIf, suppliedEntries } from './optional'
 
 // Validation

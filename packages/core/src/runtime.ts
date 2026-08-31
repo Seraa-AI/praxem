@@ -6,6 +6,8 @@ import { chainMiddleware } from './middleware'
 import type { InvocationMeta, Middleware, MiddlewareContext } from './middleware'
 import type { Backplane, BackplaneMessage, Subscription } from './backplane'
 import type { App, AnyPlugin, StoreFactory } from './plugin'
+import { consoleSink, createLogger } from './logger'
+import type { Logger, LogSink } from './logger'
 import type { PartRecord } from './part'
 import { baseContext } from './context'
 import type { Invoke, InvokeFromActionOptions, Principal, RuntimeEnv, TraceMeta } from './context'
@@ -80,11 +82,13 @@ export interface RuntimeOptions {
   /** Ids for invocations, messages and parts. Injected so tests stay deterministic. */
   newId?: (prefix: string) => string
   /**
-   * Reports conditions that are wrong but not fatal — an unvalidated output, a
-   * schema mismatch after a commit. Defaults to `console.warn`; pass a function
-   * to route them somewhere, or a no-op to silence them.
+   * Where log records go. Defaults to a formatted console at `info`.
+   *
+   * One function, so adapting `pino`, `winston` or an OTel exporter is a lambda
+   * — and so the deployment decides what survives, the way it decides storage.
+   * `silentSink` for a test; `consoleSink({ json: true })` for a collector.
    */
-  onWarning?: (message: string, context: { actionId?: string }) => void
+  log?: LogSink
   /**
    * When resource changes are recorded for delivery.
    *
@@ -189,6 +193,12 @@ export class Runtime {
   private readonly newId: (prefix: string) => string
   private readonly projections: ProjectionWorker
   private readonly transactions: TransactionRunner
+  /**
+   * The runtime's own logger. Per-invocation children are bound in `envFor`,
+   * so anything written from inside an action already says which invocation,
+   * action, plugin and principal produced it.
+   */
+  readonly log: Logger
   private readonly storeFactories = new Map<string, StoreFactory<StoreRecord>>()
 
   constructor(options: RuntimeOptions) {
@@ -198,6 +208,7 @@ export class Runtime {
     this.newId = options.newId ?? defaultNewId
     this.options.outbox ??= createMemoryOutbox()
     // Declared explicitly, else whatever the app's stores brought with them.
+    this.log = createLogger(options.log ?? consoleSink())
     this.transactions = options.transactions ?? options.app.transactions ?? noTransactions
     this.projections = createProjectionWorker({
       outbox: this.options.outbox,
@@ -206,11 +217,15 @@ export class Runtime {
       // and the next pass retries — so they go where other non-fatal
       // conditions go rather than straight to the console.
       onError: (error, record) =>
-        (this.options.onWarning ?? defaultWarning)(
-          `Projection ${record.id} to "${record.topic}" failed and stays pending: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-          {},
+        this.log.warn(
+          'projection.deferred',
+          'A projection could not be delivered and stays pending for the next pass.',
+          {
+            error,
+            projectionId: record.id,
+            topic: record.topic,
+            invocationId: record.invocationId,
+          },
         ),
     })
     this.warnAboutUncheckedOutput()
@@ -219,11 +234,11 @@ export class Runtime {
 
   private warnAboutMissingTransactions(): void {
     if (this.transactions !== noTransactions) return
-    ;(this.options.onWarning ?? defaultWarning)(
+    this.log.warn(
+      'runtime.no-transactions',
       'No transaction runner: an action that writes and then fails will leave those writes ' +
         'behind with nothing published, so a read and every subscriber disagree until an ' +
         'unrelated mutation reconciles them. Pass `transactions` to createRuntime.',
-      {},
     )
   }
 
@@ -240,11 +255,11 @@ export class Runtime {
 
     if (unchecked.length === 0) return
 
-    const warn = this.options.onWarning ?? defaultWarning
-    warn(
-      `No output schema on ${unchecked.length} action(s): ${unchecked.join(', ')}. ` +
-        'Their results cross the wire unvalidated.',
-      {},
+    this.log.warn(
+      'runtime.unchecked-output',
+      `No output schema on ${unchecked.length} action(s). Their results cross the wire ` +
+        'unvalidated.',
+      { actionIds: unchecked },
     )
   }
 
@@ -781,7 +796,8 @@ export class Runtime {
         throw new RuntimeError('validation_failed', `Invalid output from "${action.id}": ${detail}`)
       }
 
-      this.options.onWarning?.(
+      this.log.warn(
+        'output.invalid-after-commit',
         `Invalid output from "${action.id}" after it already committed: ${detail}`,
         { actionId: action.id },
       )
@@ -1101,6 +1117,19 @@ export class Runtime {
       tx?: TransactionHandle
     },
   ): RuntimeEnv {
+    // Bound once per invocation. Every record written from inside the action —
+    // by the runtime or by the developer through `ctx.log` — carries these
+    // without any call site repeating them, which is what makes two processes'
+    // lines about one invocation correlate.
+    const log = this.log.child({
+      invocationId: call.trace.invocationId,
+      ...spreadIf('actionId', call.actionId),
+      pluginId: plugin.id,
+      orgId: call.principal.orgId,
+      ...spreadIf('userId', call.principal.userId),
+      ...spreadIf('threadId', call.thread?.threadId),
+    })
+
     const stores = () =>
       trackStores(
         (this.storeFactoryFor(plugin)?.({ principal: call.principal, tx: call.tx }) ??
@@ -1113,15 +1142,11 @@ export class Runtime {
       principal: call.principal,
       signal: call.signal,
       trace: call.trace,
+      log,
       stores: { forCurrentPlugin: stores },
       thread: call.thread
         ? this.threadWriter(call.thread.threadId, call.thread.messageId, call.thread.lease)
-        : nullThreadWriter((message) =>
-            (this.options.onWarning ?? defaultWarning)(
-              call.actionId ? `${call.actionId}: ${message}` : message,
-              call.actionId ? { actionId: call.actionId } : {},
-            ),
-          ),
+        : nullThreadWriter((message) => log.warn('thread.write-discarded', message)),
       invoke: (async (
         actionOrId: string | Action,
         input: unknown,
@@ -1316,10 +1341,6 @@ function asRuntimeError(error: unknown): RuntimeError {
 /** Mutation is the safe default; a read must say so. */
 function effectOf(action: Action<any, any, any, any>): ActionEffect {
   return action.effect ?? 'mutate'
-}
-
-function defaultWarning(message: string): void {
-  console.warn(`[noda] ${message}`)
 }
 
 let counter = 0

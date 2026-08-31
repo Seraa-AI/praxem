@@ -1,4 +1,5 @@
 import type { Runtime } from './runtime'
+import type { Logger } from './logger'
 
 /**
  * Starting and stopping the things a plugin owns.
@@ -32,6 +33,11 @@ export interface LifecycleHooks {
 
 export interface LifecycleContext {
   runtime: Runtime
+  /**
+   * The runtime's logger, so anything opening or closing can say so through the
+   * one sink rather than reaching for a console of its own.
+   */
+  log: Logger
   /**
    * Aborted when the runtime is closing.
    *
@@ -90,7 +96,7 @@ export class Lifecycle {
     hooks: ReadonlyArray<{ name: string } & LifecycleHooks>,
     onError?: (error: unknown, name: string) => void,
   ): Promise<void> {
-    const context: LifecycleContext = { runtime, signal: this.controller.signal }
+    const context: LifecycleContext = { runtime, log: runtime.log, signal: this.controller.signal }
 
     for (const hook of hooks) {
       try {
@@ -145,7 +151,7 @@ export class Lifecycle {
     runtime: Runtime,
     onError?: (error: unknown, name: string) => void,
   ): Promise<void> {
-    const context: LifecycleContext = { runtime, signal: this.controller.signal }
+    const context: LifecycleContext = { runtime, log: runtime.log, signal: this.controller.signal }
 
     // Reverse order: a plugin started after another may depend on it.
     for (const entry of [...this.started].reverse()) {
