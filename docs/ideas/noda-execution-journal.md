@@ -372,6 +372,66 @@ complete over attempt 2. Scenario 2 below — a slow attempt whose lease lapses
 while it is still alive — needs two runtimes racing one key rather than a kill,
 and is still unrun.
 
+## Crash test 2, run — and it found a defect
+
+`apps/todo-start/crash-fence.ts` runs the scenario `crash-lease.ts` could not
+reach: attempt 1 stays alive and outlives its own lease. Two runtimes, one
+Redis, a 1.5s lease and an 8s action.
+
+    attempt-1  returned  { ranBy: 'attempt-1', run: 1 }
+    attempt-2  returned  { ranBy: 'attempt-2', run: 2 }
+    body ran             3 times
+    replayed outcome     { ranBy: 'attempt-2', run: 3 }
+
+Three runs for one request key, and the replay ran the work a third time instead
+of returning a stored outcome. The control isolates the cause: the same script
+with the action safely inside its lease runs the body **once**, hands attempt 2
+attempt 1's stored result, and replays it. The only variable is whether the
+action outlives `invocationLeaseMs`.
+
+### The lease is a TTL on the claim, and nothing renews it
+
+`PEXPIRE KEYS[1] leaseMs` in `begin` puts the lease on the claim record itself —
+which is elegant, because the key's remaining life answers "is somebody still
+running this" without a stored timestamp. But when it lapses the record does not
+become stale, it **disappears**. So `complete` does `HGET` on a key that no
+longer exists, finds no token, and silently records nothing.
+
+> **An Action slower than `invocationLeaseMs` cannot record its outcome.**
+> Idempotency does not degrade for it; it stops entirely, and says nothing.
+> Every redelivery re-executes, forever.
+
+`todos.execute` measured 24.5 seconds against a 60-second default, so the
+reference app is inside it — with a 2.4× margin, and a three-step Todo runs its
+steps sequentially and is not.
+
+### A superseded attempt is not told, and is not stopped
+
+The second half is the requirement scenario 2 states: *it must be rejected by
+epoch, and the client must never see its outcome.* The rejection happens —
+`complete` returns 0 for a stale token — but nothing acts on it. `complete` is
+typed `Promise<void>`, so the runtime cannot tell, and the superseded attempt
+returns its result to its caller and publishes its projections exactly as if it
+had been accepted. Above, attempt 1 handed back `ranBy: 'attempt-1'` for an
+outcome the runtime never accepted.
+
+### What this says about the fix
+
+The turn lease already solves the first half and is the precedent: it is renewed
+on a timer, and *a holder that finds its own renewal refused has been taken over
+and must abort*. An invocation claim should do the same — renewed while the
+attempt is alive, so a long Action keeps its claim and a dead one still loses it.
+
+The two halves have to land together. Making a superseded attempt fail without
+renewal would turn every Action slower than its lease from silently
+non-idempotent into loudly broken, which is worse. With renewal, the failure is
+correct: an attempt that lost its claim genuinely should not report success.
+
+That is a change to `IdempotencyStore` — `renew`, and `complete` returning
+whether it was accepted — across core and `@noda/redis`. Which is the port this
+note already argues the journal should replace, so the work belongs to item 6
+rather than in front of it.
+
 ## The six, answered
 
 The note said: if the design answers all six in prose, it is ready to build.
