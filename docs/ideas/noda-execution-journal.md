@@ -329,7 +329,11 @@ write this design exists to remove. Resource stores living in another database
 remain a separate consistency boundary; the journal makes attempts observable
 and fenced, not cross-database transactions possible.
 
-## Crash test 3, run
+## Scenario 1, run
+
+> Numbered against the six below, not against the ad-hoc list this was discussed
+> under. `crash-lease.ts` kills a worker before it records an outcome, which is
+> scenario 1; `crash-fence.ts` is scenario 2.
 
 `apps/todo-start/crash-lease.ts` runs it: two real processes, one Redis for both
 the durable ports and the BullMQ queue, the real claim and lease, and the first
@@ -372,10 +376,10 @@ complete over attempt 2. Scenario 2 below — a slow attempt whose lease lapses
 while it is still alive — needs two runtimes racing one key rather than a kill,
 and is still unrun.
 
-## Crash test 2, run — and it found a defect
+## Scenario 2, run — and it found a defect
 
-`apps/todo-start/crash-fence.ts` runs the scenario `crash-lease.ts` could not
-reach: attempt 1 stays alive and outlives its own lease. Two runtimes, one
+`apps/todo-start/crash-fence.ts` runs the scenario 1 could not reach: attempt 1
+stays alive and outlives its own lease. Two runtimes, one
 Redis, a 1.5s lease and an 8s action.
 
     attempt-1  returned  { ranBy: 'attempt-1', run: 1 }
@@ -437,7 +441,8 @@ rather than in front of it.
 The note said: if the design answers all six in prose, it is ready to build.
 
 **1. Attempt 1 executes the domain effect, then dies before recording an
-outcome. Attempt 2 takes over.** The invocation advances once, because
+outcome. Attempt 2 takes over.** *(Run — see "Scenario 1, run" above. The
+prose held.)* The invocation advances once, because
 advancement is `attempt.completed` accepted at the current epoch and only one
 attempt holds it. The domain effect happened twice, and Noda does not pretend
 otherwise — this is the third row of the promise table. What the plugin gets is
@@ -447,7 +452,9 @@ and a first-attempt-only branch is expressible. The runtime's job is to make the
 retry _visible_, not to prevent it.
 
 **2. Attempt 1 is slow, its lease lapses, attempt 2 completes, attempt 1
-returns.** Attempt 1's `attempt.completed` names epoch 7; the invocation is at 8.
+returns.** *(Run — see "Scenario 2, run" above. The prose did **not** hold: the
+claim expires rather than going stale, so no outcome is stored at all, and the
+superseded attempt is never told it lost.)* Attempt 1's `attempt.completed` names epoch 7; the invocation is at 8.
 The append is rejected, nothing is published, and attempt 1 learns it was
 superseded rather than failing obscurely. This is the fence that already works
 for keyed invocations, moved from the key to the invocation. The client never

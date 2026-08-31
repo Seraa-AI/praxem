@@ -134,7 +134,7 @@ a timer and aborts a holder whose renewal is refused. This changes
 replaces anyway.
 → `docs/ideas/noda-execution-journal.md`
 
-Crash test 3 (kill a worker mid-run) is run and recorded: redelivery works, the
+Scenario 1 (kill a worker mid-run) is run and recorded: redelivery works, the
 body executes twice, exactly one outcome is accepted.
 
 **Runner options are one global type for every driver.** `JobOptions` is widened
