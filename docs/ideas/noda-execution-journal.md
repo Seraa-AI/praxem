@@ -329,6 +329,49 @@ write this design exists to remove. Resource stores living in another database
 remain a separate consistency boundary; the journal makes attempts observable
 and fenced, not cross-database transactions possible.
 
+## Crash test 3, run
+
+`apps/todo-start/crash-lease.ts` runs it: two real processes, one Redis for both
+the durable ports and the BullMQ queue, the real claim and lease, and the first
+worker ended with SIGKILL so nothing unwinds and no lease is released. Only the
+work is faked — an action that sleeps and counts — because a model call would
+cost money and prove nothing extra.
+
+    A │ crash.began    run #1  invocationId=inv_mtgyc8dk1  attemptId=att_…4343_1  instance=proc_qp53cz
+      │ SIGKILL, group confirmed dead
+    B │ crash.job-stalled
+    B │ crash.began    run #2  invocationId=inv_mtgycfut1  attemptId=att_…4037_1  instance=proc_eu7gta
+    B │ crash.finished run #2
+      │ body ran 2 times · job completed · one accepted outcome
+
+Four things it settles.
+
+**Recovery works unattended.** The queue notices the stall, redelivers, and a
+replacement worker runs the invocation to completion. Nothing had ever tested
+that against a process that stopped existing rather than shutting down.
+
+**The body ran twice, and the promise held anyway.** Attempt 1 executed three of
+its twenty seconds before dying; attempt 2 ran fully. One accepted outcome, one
+completed job. This is exactly what "runtime advancement exactly once, not effect
+exactly once" means, now measured rather than asserted — and it is the reason
+the promise has to be stated at that level.
+
+**The lease is what let the replacement in.** Attempt 1's claim lapsed and was
+never released, because a killed process releases nothing. Attempt 2's `begin`
+found no live claim and took a fresh one, which is the intended path and the
+reason the lease exists at all.
+
+**The attempts are now distinguishable.** Same `requestKey` and `traceId`,
+different `invocationId`, `attemptId` and `instance`. Before the logging work
+these were two interleaved streams of prose with no way to tell which process
+wrote which line — the question this test asks could not have been answered from
+the evidence.
+
+What it does **not** test is the fence: attempt 1 is dead, so it never returns to
+complete over attempt 2. Scenario 2 below — a slow attempt whose lease lapses
+while it is still alive — needs two runtimes racing one key rather than a kill,
+and is still unrun.
+
 ## The six, answered
 
 The note said: if the design answers all six in prose, it is ready to build.

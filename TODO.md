@@ -112,6 +112,13 @@ by an outbox append retains the same crash window. Retiring the durable port
 touches core and `@noda/redis` together.
 → `docs/ideas/noda-execution-journal.md`, item 6 of `noda-api-shape.md`
 
+**An attempt that outlives its lease is untested.** Crash test 3 is run and
+recorded — a killed worker's job is redelivered, the body executes twice, and
+exactly one outcome is accepted. What it could not reach is the fence: a dead
+attempt never comes back to complete over its replacement. That needs two live
+runtimes racing one request key, which `crash-lease.ts` does not do yet.
+→ `docs/ideas/noda-execution-journal.md`
+
 **Runner options are one global type for every driver.** `JobOptions` is widened
 by declaration merging, so an app that declares BullMQ's `priority` and
 `attempts` offers them on every `ctx.schedule` — including one routed to a
