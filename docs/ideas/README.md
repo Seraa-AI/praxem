@@ -16,6 +16,7 @@ Working architectural and product ideas. These are design inputs, not frozen spe
 
 ## Runtime design
 
+- [Noda's runtime boundary](./noda-runtime-boundary.md) — research-backed guardrails for what Noda owns, what remains outside core, and how to test new runtime primitives.
 - [Architecture notes](./noda-architecture-notes.md) — risks, validation questions, and the recommended falsification spike.
 - [Architecture correction guide](./noda-architecture-correction-guide.md) — restores the Resource/Action/Thread/Part compression boundary and identifies runtime mechanics that must move out of plugin code.
 - [Todo plugin compression redesign](./noda-todo-compression-redesign.md) — rewrites the reference Todo plugin in domain terms and maps the simpler API to the runtime guarantees required to make it correct.
