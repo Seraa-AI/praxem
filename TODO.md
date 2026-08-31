@@ -103,7 +103,10 @@ transaction timeout, and pinning a connection under any concurrency. That is the
 case for moving the boundary, in one number.
 
 The execution-state design is decided: state is a log with a reduction and the
-journal replaces `IdempotencyStore` as a port. The publication boundary remains
+journal replaces `IdempotencyStore` as a port. One piece is contested —
+`noda-runtime-boundary.md` argues durable continuation belongs outside Actions,
+which would take `paused` out of the journal and make approvals a workflow
+engine's job. A Temporal experiment settles it; nothing else depends on it. The publication boundary remains
 an implementation gate, not a solved consequence: publication must tail the
 journal from a durable cursor, join the journal append atomically, or be
 reconstructed by an idempotent reconciler. A separate journal append followed

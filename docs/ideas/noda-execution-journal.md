@@ -107,6 +107,23 @@ the transcript. And the same shape covers the case no vendor protocol does: a
 human approving what a cron proposed is an invocation paused with no thread in
 sight.
 
+> **Contested.** `noda-runtime-boundary.md` argues the opposite from a survey of
+> systems that solved this: *Actions end; durable continuation stays outside
+> them.* Under that boundary a paused invocation is exactly the responsibility
+> Noda should leave to a workflow engine, and `paused` becomes a continuation
+> API in core rather than a state.
+>
+> Both cannot be fully true, and the disagreement is worth keeping visible
+> rather than resolving on paper. That note names the experiment that settles
+> it: a Temporal workflow invokes three Actions, waits for approval, and resumes
+> **without** introducing continuation APIs into Noda. If that works, `paused`
+> comes out of this design and approvals are a workflow concern. If it cannot be
+> made to work without leaking the wait into every call site, the boundary moves
+> instead.
+>
+> Nothing else in this note depends on the answer — the log-versus-record
+> decision, the epoch, and the promise all stand either way.
+
 **3. An epoch per invocation, not a token per request key.**
 
 Today's fence is scoped to an idempotency key, so it protects only invocations
@@ -269,8 +286,10 @@ append guarded by the epoch, which is the same rule in a different shape.
 
 ### What that commits us to
 
-- `attempt.started` / `attempt.completed` / `attempt.failed` / `paused` /
-  `resumed` / `cancelled` as journal events, reduced into state.
+- `attempt.started` / `attempt.completed` / `attempt.failed` / `cancelled` as
+  journal events, reduced into state. `paused` / `resumed` are held back
+  pending the Temporal experiment above — a journal that can represent them is
+  not the same as a runtime that should offer them.
 - An `executionEpoch` per invocation, not a token per request key, so an attempt
   at an invocation nobody named is still fenced.
 - `IdempotencyStore` deleted as a port. `begin` becomes an epoch-guarded
@@ -339,7 +358,10 @@ input would be changing what a human approved. Pinning to a worker revision is
 rejected: it means keeping every deployed version alive to drain approvals, and
 approvals are exactly the thing that sits for days.
 
-**4. An invocation is cancelled while paused.** Yes, a transition:
+**4. An invocation is cancelled while paused.** (Answered as though `paused`
+exists; if the boundary note's experiment removes it, this scenario becomes
+"cancelled while a workflow waits", which the workflow engine owns.)
+ Yes, a transition:
 `cancelled(epoch)`, valid from `paused` and from `running`, terminal. Who may
 make it is the same question `canObserve` already answers for threads — the
 invocation carries the principal it runs as, and cancellation is authorized
@@ -366,6 +388,14 @@ Scenario 1 was called the one that decides whether the promise is stated
 correctly. It does, and the answer is that the promise must name the _runtime's_
 advancement rather than the domain's effect — which is the sentence at the top of
 this note, and the reason it is worth building.
+
+## What this note does not decide
+
+The boundary it sits inside. `noda-runtime-boundary.md` is the guardrail every
+runtime addition has to pass, and it gates this one twice: an execution journal
+must have a named durable authority, and the crash model comes before another
+API method. Both are compatible with the decision above; neither is satisfied by
+it.
 
 ## Footnote
 

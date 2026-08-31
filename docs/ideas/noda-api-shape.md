@@ -259,6 +259,29 @@ Not removed: a transaction runner that spans an inference call. That is item 6.
 
 ---
 
+## The note this one now has to pass
+
+`noda-runtime-boundary.md` was written after items 1–5 shipped, from primary
+documentation for systems that solved adjacent problems. It is the test future
+API changes have to pass, and it lands three judgements on the surface above:
+
+- **`mount()` is in the wrong package.** Host mounting belongs to a host
+  adapter, not to generic core — and core currently reaches for
+  `globalThis.process` to wire signals, which is the thing an adapter should
+  own. The call site it proposes is `withNoda(noda, createServerEntry(...))`.
+  The role split it enables is right; the home is not.
+- **`Service` may be too broad a name.** "Service" means a domain or network
+  boundary in most of the compared systems, and here it means an
+  application-owned long-lived value. `Capability`, `ManagedResource` and
+  `LifecycleResource` are the candidates. A rename, not a rethink — the
+  behaviour is coherent.
+- **`kind` is diagnostic only**, which is what it already says in `jobs.ts`
+  after that comment was corrected. Recorded so it stays that way.
+
+It also agrees with two choices made here: runners keyed by execution class
+rather than flattening every workflow engine into one queue, and the journal
+being gated on a crash model before it grows another method.
+
 ## What is still open
 
 - **Driver options typing — now actually wrong, not just wrong in principle.**
@@ -306,7 +329,9 @@ Settled since this was written:
 Item 6 is last for the reason given when this was written: it changes what the
 runtime promises rather than where a thing is declared, and it wants the
 execution journal decided first. That decision is now made — state is a log with
-a reduction, and the journal replaces `IdempotencyStore` as a port.
+a reduction, and the journal replaces `IdempotencyStore` as a port. One part of
+it is contested: whether `paused` belongs in the journal at all, or whether
+durable continuation is a workflow engine's job. → `noda-runtime-boundary.md`
 
 What the decision does **not** settle, and what gates the build: the journal
 does not make two durable systems atomic. Appending `attempt.completed` and then
