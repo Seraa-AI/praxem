@@ -4,12 +4,12 @@ import type { ServerFrame } from '@noda/protocol'
 import { defineAction } from './action'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import type { Backplane } from './backplane'
-import { createMemoryIdempotencyStore } from './idempotency'
+import { createMemoryIdempotencyStore, type IdempotencyStore } from './idempotency'
 import type { Job, Runner } from './jobs'
 import { selectResume } from './resume'
 import { createSession } from './session'
 import { scope, type Middleware } from './middleware'
-import { createContextProvider, threadContext } from './context'
+import { createContextProvider, threadContext, type ExecutionMeta } from './context'
 import { definePart } from './part'
 import { defineApp, definePlugin } from './plugin'
 import { defineResource } from './resource'
@@ -1593,6 +1593,128 @@ describe('idempotency', () => {
       log: silentSink,
     })
 
+  const executionRuntime = (
+    execute: (execution: ExecutionMeta) => unknown | Promise<unknown>,
+    options: Partial<RuntimeOptions> = {},
+  ) => {
+    const plugin = definePlugin({
+      id: 'execution',
+      actions: (action) => ({
+        inspect: action({ execute: (_input, ctx) => execute(ctx.execution) }),
+        other: action({ execute: (_input, ctx) => execute(ctx.execution) }),
+      }),
+    })
+    return createRuntime({
+      app: defineApp({ plugins: [plugin] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      log: silentSink,
+      ...options,
+    })
+  }
+
+  it('exposes one opaque idempotency key across attempts and a new attempt id per claim', async () => {
+    const seen: ExecutionMeta[] = []
+    const runtime = executionRuntime(
+      (execution) => {
+        seen.push(execution)
+        throw new Error('retry me')
+      },
+      { idempotency: createMemoryIdempotencyStore() },
+    )
+    const options = { principal, requestKey: 'charge-order-42' }
+
+    await expect(runtime.invoke('execution.inspect', undefined, options)).rejects.toThrow(
+      'retry me',
+    )
+    await expect(runtime.invoke('execution.inspect', undefined, options)).rejects.toThrow(
+      'retry me',
+    )
+
+    expect(seen).toHaveLength(2)
+    expect(seen[0]?.idempotencyKey).toMatch(/^noda_[a-f0-9]{64}$/)
+    expect(seen[1]?.idempotencyKey).toBe(seen[0]?.idempotencyKey)
+    expect(seen[0]?.attemptId).toEqual(expect.any(String))
+    expect(seen[1]?.attemptId).not.toBe(seen[0]?.attemptId)
+  })
+
+  it('scopes external idempotency keys by principal and action', async () => {
+    const runtime = executionRuntime((execution) => execution)
+    const requestKey = 'same-caller-key'
+
+    const first = await runtime.invoke<ExecutionMeta>('execution.inspect', undefined, {
+      principal,
+      requestKey,
+    })
+    const otherAction = await runtime.invoke<ExecutionMeta>('execution.other', undefined, {
+      principal,
+      requestKey,
+    })
+    const otherOrg = await runtime.invoke<ExecutionMeta>('execution.inspect', undefined, {
+      principal: { orgId: 'other' },
+      requestKey,
+    })
+
+    expect(
+      new Set([
+        first.output.idempotencyKey,
+        otherAction.output.idempotencyKey,
+        otherOrg.output.idempotencyKey,
+      ]).size,
+    ).toBe(3)
+    expect(first.output.attemptId).toBeUndefined()
+  })
+
+  it('only exposes an idempotency key when the caller names the intent', async () => {
+    const runtime = executionRuntime((execution) => execution)
+
+    const unnamed = await runtime.invoke<ExecutionMeta>('execution.inspect', undefined, {
+      principal,
+    })
+    const named = await runtime.invoke<ExecutionMeta>('execution.inspect', undefined, {
+      principal,
+      requestKey: 'external-only',
+    })
+
+    expect(unnamed.output).toEqual({})
+    expect(named.output.idempotencyKey).toMatch(/^noda_[a-f0-9]{64}$/)
+    // No Noda store means no lease claim, but an external provider can still
+    // deduplicate the stable intent the caller supplied.
+    expect(named.output.attemptId).toBeUndefined()
+  })
+
+  it('gives the store factory the same execution identity as the action', async () => {
+    let storeExecution: ExecutionMeta | undefined
+    const plugin = definePlugin({
+      id: 'stored-execution',
+      store:
+        () =>
+        ({ execution }) => {
+          storeExecution = execution
+          return {}
+        },
+      actions: (action) => ({
+        inspect: action({ execute: (_input, ctx) => ctx.execution }),
+      }),
+    })
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [plugin] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      idempotency: createMemoryIdempotencyStore(),
+      log: silentSink,
+    })
+
+    const result = await runtime.invoke<ExecutionMeta>('stored-execution.inspect', undefined, {
+      principal,
+      requestKey: 'database-effect',
+    })
+
+    expect(storeExecution).toEqual(result.output)
+    expect(storeExecution?.idempotencyKey).toMatch(/^noda_[a-f0-9]{64}$/)
+    expect(storeExecution?.attemptId).toEqual(expect.any(String))
+  })
+
   it('runs once for a repeated request key and returns the first result', async () => {
     const runtime = withKeys()
     const options = { principal, requestKey: 'create:launch-checklist' }
@@ -1685,19 +1807,130 @@ describe('idempotency', () => {
 
     // And the presumed-dead attempt must not finish over the new one.
     if (first.status !== 'fresh' || takeover.status !== 'fresh') throw new Error('unreachable')
-    await store.complete('k', { token: first.token, result: 'zombie' })
+    expect(await store.complete('k', { token: first.token, result: 'zombie' })).toBe(false)
     // Still in flight — not `done` with the zombie's answer. The takeover is
     // working and its lease is live; publishing an outcome it never produced
     // would be worse than either of them being slow.
     expect((await store.begin('k', { fingerprint: 'f', leaseMs: 1000 })).status).toBe('in_flight')
 
-    await store.complete('k', { token: takeover.token, result: 'real' })
+    expect(await store.complete('k', { token: takeover.token, result: 'real' })).toBe(true)
     expect(await store.begin('k', { fingerprint: 'f', leaseMs: 1000 })).toEqual({
       status: 'done',
       result: 'real',
     })
 
     void runtime
+  })
+
+  it('renews a live claim without letting an expired holder revive it', async () => {
+    let clock = 0
+    const store = createMemoryIdempotencyStore({ now: () => clock })
+    const claim = await store.begin('renewed', { fingerprint: 'f', leaseMs: 1000 })
+    if (claim.status !== 'fresh') throw new Error('expected a fresh claim')
+
+    clock = 750
+    expect(await store.renew('renewed', claim.token, 1000)).toBe(true)
+    clock = 1200
+    expect((await store.begin('renewed', { fingerprint: 'f', leaseMs: 1000 })).status).toBe(
+      'in_flight',
+    )
+
+    // Once the extended lease itself lapses, this token is no longer proof of
+    // ownership even if nobody has claimed the key yet.
+    clock = 2000
+    expect(await store.renew('renewed', claim.token, 1000)).toBe(false)
+    expect(await store.complete('renewed', { token: claim.token, result: 'late' })).toBe(false)
+  })
+
+  it('keeps a slow healthy invocation claimed until it completes', async () => {
+    let runs = 0
+    const slow = definePlugin({
+      id: 'slow',
+      actions: (action) => ({
+        run: action({
+          execute: async () => {
+            runs += 1
+            await new Promise((resolve) => setTimeout(resolve, 90))
+            return { runs }
+          },
+        }),
+      }),
+    })
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [slow] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      idempotency: createMemoryIdempotencyStore(),
+      invocationLeaseMs: 30,
+      log: silentSink,
+    })
+    const options = { principal, requestKey: 'slow-but-alive' }
+
+    const first = runtime.invoke('slow.run', undefined, options)
+    await new Promise((resolve) => setTimeout(resolve, 55))
+    await expect(runtime.invoke('slow.run', undefined, options)).rejects.toThrow(/in flight/)
+    const completed = await first
+    const replayed = await runtime.invoke('slow.run', undefined, options)
+
+    expect(runs).toBe(1)
+    expect(replayed).toEqual(completed)
+  })
+
+  it('rejects an outcome when the store refuses its completion fence', async () => {
+    const inner = createMemoryIdempotencyStore()
+    const refusing: IdempotencyStore = {
+      ...inner,
+      complete: async () => false,
+    }
+    const outbox = createMemoryOutbox()
+    const { runtime } = setup({ idempotency: refusing, outbox })
+
+    await expect(
+      runtime.invoke('notes.create', { title: 'stale' }, { principal, requestKey: 'stale' }),
+    ).rejects.toThrow(/superseded/)
+
+    // Completion is checked before projection intent. The stale attempt cannot
+    // leak through the retry worker later, and the transaction rolled its store
+    // write back.
+    expect(await outbox.pending()).toEqual([])
+    expect(notes.size).toBe(0)
+  })
+
+  it('aborts cooperative work when renewal says the attempt lost ownership', async () => {
+    const inner = createMemoryIdempotencyStore()
+    let completions = 0
+    const superseding: IdempotencyStore = {
+      ...inner,
+      renew: async () => false,
+      complete: async (...args) => {
+        completions += 1
+        return inner.complete(...args)
+      },
+    }
+    const waiting = definePlugin({
+      id: 'waiting',
+      actions: (action) => ({
+        run: action({
+          execute: async (_input, ctx) =>
+            new Promise((_resolve, reject) => {
+              ctx.signal.addEventListener('abort', () => reject(ctx.signal.reason), { once: true })
+            }),
+        }),
+      }),
+    })
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [waiting] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      idempotency: superseding,
+      invocationLeaseMs: 30,
+      log: silentSink,
+    })
+
+    await expect(
+      runtime.invoke('waiting.run', undefined, { principal, requestKey: 'taken-over' }),
+    ).rejects.toThrow(/superseded/)
+    expect(completions).toBe(0)
   })
 
   it('scopes keys by org, so two tenants cannot collide', async () => {
@@ -1716,15 +1949,29 @@ describe('idempotency', () => {
   })
 
   it('rejects a second attempt while the first is still running', async () => {
-    const runtime = withKeys()
+    let release!: () => void
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let began!: () => void
+    const started = new Promise<void>((resolve) => {
+      began = resolve
+    })
+    const runtime = executionRuntime(
+      async () => {
+        began()
+        await blocked
+      },
+      { idempotency: createMemoryIdempotencyStore() },
+    )
     const options = { principal, requestKey: 'slow' }
 
-    const inFlight = runtime
-      .invoke('notes.run', { id: 'note_missing' }, options)
-      .catch(() => 'failed')
-    await expect(runtime.invoke('notes.run', { id: 'note_missing' }, options)).rejects.toThrow(
+    const inFlight = runtime.invoke('execution.inspect', undefined, options)
+    await started
+    await expect(runtime.invoke('execution.inspect', undefined, options)).rejects.toThrow(
       /already in flight/,
     )
+    release()
     await inFlight
   })
 
@@ -1844,6 +2091,7 @@ describe('context composition', () => {
         // Base facilities are always present; nothing else is.
         expect(ctx.principal.orgId).toBe('test')
         expect(Object.keys(ctx).sort()).toEqual([
+          'execution',
           'invoke',
           'log',
           'principal',

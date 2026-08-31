@@ -30,6 +30,19 @@ export interface TraceMeta {
   callId?: string
 }
 
+/**
+ * The retry identity of the work currently executing.
+ *
+ * `idempotencyKey` names the intent and is stable across retries. It is the
+ * value an application may pass to an external system's idempotency API.
+ * `attemptId` names one Noda-owned claim and changes when another process takes
+ * over; it is useful for diagnostics, never as an external idempotency key.
+ */
+export interface ExecutionMeta {
+  idempotencyKey?: string
+  attemptId?: string
+}
+
 export interface InvokeFromActionOptions {
   /**
    * Narrate this call into a different thread, as a turn of its own.
@@ -74,6 +87,7 @@ export interface RuntimeEnv {
   principal: Principal
   signal: AbortSignal
   trace: TraceMeta
+  execution: ExecutionMeta
   invoke: Invoke
   /** Run an action later. Beside `invoke`, because that is what it is. */
   schedule: Schedule
@@ -101,6 +115,7 @@ export interface BaseContext {
   principal: Principal
   signal: AbortSignal
   trace: TraceMeta
+  execution: ExecutionMeta
   invoke: Invoke
   schedule: Schedule
   tools: RuntimeEnv['tools']
@@ -219,6 +234,7 @@ export function baseContext(env: RuntimeEnv): BaseContext {
     principal: env.principal,
     signal: env.signal,
     trace: env.trace,
+    execution: env.execution,
     invoke: env.invoke,
     schedule: env.schedule,
     tools: env.tools,

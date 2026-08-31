@@ -94,7 +94,7 @@ describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis idempotency', () => {
     const claim = await begin(idem, 'k2')
     if (claim.status !== 'fresh') throw new Error('expected a fresh claim')
 
-    await idem.complete('k2', { token: claim.token, result: { output: 42 } })
+    expect(await idem.complete('k2', { token: claim.token, result: { output: 42 } })).toBe(true)
     expect(await begin(idem, 'k2')).toEqual({ status: 'done', result: { output: 42 } })
   })
 
@@ -118,11 +118,30 @@ describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis idempotency', () => {
 
     // The first attempt may still be alive and slow. Completing over the newer
     // one would publish an outcome the current attempt never produced.
-    await idem.complete('k4', { token: first.token, result: { output: 'zombie' } })
+    expect(await idem.complete('k4', { token: first.token, result: { output: 'zombie' } })).toBe(
+      false,
+    )
     expect(await begin(idem, 'k4')).toEqual({ status: 'in_flight' })
 
-    await idem.complete('k4', { token: second.token, result: { output: 'real' } })
+    expect(await idem.complete('k4', { token: second.token, result: { output: 'real' } })).toBe(
+      true,
+    )
     expect(await begin(idem, 'k4')).toEqual({ status: 'done', result: { output: 'real' } })
+  })
+
+  it('renews only the live attempt that still owns the claim', async () => {
+    const idem = store()
+    const first = await begin(idem, 'renew', 500)
+    if (first.status !== 'fresh') throw new Error('expected a fresh claim')
+
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(await idem.renew('renew', first.token, 500)).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(await begin(idem, 'renew', 500)).toEqual({ status: 'in_flight' })
+
+    expect(await idem.renew('renew', 'another-token', 500)).toBe(false)
+    await new Promise((resolve) => setTimeout(resolve, 550))
+    expect(await idem.renew('renew', first.token, 500)).toBe(false)
   })
 
   it('releases only an unfinished claim, and only its own', async () => {

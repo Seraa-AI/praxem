@@ -623,7 +623,7 @@ app declaring several must, because guessing would pick a security policy on the
 sender's behalf. An app declaring none keeps threads that hold messages and
 answer nothing, which is inert rather than broken.
 
-The orchestrator itself is a *capability*, injected the way inference is:
+The orchestrator itself is a _capability_, injected the way inference is:
 
 ```ts
 reply: action.with(threadContext(todoParts)).with(agent)({
@@ -769,8 +769,10 @@ narrates its own detail.
 
 ## 8i-2. Idempotency
 
-`requestKey` names an intent, and the runtime guarantees it runs once. Four
-things make that true rather than approximately true.
+`requestKey` names an intent. With an idempotency store configured, Noda accepts
+one runtime outcome for it; an Action body may execute more than once after a
+process dies, because the queue and the lease are deliberately at-least-once.
+Four things make that boundary precise.
 
 **The key includes the action.** `org:user:action:requestKey`. A client that
 generates one key per user gesture will reuse it across whatever that gesture
@@ -784,16 +786,24 @@ that cannot silently do the wrong one. Arguments are fingerprinted with sorted
 keys, so a retry serialised in a different order is still recognised as the same
 request.
 
-**The completion is written inside the invocation's transaction.** Recording it
-afterwards leaves a window where the work has committed and nothing remembers
-it — a crash there releases the key and the retry executes what already
-happened. This is the same rule as projection intent, for the same reason.
+**The completion fence runs at the transaction boundary.** An idempotency store
+backed by the application database can join that transaction. Redis cannot, so
+a crash after the domain commit but before accepted completion remains a
+dual-write window. An application outbox, authoritative journal, or downstream
+idempotency API closes that window; Noda does not claim a cross-system
+transaction it cannot provide.
 
-**A claim has a lease and a token.** Without an expiry, the first process to die
-mid-invocation blocks that intent forever. With one, a later attempt takes over
-a key whose holder has gone quiet — and the token is what stops the presumed-dead
-attempt from completing over the newer one's work if it turns out to be merely
-slow.
+**A claim has a renewable lease and an attempt token.** Without expiry, the
+first process to die blocks the intent forever. A healthy process renews while
+the Action runs; a dead one stops renewing and can be replaced. Conditional
+renewal and completion prevent an old attempt from returning or projecting an
+outcome after it loses ownership.
+
+**Actions receive a provider-safe identity.** `ctx.execution.idempotencyKey` is
+an opaque SHA-256 identity scoped to the principal, action and `requestKey`. It
+stays the same across retries and may be passed to a payment, mail or other
+external adapter. `ctx.execution.attemptId` changes on takeover and belongs in
+diagnostics; using it as the external key would make every retry look new.
 
 ## 8i. The commit boundary
 

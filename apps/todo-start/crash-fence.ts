@@ -1,16 +1,16 @@
 /**
- * Crash test 2: an attempt that outlives its own lease.
+ * Crash test: a healthy attempt runs longer than one lease interval.
  *
  * From `docs/ideas/noda-execution-journal.md`:
  *
- * > Attempt 1 is slow, its lease lapses, attempt 2 takes over and completes.
- * > Attempt 1 returns and tries to publish. It must be rejected by epoch, and
- * > the client must never see its outcome.
+ * A live attempt renews its claim, so elapsed wall time alone must not let a
+ * second process take over. Separately, completion still compares the token:
+ * if renewal is ever refused, the old attempt cannot return or publish.
  *
  * `crash-lease.ts` could not reach this, because it kills attempt 1 — a dead
  * attempt never comes back to complete over its replacement. Here both stay
  * alive: attempt 1 is simply slower than its lease, which is what happens the
- * moment an Action outlives `invocationLeaseMs` and nothing renews it.
+ * moment an Action outlives `invocationLeaseMs`.
  *
  * Two runtimes, one Redis. In one process because the fence lives in the
  * idempotency store rather than in either runtime, so a process boundary would
@@ -29,9 +29,9 @@ const KEY = `fence-${Date.now()}`
 
 /** Long enough that attempt 1 is still running when attempt 2 claims. */
 const WORK_MS = 8_000
-/** Short enough to lapse mid-run. Nothing renews an invocation claim. */
+/** Short enough to require several renewals while the Action runs. */
 const LEASE_MS = 1_500
-/** When attempt 2 arrives — after the lease has lapsed, before attempt 1 ends. */
+/** When attempt 2 arrives — after the original TTL, before attempt 1 ends. */
 const SECOND_ATTEMPT_AFTER_MS = 3_000
 
 const counter = new Redis(REDIS_URL, { maxRetriesPerRequest: null })
@@ -70,7 +70,9 @@ const two = runtimeFor('attempt-2')
 await one.start()
 await two.start()
 
-console.log(`lease ${LEASE_MS}ms | work ${WORK_MS}ms | second attempt at ${SECOND_ATTEMPT_AFTER_MS}ms\n`)
+console.log(
+  `lease ${LEASE_MS}ms | work ${WORK_MS}ms | second attempt at ${SECOND_ATTEMPT_AFTER_MS}ms\n`,
+)
 
 const settle = async (label: string, promise: Promise<unknown>) => {
   try {
@@ -80,10 +82,16 @@ const settle = async (label: string, promise: Promise<unknown>) => {
   }
 }
 
-const first = settle('attempt-1', one.runtime.invoke('fence.slow', {}, { principal, requestKey: KEY }))
+const first = settle(
+  'attempt-1',
+  one.runtime.invoke('fence.slow', {}, { principal, requestKey: KEY }),
+)
 await new Promise((resolve) => setTimeout(resolve, SECOND_ATTEMPT_AFTER_MS))
-console.log(`\n→ lease has lapsed; a second attempt claims the same request key\n`)
-const second = settle('attempt-2', two.runtime.invoke('fence.slow', {}, { principal, requestKey: KEY }))
+console.log(`\n→ the original TTL elapsed; a second attempt tries the same request key\n`)
+const second = settle(
+  'attempt-2',
+  two.runtime.invoke('fence.slow', {}, { principal, requestKey: KEY }),
+)
 
 const results = await Promise.all([first, second])
 
@@ -99,11 +107,26 @@ console.log('\n─────────────────────�
 for (const { label, outcome, value } of results) {
   console.log(`${label.padEnd(10)} ${outcome.padEnd(9)} ${JSON.stringify(value)}`)
 }
-console.log(`the action body ran        ${await counter.get(RUNS)} time(s)`)
+const runs = Number((await counter.get(RUNS)) ?? 0)
+console.log(`the action body ran        ${runs} time(s)`)
 console.log(`replayed outcome           ${JSON.stringify(replayed.value)}`)
 console.log('─────────────────────────────────────────────')
+
+const [firstResult, secondResult] = results
+const failed =
+  firstResult?.outcome !== 'returned' ||
+  secondResult?.outcome !== 'threw' ||
+  !String(secondResult.value).includes('already in flight') ||
+  replayed.outcome !== 'returned' ||
+  runs !== 1
 
 await one.close()
 await two.close()
 await counter.quit()
+
+if (failed) {
+  throw new Error('A slow live invocation lost its claim or replay executed the Action again')
+}
+
+// Same reason as `crash-lease.ts`: open Redis connections keep the loop alive.
 process.exit(0)

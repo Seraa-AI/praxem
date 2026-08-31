@@ -85,6 +85,7 @@ export type {
   ComposedFacilities,
   BaseContext,
   ContextProvider,
+  ExecutionMeta,
   Invoke,
   Principal,
   PrincipalResolver,

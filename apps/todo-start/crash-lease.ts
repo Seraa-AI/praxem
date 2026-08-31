@@ -1,5 +1,5 @@
 /**
- * Crash test 3: what happens when a worker dies mid-invocation.
+ * Crash test: what happens when a worker dies mid-invocation.
  *
  * The question, from `docs/ideas/noda-execution-journal.md`: an invocation
  * advances exactly once for a given accepted outcome, even though the attempt
@@ -30,6 +30,14 @@ import Redis from 'ioredis'
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://127.0.0.1:6381'
 const QUEUE = 'crash-lease'
 const RUNS_KEY = 'crash-lease:runs'
+/**
+ * Unique per run, because the job id becomes the request key and therefore the
+ * idempotency claim. A fixed id meant the second run of this harness replayed
+ * the first run's stored outcome and executed nothing — which only became
+ * possible once outcomes were actually being stored, and is exactly what a
+ * fresh intent should not do.
+ */
+const JOB_ID = `crash-job-${Date.now()}`
 
 /** How long the action pretends to work. Longer than the lease, on purpose. */
 const WORK_MS = 20_000
@@ -109,7 +117,7 @@ await queue.add(
     principal: { orgId: 'o', userId: 'u' },
     trace: { traceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', parentInvocationId: 'inv_scheduler' },
   },
-  { jobId: 'crash-job-1', removeOnComplete: false, removeOnFail: false },
+  { jobId: JOB_ID, removeOnComplete: false, removeOnFail: false },
 )
 
 await sleep(KILL_AFTER_MS)
@@ -136,11 +144,12 @@ const b = worker('B')
 await sleep(LOCK_MS + WORK_MS + 25_000)
 
 const runs = Number((await redis.get(RUNS_KEY)) ?? 0)
-const job = await queue.getJob('crash-job-1')
+const job = await queue.getJob(JOB_ID)
+const state = await job?.getState()
 
 console.log('\n─────────────────────────────────────────────')
 console.log(`the action body ran        ${runs} time(s)`)
-console.log(`job state                  ${await job?.getState()}`)
+console.log(`job state                  ${state}`)
 console.log(`job attempts made          ${job?.attemptsMade}`)
 console.log(`job failure                ${job?.failedReason ?? 'none'}`)
 console.log('─────────────────────────────────────────────')
@@ -149,4 +158,11 @@ kill(b, 'SIGTERM')
 await sleep(1_500)
 await queue.close()
 await redis.quit()
+
+if (runs !== 2 || state !== 'completed' || job?.failedReason) {
+  throw new Error('The killed attempt was not recovered to one completed BullMQ job')
+}
+
+// The detached worker's Redis connections keep the loop alive, so say the run
+// is over rather than leaving a passing harness that never exits.
 process.exit(0)

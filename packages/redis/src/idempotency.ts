@@ -58,11 +58,22 @@ const BEGIN = `
 
 /** Record the outcome, but only if this attempt still holds the claim. */
 const COMPLETE = `
-  local token = redis.call('HGET', KEYS[1], 'token')
-  if token ~= ARGV[1] then return 0 end
+  local claim = redis.call('HMGET', KEYS[1], 'token', 'done')
+  if claim[1] ~= ARGV[1] then return 0 end
+  -- A response can be lost after Redis stores the result. A retry by the same
+  -- owner succeeds without replacing the first accepted outcome.
+  if claim[2] == '1' then return 1 end
   redis.call('HSET', KEYS[1], 'done', '1', 'result', ARGV[2])
   redis.call('PEXPIRE', KEYS[1], ARGV[3])
   return 1
+`
+
+/** Extend only the unfinished claim still owned by this exact attempt. */
+const RENEW = `
+  local claim = redis.call('HMGET', KEYS[1], 'token', 'done')
+  if claim[1] ~= ARGV[1] then return 0 end
+  if claim[2] ~= '0' then return 0 end
+  return redis.call('PEXPIRE', KEYS[1], ARGV[2])
 `
 
 /** Release an unfinished claim, but only this attempt's. */
@@ -101,7 +112,7 @@ export function createRedisIdempotencyStore(
     },
 
     async complete(key, { token, result }) {
-      await client.eval(
+      const accepted = await client.eval(
         COMPLETE,
         1,
         keyFor(key),
@@ -109,6 +120,12 @@ export function createRedisIdempotencyStore(
         JSON.stringify(result ?? null),
         String(ttlMs),
       )
+      return accepted === 1
+    },
+
+    async renew(key, token, leaseMs) {
+      const renewed = await client.eval(RENEW, 1, keyFor(key), token, String(leaseMs))
+      return renewed === 1
     },
 
     async release(key, token) {

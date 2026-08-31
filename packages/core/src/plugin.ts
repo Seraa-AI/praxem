@@ -2,7 +2,7 @@ import type { Action, ActionFactory, ActionRecord } from './action'
 import { createActionFactory } from './action'
 import type { Part, PartRecord } from './part'
 import { setPartName } from './part'
-import type { Principal, PrincipalResolver } from './context'
+import type { ExecutionMeta, Principal, PrincipalResolver } from './context'
 import type { TransactionHandle, TransactionRunner } from './transaction'
 import type { Resource, ResourceFactory } from './resource'
 import { createResourceFactory } from './resource'
@@ -22,6 +22,12 @@ export type ResourceRecord = Record<string, Resource<any, any, any>>
 /** Built per request/invocation so stores can close over the principal. */
 export type StoreFactory<Stores extends StoreRecord> = (env: {
   principal: Principal
+  /**
+   * Stable intent and attempt metadata for this invocation. A database adapter
+   * can use `idempotencyKey` under a unique constraint in the same transaction
+   * as its domain write. `attemptId` is diagnostic and must not replace it.
+   */
+  execution: ExecutionMeta
   /**
    * The current invocation's transaction, when the app supplied a runner.
    * Opaque to Noda — pass it to whatever the data layer wants so this

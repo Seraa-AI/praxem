@@ -32,6 +32,7 @@ import { toolNameOf, type ToolDescriptor, type ToolsOptions } from './tools'
 import type { TranscriptMessage } from './thread'
 import { validate, ValidationError } from './schema'
 import type { StandardSchemaV1 } from './schema'
+import { unrefIfPossible } from './timers'
 
 export class RuntimeError extends Error {
   /**
@@ -49,6 +50,18 @@ export class RuntimeError extends Error {
   ) {
     super(message)
     this.name = 'RuntimeError'
+  }
+}
+
+/** A stale attempt is control flow, not an Action failure to repair or publish. */
+class AttemptSupersededError extends RuntimeError {
+  constructor(requestKey: string) {
+    super(
+      'conflict',
+      `Request "${requestKey}" was superseded after its execution lease was lost. ` +
+        'Its outcome was rejected and must not be returned or published.',
+    )
+    this.name = 'AttemptSupersededError'
   }
 }
 
@@ -207,6 +220,12 @@ export class Runtime {
   private readonly storeFactories = new Map<string, StoreFactory<StoreRecord>>()
 
   constructor(options: RuntimeOptions) {
+    if (
+      options.invocationLeaseMs !== undefined &&
+      (!Number.isFinite(options.invocationLeaseMs) || options.invocationLeaseMs <= 0)
+    ) {
+      throw new Error('invocationLeaseMs must be a positive finite number.')
+    }
     this.options = options
     this.app = options.app
     this.topics = options.topics ?? defaultTopicScheme
@@ -548,21 +567,25 @@ export class Runtime {
     input?: unknown,
     options: InvokeOptions = { principal: { orgId: 'default' } },
   ): Promise<InvokeResult<T>> {
+    const request = options.requestKey
+      ? await requestIdentityOf(options.principal, actionId, options.requestKey)
+      : undefined
     const store = this.options.idempotency
-    if (!options.requestKey || !store) return this.run(actionId, input, options)
+    if (!request || !store)
+      return this.run(actionId, input, options, undefined, request?.idempotencyKey)
 
     // A read has no outcome worth claiming. Replaying a stored one would hand
     // back a snapshot from whenever the key was first used, which is the
     // opposite of what a read is for — and claiming every list would fill the
     // idempotency store with results nobody will ask for twice.
     const declared = this.app.actions[actionId]
-    if (declared && effectOf(declared) === 'read') return this.run(actionId, input, options)
+    if (declared && effectOf(declared) === 'read')
+      return this.run(actionId, input, options, undefined, request.idempotencyKey)
 
     // The action is part of the key. Without it two different actions sharing a
     // request key — which a client generating one key per user gesture will do —
     // each return the other's stored result.
-    const subject = options.principal.userId ?? '-'
-    const key = `${options.principal.orgId}:${subject}:${actionId}:${options.requestKey}`
+    const key = request.claimKey
     const claim = await store.begin(key, {
       fingerprint: fingerprintOf(input),
       leaseMs: this.options.invocationLeaseMs ?? 60_000,
@@ -581,21 +604,41 @@ export class Runtime {
       throw new RuntimeError('conflict', `Request "${options.requestKey}" is already in flight`)
     }
 
+    const leaseMs = this.options.invocationLeaseMs ?? 60_000
+    const lease = maintainClaimLease({
+      store,
+      key,
+      token: claim.token,
+      leaseMs,
+      requestKey: request.requestKey,
+      log: this.log.child({ actionId, requestKey: options.requestKey, attemptId: claim.token }),
+    })
+
     try {
-      // The completion is written inside the invocation's transaction, not
-      // after it. Recording it afterwards leaves a window where the work has
-      // committed but nothing remembers it did: a crash there releases the key
-      // and the retry executes work that already landed.
-      return await this.run<T>(actionId, input, options, {
-        store,
-        key,
-        token: claim.token,
-      })
+      // `run` passes the transaction handle to completion. A store backed by
+      // the same database can join it; Redis cannot, so the execution-journal
+      // note deliberately keeps that dual-write crash window open rather than
+      // claiming this lease protocol closes it.
+      return await this.run<T>(
+        actionId,
+        input,
+        options,
+        {
+          store,
+          key,
+          token: claim.token,
+          requestKey: request.requestKey,
+          lease,
+        },
+        request.idempotencyKey,
+      )
     } catch (error) {
       // A failed attempt must not poison the key: the caller is expected to
       // retry, and a claim nobody can release would block it forever.
       await store.release(key, claim.token)
       throw error
+    } finally {
+      await lease.stop()
     }
   }
 
@@ -604,7 +647,14 @@ export class Runtime {
     input?: unknown,
     options: InvokeOptions = { principal: { orgId: 'default' } },
     /** Present when this invocation is deduplicating against a request key. */
-    claim?: { store: IdempotencyStore; key: string; token: string },
+    claim?: {
+      store: IdempotencyStore
+      key: string
+      token: string
+      requestKey: string
+      lease: ClaimLease
+    },
+    idempotencyKey?: string,
   ): Promise<InvokeResult<T>> {
     const action = this.app.actions[actionId]
     const plugin = this.app.pluginOf[actionId]
@@ -615,6 +665,13 @@ export class Runtime {
     const projection = this.options.projection ?? 'on-success'
     const controller = new AbortController()
     options.signal?.addEventListener('abort', () => controller.abort(options.signal?.reason))
+    if (claim?.lease.signal.aborted) controller.abort(claim.lease.signal.reason)
+    else
+      claim?.lease.signal.addEventListener(
+        'abort',
+        () => controller.abort(claim.lease.signal.reason),
+        { once: true },
+      )
 
     const trace: TraceMeta = {
       traceId: options.trace?.traceId ?? this.newTraceId(),
@@ -643,7 +700,10 @@ export class Runtime {
         // and an append that fails fails the invocation instead of vanishing
         // into an unhandled rejection.
         const recorded: Array<Promise<void>> = []
-        if (projection === 'on-commit') {
+        // A claimed attempt must cross its fence before any projection intent
+        // becomes durable. `on-commit` remains available to unclaimed local
+        // work, but cannot publish a stale attempt after another took over.
+        if (projection === 'on-commit' && !claim) {
           changeSet.onCommit((change) => {
             recorded.push(this.record([change], trace.invocationId))
           })
@@ -655,6 +715,10 @@ export class Runtime {
           trace,
           thread: options.thread,
           actionId,
+          execution: {
+            ...spreadIf('idempotencyKey', idempotencyKey),
+            ...spreadIf('attemptId', claim?.token),
+          },
           ...spreadIf('requestKey', options.requestKey),
           ...spreadIf('attemptId', claim?.token),
           tx,
@@ -705,22 +769,33 @@ export class Runtime {
           output = await this.validateOutput(action, output)
         }
 
-        if (projection === 'on-success') await this.record(changeSet.changes(), trace.invocationId)
-        else await Promise.all(recorded)
-
         const result = {
           output: output as T,
           changes: changeSet.changes(),
           resources: this.envelopesFrom(action, output),
         }
 
-        // Inside the transaction, so the work and the record of having done it
-        // land together. Written afterwards there is a window where the work
-        // has committed and nothing remembers it: a crash there releases the
-        // key, and the retry executes what already happened.
+        // A store that can join `tx` may commit the work and accepted outcome
+        // together. Redis cannot join a database transaction; for that shape
+        // an application outbox or authoritative journal is still required to
+        // close the crash window. What always holds here is the fence: only the
+        // current token may advance the runtime outcome or its projections.
         if (claim) {
-          await claim.store.complete(claim.key, { token: claim.token, result, tx })
+          // Stop and join renewal first, so it cannot race completion and
+          // extend a key after it has become a retained outcome.
+          await claim.lease.stop()
+          if (!claim.lease.owned) throw new AttemptSupersededError(claim.requestKey)
+          const accepted = await claim.store.complete(claim.key, {
+            token: claim.token,
+            result,
+            tx,
+          })
+          if (!accepted) throw new AttemptSupersededError(claim.requestKey)
         }
+
+        if (projection === 'on-success' || claim)
+          await this.record(changeSet.changes(), trace.invocationId)
+        else await Promise.all(recorded)
 
         return result
       })
@@ -730,6 +805,13 @@ export class Runtime {
       return committed
     } catch (error) {
       const failure = asRuntimeError(error)
+
+      // Ownership loss is not an Action failure. Its outcome and projections
+      // are discarded; repairing from a stale attempt would itself publish
+      // after the fence and let the loser disturb the accepted attempt.
+      if (error instanceof AttemptSupersededError || (claim && !claim.lease.owned)) {
+        throw new AttemptSupersededError(claim?.requestKey ?? options.requestKey ?? 'unknown')
+      }
 
       // A read changed nothing, so there is nothing to put right.
       if (effectOf(action) === 'read') throw failure
@@ -1130,6 +1212,7 @@ export class Runtime {
       principal: Principal
       signal: AbortSignal
       trace: TraceMeta
+      execution?: RuntimeEnv['execution']
       thread?:
         | {
             threadId: string
@@ -1166,8 +1249,11 @@ export class Runtime {
 
     const stores = () =>
       trackStores(
-        (this.storeFactoryFor(plugin)?.({ principal: call.principal, tx: call.tx }) ??
-          {}) as StoreRecord,
+        (this.storeFactoryFor(plugin)?.({
+          principal: call.principal,
+          execution: call.execution ?? {},
+          tx: call.tx,
+        }) ?? {}) as StoreRecord,
         changeSet,
         (type, entity) => this.app.resources[type]?.versionOf(entity),
       )
@@ -1176,6 +1262,7 @@ export class Runtime {
       principal: call.principal,
       signal: call.signal,
       trace: call.trace,
+      execution: call.execution ?? {},
       log,
       stores: { forCurrentPlugin: stores },
       thread: call.thread
@@ -1331,6 +1418,88 @@ export class Runtime {
   }
 }
 
+interface ClaimLease {
+  readonly signal: AbortSignal
+  readonly owned: boolean
+  stop(): Promise<void>
+}
+
+/**
+ * Renew a claimed invocation while it is making progress.
+ *
+ * The store performs the compare-and-expire atomically. A process death stops
+ * renewal and lets the TTL provide liveness; a refused renewal aborts the
+ * cooperative Action and, independently, makes completion fail closed.
+ */
+function maintainClaimLease(options: {
+  store: IdempotencyStore
+  key: string
+  token: string
+  leaseMs: number
+  requestKey: string
+  log: Logger
+}): ClaimLease {
+  const controller = new AbortController()
+  const intervalMs = Math.max(1, Math.floor(options.leaseMs / 3))
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let renewal: Promise<void> | undefined
+  let stopped = false
+  let owned = true
+
+  const lose = (reason: unknown): void => {
+    if (!owned) return
+    owned = false
+    controller.abort(reason)
+  }
+
+  const schedule = (): void => {
+    if (stopped || !owned) return
+    timer = setTimeout(() => {
+      renewal = (async () => {
+        try {
+          if (!(await options.store.renew(options.key, options.token, options.leaseMs))) {
+            options.log.warn(
+              'attempt.superseded',
+              'The invocation lease was lost; this attempt may not publish an outcome.',
+            )
+            lose(new AttemptSupersededError(options.requestKey))
+            return
+          }
+          schedule()
+        } catch (error) {
+          options.log.error(
+            'attempt.renewal-failed',
+            'The invocation lease could not be renewed; this attempt will fail closed.',
+            { error },
+          )
+          lose(error)
+        }
+      })().finally(() => {
+        renewal = undefined
+      })
+    }, intervalMs)
+    unrefIfPossible(timer)
+  }
+
+  schedule()
+
+  return {
+    signal: controller.signal,
+    get owned() {
+      return owned
+    },
+    async stop() {
+      if (stopped) {
+        await renewal
+        return
+      }
+      stopped = true
+      if (timer !== undefined) clearTimeout(timer)
+      await renewal
+    },
+  }
+}
+
 /** Text deltas are the one write the runtime itself owns, so it narrows here. */
 function isTextWrite(
   part: ThreadWrite<PartRecord>,
@@ -1412,4 +1581,34 @@ function fingerprintOf(input: unknown): string {
         .map((key) => [key, record[key]]),
     )
   })
+}
+
+interface RequestIdentity {
+  requestKey: string
+  /** Existing storage identity, retained so deploys can replay prior outcomes. */
+  claimKey: string
+  /** Provider-safe identity: stable, bounded, and free of principal details. */
+  idempotencyKey: string
+}
+
+async function requestIdentityOf(
+  principal: Principal,
+  actionId: string,
+  requestKey: string,
+): Promise<RequestIdentity> {
+  const subject = principal.userId ?? '-'
+  const claimKey = `${principal.orgId}:${subject}:${actionId}:${requestKey}`
+  // The external identity is a new contract, so it can use an unambiguous
+  // encoding without changing the keys of outcomes already retained by an
+  // existing idempotency store during a rolling deploy.
+  const identity = JSON.stringify([principal.orgId, principal.userId ?? null, actionId, requestKey])
+  const digest = await globalThis.crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(identity),
+  )
+  const hash = Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('')
+
+  return { requestKey, claimKey, idempotencyKey: `noda_${hash}` }
 }
