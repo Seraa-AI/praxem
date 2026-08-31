@@ -53,6 +53,11 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
         const { output, changes, resources } = await runtime.invoke(actionId, body, {
           principal,
           signal: request.signal,
+          // Names one intent, so a retried request replays its first outcome
+          // rather than running the work again — and, whether or not it is ever
+          // retried, gives the invocation an attempt to be fenced by. A job
+          // gets this from its queue; this is where a browser gets it.
+          ...spreadIf('requestKey', request.headers.get('idempotency-key')),
         })
         // The ChangeSet travels with the response, so a client with no socket
         // still updates its cache; `resources` does the same for reads, which

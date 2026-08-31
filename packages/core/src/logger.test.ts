@@ -412,3 +412,102 @@ describe('which process wrote this', () => {
     expect(records.at(-1)?.fields['instance']).not.toBe('mine')
   })
 })
+
+describe('attempt identity for a client call', () => {
+  const NoteSchema = z.object({ id: z.string(), title: z.string() })
+
+  function setup(records: LogRecord[]) {
+    let runs = 0
+    const plugin = definePlugin({
+      id: 'notes',
+      resources: (resource) => ({ note: resource({ schema: NoteSchema, key: 'id' }) }),
+      actions: (action) => ({
+        write: action({
+          effect: 'mutate',
+          execute: async (_input, ctx) => {
+            runs += 1
+            ctx.log.info('note.written', 'the mutation ran')
+            return { runs }
+          },
+        }),
+        read: action({
+          effect: 'read',
+          execute: async (_input, ctx) => {
+            ctx.log.info('note.read', 'the read ran')
+            return { ok: true }
+          },
+        }),
+      }),
+    })
+
+    const noda = createNoda({
+      app: defineApp({ plugins: [plugin], principal: () => ({ orgId: 'o', userId: 'u' }) }),
+      singleton: false,
+      log: (record) => records.push(record),
+    })
+    return { noda, runs: () => runs }
+  }
+
+  function post(actionId: string, key?: string): Request {
+    return new Request(`http://x/api/actions/${actionId}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(key ? { 'idempotency-key': key } : {}) },
+      body: '{}',
+    })
+  }
+
+  it('gives a mutation an attempt, the way a queued job has always had one', async () => {
+    const records: LogRecord[] = []
+    const { noda } = setup(records)
+
+    await noda.handler(post('notes.write', 'key_1'))
+
+    // The gap this closes: before, everything the execution journal calls
+    // runtime state existed only for invocations a caller chose to deduplicate.
+    // A button press had no lease, no fence, and nothing to name an attempt.
+    const written = records.find((record) => record.event === 'note.written')
+    expect(written?.fields['requestKey']).toBe('key_1')
+    expect(written?.fields['attemptId']).toEqual(expect.any(String))
+    await noda.close()
+  })
+
+  it('replays the first outcome when the same intent arrives twice', async () => {
+    const records: LogRecord[] = []
+    const { noda, runs } = setup(records)
+
+    const first = await (await noda.handler(post('notes.write', 'same'))).json()
+    const second = await (await noda.handler(post('notes.write', 'same'))).json()
+
+    expect(runs()).toBe(1)
+    expect(second).toEqual(first)
+    await noda.close()
+  })
+
+  it('treats two calls without a key as two intents', async () => {
+    const records: LogRecord[] = []
+    const { noda, runs } = setup(records)
+
+    await noda.handler(post('notes.write'))
+    await noda.handler(post('notes.write'))
+
+    expect(runs()).toBe(2)
+    const attempts = records
+      .filter((record) => record.event === 'note.written')
+      .map((record) => record.fields['attemptId'])
+    expect(attempts).toEqual([undefined, undefined])
+    await noda.close()
+  })
+
+  it('does not claim a read, even when one is offered a key', async () => {
+    const records: LogRecord[] = []
+    const { noda } = setup(records)
+
+    await noda.handler(post('notes.read', 'key_2'))
+
+    // Replaying a stored read would hand back a snapshot from whenever the key
+    // was first used, which is the opposite of what a read is for.
+    const read = records.find((record) => record.event === 'note.read')
+    expect(read?.fields['attemptId']).toBeUndefined()
+    await noda.close()
+  })
+})

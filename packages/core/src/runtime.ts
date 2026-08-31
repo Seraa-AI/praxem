@@ -551,6 +551,13 @@ export class Runtime {
     const store = this.options.idempotency
     if (!options.requestKey || !store) return this.run(actionId, input, options)
 
+    // A read has no outcome worth claiming. Replaying a stored one would hand
+    // back a snapshot from whenever the key was first used, which is the
+    // opposite of what a read is for — and claiming every list would fill the
+    // idempotency store with results nobody will ask for twice.
+    const declared = this.app.actions[actionId]
+    if (declared && effectOf(declared) === 'read') return this.run(actionId, input, options)
+
     // The action is part of the key. Without it two different actions sharing a
     // request key — which a client generating one key per user gesture will do —
     // each return the other's stored result.

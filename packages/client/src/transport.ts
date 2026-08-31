@@ -8,7 +8,7 @@ export interface HttpTransport {
   call(
     actionId: string,
     input?: unknown,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; requestKey?: string },
   ): Promise<ActionResponse>
   /** Uniform discovery: `list` searches a type, `resolve` fetches by identity. */
   discover(
@@ -46,7 +46,14 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
     async call(actionId, input, callOptions = {}) {
       const response = await doFetch(`${baseUrl}/actions/${encodeURIComponent(actionId)}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', ...headers() },
+        headers: {
+          'content-type': 'application/json',
+          // The name a client gives one intent. The runtime claims it, which is
+          // what gives a browser's call the same attempt identity a queued job
+          // has had all along — a lease, a fence, and an id in the logs.
+          ...spreadIf('idempotency-key', callOptions.requestKey),
+          ...headers(),
+        },
         body: JSON.stringify(input ?? null),
         ...spreadIf('signal', callOptions.signal),
       })
