@@ -189,6 +189,14 @@ These are review rules, not aspirations.
 
 ### 1. An Action always terminates
 
+> Settled, and on narrower grounds than this note argues from. Approval is an AI
+> concern, not an invocation concern: it is a property of giving a model the
+> ability to act, and belongs wherever Actions are exposed to a model as tools.
+> `paused` is withdrawn from `noda-execution-journal.md` as a result. The
+> lifecycle stays narrow so a developer composes the wait they actually want
+> rather than inheriting one.
+
+
 An Action returns a result or throws. It never stores a durable continuation,
 waits for a future signal through Noda, or resumes from an internal step.
 

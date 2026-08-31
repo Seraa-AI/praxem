@@ -103,10 +103,8 @@ transaction timeout, and pinning a connection under any concurrency. That is the
 case for moving the boundary, in one number.
 
 The execution-state design is decided: state is a log with a reduction and the
-journal replaces `IdempotencyStore` as a port. One piece is contested —
-`noda-runtime-boundary.md` argues durable continuation belongs outside Actions,
-which would take `paused` out of the journal and make approvals a workflow
-engine's job. A Temporal experiment settles it; nothing else depends on it. The publication boundary remains
+journal replaces `IdempotencyStore` as a port, with no `paused` — an Action runs
+and ends. The publication boundary remains
 an implementation gate, not a solved consequence: publication must tail the
 journal from a durable cursor, join the journal append atomically, or be
 reconstructed by an idempotent reconciler. A separate journal append followed
@@ -176,14 +174,20 @@ adapter — even a bad one — proves the message model isn't shaped by the firs
 → `docs/ideas/noda-thread-protocol.md`
 
 **Approval as an `interaction` part.** The `PartCategory: 'interaction'` exists
-and nothing uses it. This is where HITL lands, and where a human approving a
-mutation a _cron_ proposed is the same shape — which no vendor protocol covers.
+and nothing uses it.
 
-Where the waiting state lives is now an open design question with a proposed
-answer: an approval is an **invocation that is paused**, and the part in the
-thread is a view of it — so a reload reads execution state rather than a
-transcript, and the cron case works with no thread in sight.
-→ `docs/ideas/noda-execution-journal.md`
+Deliberately unanswered, and deliberately not answered in the invocation
+lifecycle. Approval is a property of giving a *model* the ability to act, not of
+an Action — an Action runs and ends. The question becomes real when Actions are
+exposed to a model as tools, and belongs there, once, with the tool boundary in
+view. Building a waiting state into the runtime first would make every Action
+pay for a case only AI has, and would freeze a shape before the surface that
+needs it exists.
+
+So `interaction` stays unused until there is a tools surface to design it
+against, and a developer who needs a wait today composes one from invocations
+and whatever coordinates them.
+→ `docs/ideas/noda-runtime-boundary.md`
 
 **A thread definition's remaining half.** `threads:` exists on a plugin now, with
 parts, an access policy and the action that answers a message. Still missing from
