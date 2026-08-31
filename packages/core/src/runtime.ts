@@ -5,7 +5,7 @@ import type { Resource, ResourceListInput, ResourceListResult } from './resource
 import { chainMiddleware } from './middleware'
 import type { InvocationMeta, Middleware, MiddlewareContext } from './middleware'
 import type { Backplane, BackplaneMessage, Subscription } from './backplane'
-import type { App, AnyPlugin } from './plugin'
+import type { App, AnyPlugin, StoreFactory } from './plugin'
 import type { PartRecord } from './part'
 import { baseContext } from './context'
 import type { Invoke, InvokeFromActionOptions, Principal, RuntimeEnv, TraceMeta } from './context'
@@ -21,7 +21,7 @@ import {
 import { createMemoryOutbox, createProjectionWorker } from './outbox'
 import type { Outbox, ProjectionWorker } from './outbox'
 import type { IdempotencyStore } from './idempotency'
-import type { EnqueueOptions, Job, JobQueue, Schedule } from './jobs'
+import type { EnqueueOptions, Job, Runner, Schedule } from './jobs'
 import { noTransactions } from './transaction'
 import type { TransactionHandle, TransactionRunner } from './transaction'
 import { defaultTopicScheme } from './topics'
@@ -131,7 +131,10 @@ export interface RuntimeOptions {
    * Where scheduled work goes. Without one, `ctx.schedule` throws rather than
    * dropping the job — a queue that silently discards is worse than no queue.
    */
-  jobs?: JobQueue
+  /** Runners by execution class. Usually supplied from the app by `createNoda`. */
+  runners?: Record<string, Runner>
+  /** Which one a schedule with no class named uses. */
+  defaultRunner?: string
   /**
    * Host middleware, running outside the app's own. For concerns that belong to
    * the deployment rather than the application — request logging, tracing, a
@@ -186,6 +189,7 @@ export class Runtime {
   private readonly newId: (prefix: string) => string
   private readonly projections: ProjectionWorker
   private readonly transactions: TransactionRunner
+  private readonly storeFactories = new Map<string, StoreFactory<StoreRecord>>()
 
   constructor(options: RuntimeOptions) {
     this.options = options
@@ -400,19 +404,13 @@ export class Runtime {
     options: EnqueueOptions,
     call: { principal: Principal; thread?: { threadId: string; messageId: string } },
   ): Promise<string> {
-    const queue = this.options.jobs
-    if (!queue) {
-      throw new RuntimeError(
-        'internal',
-        `Cannot schedule "${actionId}": this runtime has no job queue. Pass one to createRuntime.`,
-      )
-    }
+    const runner = this.runnerFor(actionId, options.runner)
 
     const action = this.app.actions[actionId]
     if (!action) throw new RuntimeError('not_found', `Unknown action: ${actionId}`)
     if (action.input) await validateOrThrow(action.input, input)
 
-    return queue.enqueue(
+    return runner.enqueue(
       {
         actionId,
         input,
@@ -421,6 +419,40 @@ export class Runtime {
       },
       options,
     )
+  }
+
+  /**
+   * The runner for an execution class, or the app's default.
+   *
+   * Every failure here names what was asked for and what exists, because the
+   * alternative is a scheduling call that fails with "cannot read enqueue of
+   * undefined" in a process nobody is watching.
+   */
+  private runnerFor(actionId: string, requested: string | undefined): Runner {
+    const runners = this.options.runners ?? {}
+    const name = requested ?? this.options.defaultRunner
+    const available = Object.keys(runners)
+
+    if (name === undefined) {
+      throw new RuntimeError(
+        'internal',
+        available.length > 1
+          ? `Cannot schedule "${actionId}": this app has runners (${available.join(', ')}) but no ` +
+            `default. Pass { runner } to schedule, or defaultRunner to defineApp.`
+          : `Cannot schedule "${actionId}": this runtime has no runner. Pass runners to defineApp.`,
+      )
+    }
+
+    const runner = runners[name]
+    if (!runner) {
+      throw new RuntimeError(
+        'internal',
+        `Cannot schedule "${actionId}" on runner "${name}": this app declares ` +
+          `${available.length > 0 ? available.join(', ') : 'no runners'}.`,
+      )
+    }
+
+    return runner
   }
 
   /**
@@ -553,10 +585,16 @@ export class Runtime {
         : {}),
     }
 
-    // Everything from here to the commit runs inside one transaction: the
-    // action's writes, the version bumps they produce, and the projection
-    // intent they justify. Either all of it lands or none of it does, which is
-    // what stops a read and a subscriber from disagreeing after a failure.
+    // The action's writes and the version bumps they produce run inside one
+    // transaction. The projection intent does not, whatever this looks like:
+    // `Outbox.append` takes no transaction handle, and neither idempotency
+    // implementation uses the one it is passed. So the runner rolls back the
+    // store and nothing else.
+    //
+    // That is a real limit rather than an oversight — an outbox on Redis and a
+    // store on Postgres cannot commit together, and no runner can make them.
+    // What holds instead is stated on `TransactionRunner`, in three tiers.
+    // → `docs/ideas/noda-execution-journal.md`
     try {
       const committed = await this.transactions.run(async (tx) => {
         // `on-commit` records each mutation as its store call returns. The
@@ -1023,6 +1061,25 @@ export class Runtime {
     return this.newId(prefix)
   }
 
+  /**
+   * A plugin's store factory, bound once to the services the app opened.
+   *
+   * Resolved lazily and cached rather than at construction, because a store
+   * function may read a service eagerly and the services are not open until
+   * `start()`. Cached because binding is per plugin, not per invocation — the
+   * factory it returns is what varies with the principal.
+   */
+  private storeFactoryFor(plugin: AnyPlugin): StoreFactory<StoreRecord> | undefined {
+    if (!plugin.store) return undefined
+
+    const cached = this.storeFactories.get(plugin.id)
+    if (cached) return cached
+
+    const factory = plugin.store(this.app.services) as StoreFactory<StoreRecord>
+    this.storeFactories.set(plugin.id, factory)
+    return factory
+  }
+
   private envFor(
     plugin: AnyPlugin,
     changeSet: ChangeSet,
@@ -1046,7 +1103,8 @@ export class Runtime {
   ): RuntimeEnv {
     const stores = () =>
       trackStores(
-        (plugin.store?.({ principal: call.principal, tx: call.tx }) ?? {}) as StoreRecord,
+        (this.storeFactoryFor(plugin)?.({ principal: call.principal, tx: call.tx }) ??
+          {}) as StoreRecord,
         changeSet,
         (type, entity) => this.app.resources[type]?.versionOf(entity),
       )

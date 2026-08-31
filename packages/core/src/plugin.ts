@@ -2,7 +2,7 @@ import type { Action, ActionFactory, ActionRecord } from './action'
 import { createActionFactory } from './action'
 import type { Part, PartRecord } from './part'
 import { setPartName } from './part'
-import type { Principal } from './context'
+import type { Principal, PrincipalResolver } from './context'
 import type { TransactionHandle, TransactionRunner } from './transaction'
 import type { Resource, ResourceFactory } from './resource'
 import { createResourceFactory } from './resource'
@@ -11,6 +11,8 @@ import type { Middleware } from './middleware'
 import { scopedPlugins } from './middleware'
 import type { TopicBuilder, TopicRecord } from './topics'
 import type { LifecycleHooks } from './lifecycle'
+import type { AnyService, ServiceRecord } from './service'
+import type { Runner } from './jobs'
 import { defineThread } from './thread-definition'
 import type { ThreadDefinition, ThreadFactory, ThreadRecord } from './thread-definition'
 
@@ -48,9 +50,29 @@ export interface PluginDefinition<
   Topics extends TopicRecord,
   Actions extends ActionRecord,
   Threads extends ThreadRecord,
+  Requires extends object,
 > extends LifecycleHooks {
   id: Id
-  store?: StoreFactory<Stores>
+  /**
+   * How this plugin reaches its data, given the services the application opened.
+   *
+   * A function of services rather than a factory built at module scope, because
+   * a store that imports its own database client decides where the connection
+   * comes from — and then two plugins can hold two pools the application never
+   * declared and the runtime cannot close. Annotating the parameter is how a
+   * plugin states what it needs:
+   *
+   * ```ts
+   * store: (services: { db: Service<PrismaClient> }) => createTodoStore(services.db)
+   * ```
+   *
+   * `defineApp` reads that annotation off every plugin and refuses an app whose
+   * `services` cannot satisfy it, so a missing or wrong-typed dependency is a
+   * compile error at the composition root rather than a crash on first use.
+   *
+   * A plugin needing nothing takes nothing: `store: () => createNoteStore`.
+   */
+  store?: (services: Requires) => StoreFactory<Stores>
   /**
    * Either a plain record, or a function given a factory that already knows
    * this plugin's stores — needed when a resource implements `list`/`resolve`.
@@ -128,10 +150,11 @@ export interface Plugin<
   Topics extends TopicRecord = TopicRecord,
   Actions extends ActionRecord = ActionRecord,
   Threads extends ThreadRecord = ThreadRecord,
+  Requires extends object = object,
 > {
   readonly kind: 'plugin'
   readonly id: Id
-  readonly store: StoreFactory<Stores> | undefined
+  readonly store: ((services: Requires) => StoreFactory<Stores>) | undefined
   readonly resources: Resources
   readonly parts: Parts
   readonly topics: Topics
@@ -155,9 +178,10 @@ export function definePlugin<
   Topics extends TopicRecord = Record<never, never>,
   Actions extends ActionRecord = Record<never, never>,
   Threads extends ThreadRecord = Record<never, never>,
+  Requires extends object = Record<never, never>,
 >(
-  definition: PluginDefinition<Id, Stores, Resources, Parts, Topics, Actions, Threads>,
-): Plugin<Id, Stores, Resources, Parts, Topics, Actions, Threads> {
+  definition: PluginDefinition<Id, Stores, Resources, Parts, Topics, Actions, Threads, Requires>,
+): Plugin<Id, Stores, Resources, Parts, Topics, Actions, Threads, Requires> {
   const resources = (
     typeof definition.resources === 'function'
       ? definition.resources(createResourceFactory<{ store: Stores }>())
@@ -230,14 +254,81 @@ function assign(target: object, field: string, value: string): void {
   Object.defineProperty(target, field, { value, enumerable: true, writable: false })
 }
 
-export type AnyPlugin = Plugin<string, any, any, any, any, any, any>
+export type AnyPlugin = Plugin<string, any, any, any, any, any, any, any>
 
 // ---------------------------------------------------------------------------
 // App — the type the client infers everything from (brief §18, §19)
 // ---------------------------------------------------------------------------
 
-export interface AppDefinition<Plugins extends readonly AnyPlugin[]> extends LifecycleHooks {
+export interface AppDefinition<
+  Plugins extends readonly AnyPlugin[],
+  Services extends ServiceRecord = Record<never, never>,
+> extends LifecycleHooks {
   plugins: Plugins
+  /**
+   * The long-lived things this application opens — a database client, a mail
+   * transport, anything with a connection behind it.
+   *
+   * Explicit rather than discovered from the closures that use them. "What does
+   * this application connect to?" should be answerable by reading the
+   * composition root, and discovery would answer it only after the first
+   * request that happened to touch a service.
+   *
+   * Started in declaration order after runtime storage and before any app or
+   * plugin hook, so a hook always finds an open pool. Stopped in reverse.
+   */
+  services?: Services
+  /**
+   * How a request becomes the identity every rule in this app is written
+   * against.
+   *
+   * On the app rather than only on the deployment because the app already
+   * depends on its shape: `requireSession` reads `userId`, every thread access
+   * policy takes a principal, every store scopes by `orgId`. Two deployments of
+   * one application resolve it identically, so a resolver that lives only on
+   * `createNoda` is a property of the app declared somewhere it can be
+   * forgotten — and forgetting it means every caller is the same tenant.
+   *
+   * `createNoda({ principal })` still wins, the way host middleware wraps
+   * application middleware: a test harness or an internal admin surface
+   * substitutes one without rebuilding the app graph.
+   */
+  principal?: PrincipalResolver
+  /**
+   * Where scheduled work goes, keyed by execution class.
+   *
+   * ```ts
+   * runners: {
+   *   background: bullmq,   // quick work, retried, at-least-once
+   *   durable: temporal,    // long work that must survive a deploy
+   * }
+   * ```
+   *
+   * The key is the vocabulary a plugin schedules against —
+   * `ctx.schedule(action, input, { runner: 'durable' })` — and it deliberately
+   * names a *class of execution* rather than a product. A plugin that said
+   * `{ runner: 'temporal' }` would have to be edited the day the application
+   * changed engines, and a client that could say it would be choosing
+   * infrastructure it has no business knowing about.
+   *
+   * On the app because `runJob` resolves an action id against the whole app: a
+   * consumer takes any job and may execute any action, so a runner declared by
+   * one plugin would be used from another.
+   *
+   * Nothing here says whether *this* process consumes — that is the entry
+   * point's to choose.
+   */
+  runners?: Record<string, Runner>
+  /**
+   * Which runner carries work that did not ask for one.
+   *
+   * Required once there is more than one, and checked at `defineApp`. The
+   * alternative — picking the first, or failing at the call site — turns a
+   * composition mistake into a 3am one, and boot is the last honest moment to
+   * say so. With a single runner it is that runner, and saying it again would
+   * be ceremony.
+   */
+  defaultRunner?: string
   /**
    * Middleware for every invocation in the app, running outside every plugin's.
    *
@@ -249,6 +340,52 @@ export interface AppDefinition<Plugins extends readonly AnyPlugin[]> extends Lif
    */
   middleware?: readonly Middleware<any>[]
 }
+
+/**
+ * Every service this app's plugins say they need, as one shape.
+ *
+ * Read off each plugin's `store` parameter annotation, so a plugin declares its
+ * dependency in the place it uses it rather than in a manifest that can drift.
+ * `defineApp` intersects this with the app's own `services`, which makes a
+ * missing or wrong-typed service an error at the composition root.
+ *
+ * Asked here rather than at `definePlugin` for the reason recorded in
+ * `store-contract.test-d.ts`: there the two halves come from two different
+ * properties and inference is not reliable about it. Here both are values whose
+ * types are already resolved.
+ */
+type IsAny<T> = 0 extends 1 & T ? true : false
+
+/**
+ * What the app must open, with `any` read as "nothing required".
+ *
+ * A plugin whose type has widened — passed through a helper, held in a loosely
+ * typed variable — carries `any` in its `Requires` slot, and `keyof any` is not
+ * `never`. Without this guard every such app would be told to open services no
+ * plugin actually asked for, which is a false positive on the composition root
+ * and the fastest way to make people stop reading the error.
+ */
+export type RequiredServices<Plugins extends readonly AnyPlugin[]> =
+  IsAny<ServicesRequiredBy<Plugins>> extends true
+    ? Record<never, never>
+    : ServicesRequiredBy<Plugins>
+
+export type ServicesRequiredBy<Plugins extends readonly AnyPlugin[]> = UnionToIntersection<
+  {
+    [I in keyof Plugins]: Plugins[I] extends Plugin<
+      any,
+      any,
+      any,
+      any,
+      any,
+      any,
+      any,
+      infer Requires
+    >
+      ? Requires
+      : never
+  }[number]
+>
 
 /** `${pluginId}.${actionKey}` -> action, flattened across every plugin. */
 export type AppActions<Plugins extends readonly AnyPlugin[]> = UnionToIntersection<
@@ -297,9 +434,20 @@ type UnionToIntersection<U> = (U extends unknown ? (arg: U) => void : never) ext
   ? I
   : never
 
-export interface App<Plugins extends readonly AnyPlugin[] = readonly AnyPlugin[]> {
+export interface App<
+  Plugins extends readonly AnyPlugin[] = readonly AnyPlugin[],
+  Services extends ServiceRecord = ServiceRecord,
+> {
   readonly kind: 'app'
   readonly plugins: Plugins
+  /** Declaration order is startup order, so this keeps insertion order. */
+  readonly services: Services
+  /** Undefined when the deployment is expected to supply one. */
+  readonly principal: PrincipalResolver | undefined
+  /** Empty when this app schedules nothing. */
+  readonly runners: Record<string, Runner>
+  /** Resolved at construction: the sole runner, or the declared default. */
+  readonly defaultRunner: string | undefined
   /** Flattened lookups, populated at construction. */
   readonly actions: Record<string, Action<any, any, any, any>>
   readonly resources: Record<string, Resource<any, any, any>>
@@ -336,9 +484,23 @@ export interface App<Plugins extends readonly AnyPlugin[] = readonly AnyPlugin[]
   }
 }
 
-export function defineApp<const Plugins extends readonly AnyPlugin[]>(
-  definition: AppDefinition<Plugins>,
-): App<Plugins> {
+export function defineApp<
+  const Plugins extends readonly AnyPlugin[],
+  const Services extends ServiceRecord = Record<never, never>,
+>(
+  /**
+   * Intersected with what the plugins need, so an app that installs a plugin
+   * whose store wants a `db` must open one — and open one of the right kind.
+   *
+   * Required rather than optional once anything needs a service, because
+   * `services?:` would let an app satisfy the constraint by omitting the
+   * property entirely, which is exactly the app that crashes on first use.
+   */
+  definition: AppDefinition<Plugins, Services> &
+    ([keyof RequiredServices<Plugins>] extends [never]
+      ? { services?: Services }
+      : { services: Services & RequiredServices<Plugins> }),
+): App<Plugins, Services> {
   const actions: Record<string, Action<any, any, any, any>> = {}
   const resources: Record<string, Resource<any, any, any>> = {}
   const parts: Record<string, Part<any, any>> = {}
@@ -373,6 +535,8 @@ export function defineApp<const Plugins extends readonly AnyPlugin[]>(
       pluginOfThread[thread.id] = plugin
     }
   }
+
+  assertDistinctServices({ ...definition.services, ...definition.runners })
 
   // A scope naming a plugin that is not installed covers nothing, silently.
   // Far more likely to be a rename or a removal than an intention.
@@ -413,6 +577,10 @@ export function defineApp<const Plugins extends readonly AnyPlugin[]>(
   return {
     kind: 'app',
     plugins: definition.plugins,
+    services: definition.services ?? {},
+    principal: definition.principal,
+    runners: definition.runners ?? {},
+    defaultRunner: defaultRunnerOf(definition.runners, definition.defaultRunner),
     actions,
     resources,
     parts,
@@ -425,7 +593,77 @@ export function defineApp<const Plugins extends readonly AnyPlugin[]>(
     onStart: definition.onStart,
     onStop: definition.onStop,
     transactions: transactionsOf(definition.plugins),
-  } as App<Plugins>
+  } as App<Plugins, Services>
+}
+
+/**
+ * Which runner a `schedule` with no class named lands on.
+ *
+ * One runner is its own default. Several without a declared default is a
+ * composition that cannot answer the question, and the answer must not be
+ * "whichever was written first" — an app that gained a Temporal runner would
+ * silently keep sending everything to BullMQ, or silently stop.
+ */
+function defaultRunnerOf(
+  runners: Record<string, Runner> | undefined,
+  declared: string | undefined,
+): string | undefined {
+  const names = Object.keys(runners ?? {})
+
+  if (declared !== undefined) {
+    if (!names.includes(declared)) {
+      throw new Error(
+        `defaultRunner is "${declared}", which is not a runner in this app. ` +
+          `Declared runners: ${names.length > 0 ? names.join(', ') : 'none'}.`,
+      )
+    }
+    return declared
+  }
+
+  if (names.length > 1) {
+    throw new Error(
+      `This app declares ${names.length} runners (${names.join(', ')}) and no defaultRunner. ` +
+        `Pass defaultRunner to defineApp, or schedule with an explicit ` +
+        `{ runner } every time.`,
+    )
+  }
+
+  return names[0]
+}
+
+/**
+ * One service instance, listed once, under one name.
+ *
+ * Listing the same instance twice is not a second service — starts are counted,
+ * so it would open once and close once, and the composition would read as two
+ * connections where there is one. Two distinct services sharing a `name` is the
+ * mirror image: harmless at runtime and unreadable in the lifecycle error that
+ * eventually names one of them.
+ */
+function assertDistinctServices(services: Record<string, AnyService | Runner>): void {
+  const instances = new Map<AnyService | Runner, string>()
+  const names = new Map<string, string>()
+
+  for (const [key, service] of Object.entries(services)) {
+    if (service.name === undefined) continue
+    const listedAs = instances.get(service)
+    if (listedAs) {
+      throw new Error(
+        `Service "${service.name}" is listed twice, as "${listedAs}" and "${key}". ` +
+          `One instance opens once; list it under a single name.`,
+      )
+    }
+    instances.set(service, key)
+
+    const named = names.get(service.name)
+    if (named) {
+      throw new Error(
+        `Services "${named}" and "${key}" are both named "${service.name}". ` +
+          `Give each defineService a distinct name so lifecycle errors identify one.`,
+      )
+    }
+    names.set(service.name, key)
+  }
 }
 
 /**

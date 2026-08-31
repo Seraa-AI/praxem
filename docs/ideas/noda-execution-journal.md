@@ -1,6 +1,8 @@
 # The execution journal
 
-Status: research note, not a decision.
+Status: **decided, not built.** The research below stands; the decision it asked
+for is at the bottom, in "The decision" and "The six, answered". Item 6 of
+`noda-api-shape.md` is what implements it.
 
 The proposal: borrow the _semantics_ of transaction systems without owning
 storage atomicity. Noda manages execution state transitions, publishes what
@@ -91,7 +93,7 @@ journal is the fourth subsystem answering it — or the thing that makes them on
 answer. Which of those it is depends entirely on whether it _replaces_ the
 idempotency store rather than sitting beside it. That is the test.
 
-**2. `paused` as a first-class state — and this unblocks approvals.**
+**2. ~~`paused` as a first-class state~~ — withdrawn, see below.**
 
 `docs/ideas/noda-chat-client.md` ends with an open question: does an approval
 live in the thread log as a part, or as thread status? Neither answer was
@@ -104,6 +106,27 @@ execution state lives; the transcript shows it. Reload reads the invocation, not
 the transcript. And the same shape covers the case no vendor protocol does: a
 human approving what a cron proposed is an invocation paused with no thread in
 sight.
+
+> **Withdrawn.** An Action does not wait for a human, and Noda will not grow a
+> state that says it does. `noda-runtime-boundary.md` reached the same place from
+> a survey of adjacent systems — *Actions end; durable continuation stays
+> outside them* — but the deciding argument is narrower and about product scope
+> rather than architecture:
+>
+> **Approval is not an Action concern. It is an AI concern.** A human approving
+> something is a property of a model being given the ability to act, not of an
+> invocation. It becomes a real design question when Actions are exposed to a
+> model *as tools*, and it should be answered there, once, with the tool
+> boundary in view — not smuggled into the invocation lifecycle in advance where
+> every Action pays for it.
+>
+> So the lifecycle stays narrow on purpose: an Action runs and ends, and a
+> developer who needs a wait composes one out of invocations and whatever
+> coordinates them. That is a smaller promise than "the runtime suspends your
+> work for you", and it is one that can actually be kept.
+>
+> Nothing else in this note depends on it — the log-versus-record decision, the
+> epoch, and the promise all stand unchanged.
 
 **3. An epoch per invocation, not a token per request key.**
 
@@ -203,6 +226,185 @@ If the design answers all six in prose, it is ready to build. Scenario 1 is the
 one that decides whether the promise is stated correctly, and scenario 3 is the
 one most likely to be discovered in production instead.
 
+## What checking the code changed about this note
+
+Two claims here were checked against the implementation rather than assumed, and
+one of them was sharper than written.
+
+**The transaction never covered projection intent, in any configuration.**
+`Outbox.append(records)` takes no transaction handle at all, and neither
+`IdempotencyStore` implementation uses the one its signature offers — memory and
+Redis both destructure `{ token, result }` and ignore `tx`. So the middle row of
+the promise table above is narrower than stated: a runner rolls back the store,
+and nothing else. `runtime.ts` claimed otherwise in a comment for as long as the
+boundary has existed; that comment is now corrected.
+
+**It is observable in memory, not only in a deployed system.** With
+`projection: 'on-commit'`, an action that writes and then throws appends the
+projection for that write while the action is still running, and the memory
+runner then rolls the write back. Traced directly: two records appended during
+the action, the row gone afterwards, and two invalidations appended behind them
+by the repair path. `on-commit` documents publishing "state an invocation may
+not reach the end of" as its trade — the finding is that a transaction is not
+what prevents it and never was, so `on-success` is carrying that guarantee
+alone, by ordering rather than by atomicity.
+
+This strengthens the case for the boundary move rather than weakening it. The
+argument in `noda-services-and-roles.md` was that the promise holds today only
+because the reference app keeps everything in memory behind one runner. It does
+not hold there either.
+
+## The decision
+
+> **State is a log with a reduction, and the journal replaces `IdempotencyStore`
+> rather than sitting beside it.**
+
+The footnote below asked for exactly this, because the runners note and this one
+assumed different answers and everything else follows from which is right.
+
+Three reasons, in the order they convinced:
+
+**It meets the bar this note set for itself.** "It must subsume something… a
+claim becomes `attempt.started` with a fence, a completion becomes
+`attempt.completed`, and `IdempotencyStore` stops existing as a separate port.
+If it cannot, the journal is a fourth log wearing a good name." A record with
+transitions does not subsume the idempotency store — it _is_ the idempotency
+store with more columns, and Noda would keep five durable structures instead of
+four. Only the log version retires a port.
+
+**The runtime already answers this question this way everywhere else.** A thread
+is a durable event log projected into messages, and the client reducer is a pure
+function over it. `projection-boundary.md` observes that actions, threads and
+resources each re-answer the same durable-to-live handoff separately and will
+drift. Making execution state the one subsystem that is a mutable record would
+guarantee it drifts.
+
+**A record cannot answer the question an operator actually has.** "Why did this
+run three times" needs attempt history. A record holds one live token per key,
+overwritten on takeover, so the evidence is destroyed by the event that makes
+someone want it.
+
+What the runners note got right and this decision keeps: transitions are
+conditional and fenced, not unconditional setters. In a log that becomes an
+append guarded by the epoch, which is the same rule in a different shape.
+
+### What that commits us to
+
+- `attempt.started` / `attempt.completed` / `attempt.failed` / `cancelled` as
+  journal events, reduced into state. No `paused`, no `resumed`: a journal that
+  can represent a wait is not the same as a runtime that should offer one.
+- An `executionEpoch` per invocation, not a token per request key, so an attempt
+  at an invocation nobody named is still fenced.
+- `IdempotencyStore` deleted as a port. `begin` becomes an epoch-guarded
+  `attempt.started` append; `complete` becomes `attempt.completed`; the cached
+  result a repeat reads is a reduction over the log rather than a stored value.
+  This is the expensive part and the one that makes the change worth making.
+- Journal writes gated by `effect` and execution class: a read that runs inline
+  and never pauses writes nothing. Six journal events for `todos.list` is how a
+  runtime becomes slower than the work it runs.
+
+### What it does not commit us to
+
+The journal is not the thread log — different audience, retention and
+authorization — and it does not make domain state monotonic. The `status:
+'running'` bug the runners note records is plugin code projecting from an
+uncommitted action, and no invocation state machine catches it. What catches it
+is the commit boundary and the rule that a transition is projected from a
+committed outcome.
+
+It also does not make two durable systems atomic. Replacing
+`IdempotencyStore` removes one mutable execution record; it does not make a
+Postgres domain transaction, a Redis journal append, and an outbox write commit
+together. Any implementation must choose and document one of these boundaries:
+
+1. the journal and projection intent share one transactional store;
+2. the journal is itself the publication source and publishers resume from a
+   durable cursor; or
+3. a reconciler derives missing intent idempotently from journal events and
+   committed domain versions.
+
+Writing `attempt.completed` and then separately writing an outbox record is not
+an implementation of the decision. A crash between them recreates the dual
+write this design exists to remove. Resource stores living in another database
+remain a separate consistency boundary; the journal makes attempts observable
+and fenced, not cross-database transactions possible.
+
+## The six, answered
+
+The note said: if the design answers all six in prose, it is ready to build.
+
+**1. Attempt 1 executes the domain effect, then dies before recording an
+outcome. Attempt 2 takes over.** The invocation advances once, because
+advancement is `attempt.completed` accepted at the current epoch and only one
+attempt holds it. The domain effect happened twice, and Noda does not pretend
+otherwise — this is the third row of the promise table. What the plugin gets is
+the attempt id and the count: `ctx.attempt` carries `{ id, number, epoch }`, so
+an action that calls a payment provider can pass an idempotency key downstream
+and a first-attempt-only branch is expressible. The runtime's job is to make the
+retry _visible_, not to prevent it.
+
+**2. Attempt 1 is slow, its lease lapses, attempt 2 completes, attempt 1
+returns.** Attempt 1's `attempt.completed` names epoch 7; the invocation is at 8.
+The append is rejected, nothing is published, and attempt 1 learns it was
+superseded rather than failing obscurely. This is the fence that already works
+for keyed invocations, moved from the key to the invocation. The client never
+sees attempt 1's outcome because publication is downstream of an accepted
+append, not of a returning function.
+
+**3. An invocation pauses for approval, the app deploys, the input schema
+changes.** Fail loudly, and pin nothing. The journal records the action version
+at `attempt.started`; on resume the runtime compares it to the installed version
+and, if they differ, appends `resume.refused` with both versions rather than
+guessing. Migration is a per-action opt-in (`since` / `migrate` from the plugin
+versioning note), not a default — a runtime that silently migrated an approval's
+input would be changing what a human approved. Pinning to a worker revision is
+rejected: it means keeping every deployed version alive to drain approvals, and
+approvals are exactly the thing that sits for days.
+
+**4. An invocation is cancelled while paused.** No longer a scenario for this
+design: an invocation is never paused. What remains is cancelling one that is
+*running*, which is `cancelled(epoch)` — valid from `running`, terminal, and
+authorized against the principal the invocation runs as rather than against
+whoever holds the id. A cancel racing a completion is settled by the epoch: one
+appends, the other is refused and told why. A wait that a developer built out of
+several invocations is cancelled by whatever coordinates them, which is the
+same place the wait lives.
+ Yes, a transition:
+`cancelled(epoch)`, valid from `paused` and from `running`, terminal. Who may
+make it is the same question `canObserve` already answers for threads — the
+invocation carries the principal it runs as, and cancellation is authorized
+against that principal and the action's policy, not against whoever holds the
+id. A cancel racing a resume is settled by the epoch: one appends, the other is
+refused and told why.
+
+**5. A journal write succeeds and its publication fails.** The next reader sees
+the same execution state because it reduces the log rather than reading a cache
+the publisher was supposed to update. Live delivery is recoverable only if the
+publisher tails the journal from a durable cursor, or if projection intent was
+written atomically with the event. A separately appended outbox record leaves a
+crash window and does not satisfy this scenario. Publication is idempotent by
+event id, so replaying from the last acknowledged cursor cannot duplicate a
+visible transition.
+
+**6. Two hosts claim the same invocation in the same millisecond.** Exactly one
+`attempt.started` is accepted at the current epoch; the append is conditional,
+the same way `SET NX` already is. The loser reads the accepted append and learns
+which host holds it and at what epoch — it does not guess, and it does not
+retry blindly into a lease it cannot win.
+
+Scenario 1 was called the one that decides whether the promise is stated
+correctly. It does, and the answer is that the promise must name the _runtime's_
+advancement rather than the domain's effect — which is the sentence at the top of
+this note, and the reason it is worth building.
+
+## What this note does not decide
+
+The boundary it sits inside. `noda-runtime-boundary.md` is the guardrail every
+runtime addition has to pass, and it gates this one twice: an execution journal
+must have a named durable authority, and the crash model comes before another
+API method. Both are compatible with the decision above; neither is satisfied by
+it.
+
 ## Footnote
 
 This note deliberately does not propose a schema. The runners note already has
@@ -210,3 +412,6 @@ one, and the useful next step is not a second draft of `InvocationRecord` — it
 deciding whether state is a record with transitions or a log with a reduction,
 because everything else follows from that and the two notes currently assume
 different answers.
+
+_Answered above. The runners note's `InvocationRecord` should be read as the
+reduction, not the storage._

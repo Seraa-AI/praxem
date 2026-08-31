@@ -1,0 +1,545 @@
+import { describe, expect, it } from 'vitest'
+import { defineApp, definePlugin } from './plugin'
+import type { App } from './plugin'
+import { createNoda, memoryStorage } from './noda'
+import type { Noda } from './noda'
+import { defineRunner, inlineRunner } from './jobs'
+import type { Job, Runner } from './jobs'
+import { defineService } from './service'
+
+const principal = { orgId: 'org_1', userId: 'u1' }
+
+/** A runner that records both sides, so a role's effect on each is visible. */
+function recordingRunner(order: string[]): Runner & { jobs: Job[] } {
+  const jobs: Job[] = []
+  return {
+    name: 'recording',
+    jobs,
+    onStart: () => void order.push('start runner'),
+    onStop: () => void order.push('stop runner'),
+    enqueue: async (job) => {
+      jobs.push(job)
+      return 'job_1'
+    },
+    consume: (run) => {
+      order.push('consume')
+      void run
+      return { close: async () => void order.push('stop consumer') }
+    },
+  }
+}
+
+function runtimeFor(app: App<any, any>) {
+  return createNoda({ app, singleton: false, onWarning: () => {}, storage: memoryStorage() })
+}
+
+/**
+ * Enter a long-running role, let it finish starting, then shut it down.
+ *
+ * Deterministic on purpose. An `AbortSignal` that fires on a microtask races
+ * startup: the lifecycle checks for an abort after every hook, so the consumer
+ * may or may not have been reached before the rollback begins, and a test built
+ * on that would pass or fail on scheduling.
+ */
+async function runBriefly(noda: Noda, verb: 'run' | 'work'): Promise<void> {
+  // `signals: []` keeps the test off the process's real signal handlers, and
+  // the never-aborted signal satisfies run()'s refusal to start with no way to
+  // be stopped.
+  const running = noda[verb]({ signals: [], signal: new AbortController().signal })
+  while (!noda.running) await new Promise((resolve) => setTimeout(resolve, 1))
+  await noda.close()
+  await running
+}
+
+describe('Process roles', () => {
+  it('does not consume under start()', async () => {
+    const order: string[] = []
+    const noda = runtimeFor(
+      defineApp({ plugins: [], runners: { background: recordingRunner(order) } }),
+    )
+
+    await noda.start()
+
+    // The split web process: the queue is open so it can enqueue, and nothing
+    // is taking work off it.
+    expect(order).toEqual(['start runner'])
+    expect(noda.role).toBe('server')
+    await noda.close()
+  })
+
+  it('consumes under run() and under work()', async () => {
+    for (const [verb, expected] of [
+      ['run', 'combined'],
+      ['work', 'worker'],
+    ] as const) {
+      const order: string[] = []
+      const noda = runtimeFor(
+        defineApp({ plugins: [], runners: { background: recordingRunner(order) } }),
+      )
+
+      await runBriefly(noda, verb)
+
+      expect(order).toEqual(['start runner', 'consume', 'stop consumer', 'stop runner'])
+      expect(noda.role).toBe(expected)
+    }
+  })
+
+  it('starts a combined embedded host without owning its process loop', async () => {
+    const order: string[] = []
+    const noda = runtimeFor(
+      defineApp({ plugins: [], runners: { background: recordingRunner(order) } }),
+    )
+
+    await noda.startCombined()
+
+    expect(noda.role).toBe('combined')
+    expect(order).toEqual(['start runner', 'consume'])
+    await noda.close()
+    expect(order).toEqual(['start runner', 'consume', 'stop consumer', 'stop runner'])
+  })
+
+  it('mounts an embedded host without exposing lifecycle wiring', async () => {
+    const order: string[] = []
+    const noda = runtimeFor(
+      defineApp({ plugins: [], runners: { background: recordingRunner(order) } }),
+    )
+    const host = { fetch: async () => new Response('ok') }
+
+    await expect(noda.mount(host, { signals: [] })).resolves.toBe(host)
+    expect(noda.role).toBe('combined')
+    expect(order).toEqual(['start runner', 'consume'])
+    await noda.close()
+  })
+
+  it('rejects a second entry point that asks one runtime to change roles', async () => {
+    const noda = runtimeFor(defineApp({ plugins: [], runners: { background: inlineRunner() } }))
+
+    await noda.start()
+    await expect(noda.startCombined()).rejects.toThrow(/already started as server/)
+    await noda.close()
+  })
+
+  it('reports no role until an entry point opens it', async () => {
+    const noda = runtimeFor(defineApp({ plugins: [] }))
+
+    expect(noda.role).toBeUndefined()
+    await noda.start()
+    expect(noda.role).toBe('server')
+    await noda.close()
+  })
+
+  it('starts the consumer last and stops it first', async () => {
+    const order: string[] = []
+    const noda = runtimeFor(
+      defineApp({
+        services: {
+          db: defineService({
+            name: 'db',
+            start: () => void order.push('start service'),
+            stop: () => void order.push('stop service'),
+          }),
+        },
+        plugins: [
+          definePlugin({
+            id: 'notes',
+            onStart: () => void order.push('start plugin'),
+            onStop: () => void order.push('stop plugin'),
+          }),
+        ],
+        runners: { background: recordingRunner(order) },
+      }),
+    )
+
+    await runBriefly(noda, 'work')
+
+    expect(order).toEqual([
+      'start service',
+      'start runner',
+      'start plugin',
+      // Last in: a job taken in the first millisecond meets an application that
+      // is fully open.
+      'consume',
+      // First out: this process stops accepting work before anything the work
+      // needs is released.
+      'stop consumer',
+      'stop plugin',
+      'stop runner',
+      'stop service',
+    ])
+  })
+
+  it('runs a consumed job through the same runtime a request uses', async () => {
+    const ran: string[] = []
+    const queue = inlineRunner()
+    const noda = runtimeFor(
+      defineApp({
+        plugins: [
+          definePlugin({
+            id: 'notes',
+            actions: (action) => ({
+              touch: action({ execute: async () => void ran.push('executed') }),
+            }),
+          }),
+        ],
+        runners: { background: queue },
+      }),
+    )
+
+    // work() rather than start(), because a job only runs where something
+    // consumes — which is the whole distinction the roles name.
+    const running = noda.work({ signals: [], signal: new AbortController().signal })
+    await noda.runtime.schedule('notes.touch', {}, {}, { principal })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    expect(ran).toEqual(['executed'])
+    await noda.close()
+    await running
+  })
+
+  it('leaves a scheduled job unrun when nothing consumes', async () => {
+    const ran: string[] = []
+    const noda = runtimeFor(
+      defineApp({
+        plugins: [
+          definePlugin({
+            id: 'notes',
+            actions: (action) => ({
+              touch: action({ execute: async () => void ran.push('executed') }),
+            }),
+          }),
+        ],
+        runners: { background: inlineRunner() },
+      }),
+    )
+
+    await noda.start()
+    await noda.runtime.schedule('notes.touch', {}, {}, { principal })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    // A server-role process enqueues and waits for a worker. If this ran, the
+    // role would mean nothing.
+    expect(ran).toEqual([])
+    await noda.close()
+  })
+})
+
+describe('inlineRunner', () => {
+  it('holds a job whose timer fired before anything was consuming', async () => {
+    const queue = inlineRunner()
+    const ran: string[] = []
+
+    await queue.enqueue({ actionId: 'notes.touch', principal }, {})
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(ran).toEqual([])
+
+    // One process owns both sides here, so the only way to reach this is an
+    // ordering accident — and a job silently discarded is the worst possible
+    // way to find out about one.
+    queue.consume?.(async (job) => void ran.push(job.actionId))
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(ran).toEqual(['notes.touch'])
+  })
+})
+
+describe('defineRunner', () => {
+  it('threads the opened value into enqueue and consume', async () => {
+    const events: string[] = []
+    const runner = defineRunner({
+      name: 'bullmq:test',
+      start: () => ({ id: 'connection' }),
+      enqueue: async (queue, job) => {
+        events.push(`enqueue ${job.actionId} on ${queue.id}`)
+        return 'job_1'
+      },
+      consume: (queue, run) => {
+        events.push(`consume on ${queue.id}`)
+        void run
+        return { close: async () => void events.push('close consumer') }
+      },
+      stop: (queue) => void events.push(`stop ${queue.id}`),
+    })
+
+    const noda = runtimeFor(defineApp({ plugins: [], runners: { background: runner } }))
+    await runBriefly(noda, 'work')
+
+    expect(events).toEqual(['consume on connection', 'close consumer', 'stop connection'])
+  })
+
+  it('refuses to enqueue before the queue has opened', async () => {
+    const runner = defineRunner({
+      name: 'bullmq:test',
+      start: () => ({ id: 'connection' }),
+      enqueue: async () => 'job_1',
+    })
+
+    // Naming the queue, because "cannot read property of undefined" three
+    // frames into a driver is not a diagnosis.
+    await expect(runner.enqueue({ actionId: 'notes.touch', principal }, {})).rejects.toThrow(
+      /Service "bullmq:test" was used before it started/,
+    )
+  })
+
+  it('is enqueue-only when the driver declares no consume', async () => {
+    const runner = defineRunner({
+      name: 'enqueue-only',
+      start: () => ({}),
+      enqueue: async () => 'job_1',
+    })
+
+    expect(runner.consume).toBeUndefined()
+
+    // And a consuming role over an enqueue-only queue is not an error: the
+    // consumer for this queue is a different system.
+    const noda = runtimeFor(defineApp({ plugins: [], runners: { background: runner } }))
+    await runBriefly(noda, 'work')
+    expect(noda.role).toBe('worker')
+  })
+})
+
+describe('Several runners in one app', () => {
+  /** A runner that records what it was asked to carry. */
+  function namedRunner(order: string[], className: string): Runner {
+    return {
+      name: className,
+      kind: 'runner',
+      onStart: () => void order.push(`start ${className}`),
+      onStop: () => void order.push(`stop ${className}`),
+      enqueue: async (job) => {
+        order.push(`${className} <- ${job.actionId}`)
+        return `${className}_1`
+      },
+      consume: () => {
+        order.push(`consume ${className}`)
+        return { close: async () => void order.push(`stop consumer ${className}`) }
+      },
+    }
+  }
+
+  function twoRunnerApp(order: string[], defaultRunner?: string) {
+    return defineApp({
+      plugins: [
+        definePlugin({
+          id: 'notes',
+          actions: (action) => ({ touch: action({ execute: async () => undefined }) }),
+        }),
+      ],
+      runners: {
+        background: namedRunner(order, 'background'),
+        durable: namedRunner(order, 'durable'),
+      },
+      ...(defaultRunner ? { defaultRunner } : {}),
+    })
+  }
+
+  it('routes a schedule to the execution class it named', async () => {
+    const order: string[] = []
+    const noda = runtimeFor(twoRunnerApp(order, 'background'))
+    await noda.start()
+
+    await noda.runtime.schedule('notes.touch', {}, { runner: 'durable' }, { principal })
+    await noda.runtime.schedule('notes.touch', {}, {}, { principal })
+
+    // A class, not a vendor: the plugin says what kind of execution the work
+    // needs, and the app decides which product answers.
+    expect(order).toContain('durable <- notes.touch')
+    expect(order).toContain('background <- notes.touch')
+    await noda.close()
+  })
+
+  it('opens and consumes from every runner', async () => {
+    const order: string[] = []
+    const noda = runtimeFor(twoRunnerApp(order, 'background'))
+
+    await runBriefly(noda, 'work')
+
+    expect(order.filter((entry) => entry.startsWith('start'))).toEqual([
+      'start background',
+      'start durable',
+    ])
+    expect(order.filter((entry) => entry.startsWith('consume'))).toEqual([
+      'consume background',
+      'consume durable',
+    ])
+    // Every consumer stops before any runner's connection is released.
+    expect(order.lastIndexOf('stop consumer durable')).toBeLessThan(order.indexOf('stop durable'))
+  })
+
+  it('lets a dedicated worker consume only its assigned execution class', async () => {
+    const order: string[] = []
+    const noda = runtimeFor(twoRunnerApp(order, 'background'))
+    const running = noda.work({
+      runners: ['durable'],
+      signals: [],
+      signal: new AbortController().signal,
+    })
+    while (!noda.running) await new Promise((resolve) => setTimeout(resolve, 1))
+
+    expect(order.filter((entry) => entry.startsWith('consume'))).toEqual(['consume durable'])
+    await noda.close()
+    await running
+  })
+
+  it('rejects an unknown or enqueue-only worker assignment', async () => {
+    const enqueueOnly: Runner = { enqueue: async () => 'job_1' }
+    const noda = runtimeFor(defineApp({ plugins: [], runners: { external: enqueueOnly } }))
+
+    await expect(noda.startCombined({ runners: ['missing'] })).rejects.toThrow(
+      /Cannot consume runner "missing"/,
+    )
+
+    const another = runtimeFor(defineApp({ plugins: [], runners: { external: enqueueOnly } }))
+    await expect(another.startCombined({ runners: ['external'] })).rejects.toThrow(/enqueue-only/)
+  })
+
+  it('refuses more than one runner with no default, at boot', () => {
+    // Not at the call site at 3am, and not "whichever was written first" —
+    // an app that gained a second runner would silently keep using the first.
+    expect(() => twoRunnerApp([])).toThrow(
+      /declares 2 runners \(background, durable\) and no defaultRunner/,
+    )
+  })
+
+  it('refuses a default that names no runner', () => {
+    expect(() => twoRunnerApp([], 'nope')).toThrow(/defaultRunner is "nope", which is not a runner/)
+  })
+
+  it('names what exists when a schedule asks for a class that does not', async () => {
+    const noda = runtimeFor(twoRunnerApp([], 'background'))
+    await noda.start()
+
+    await expect(
+      noda.runtime.schedule('notes.touch', {}, { runner: 'realtime' }, { principal }),
+    ).rejects.toThrow(/on runner "realtime": this app declares background, durable/)
+
+    await noda.close()
+  })
+
+  it('needs no default when there is only one runner', async () => {
+    const order: string[] = []
+    const noda = runtimeFor(
+      defineApp({
+        plugins: [
+          definePlugin({
+            id: 'notes',
+            actions: (action) => ({ touch: action({ execute: async () => undefined }) }),
+          }),
+        ],
+        runners: { background: namedRunner(order, 'background') },
+      }),
+    )
+
+    await noda.start()
+    await noda.runtime.schedule('notes.touch', {}, {}, { principal })
+
+    expect(order).toContain('background <- notes.touch')
+    await noda.close()
+  })
+})
+
+describe('Custom service kinds', () => {
+  it('manages a kind core has never heard of', async () => {
+    const order: string[] = []
+    // A collaboration server for live document editing: long-lived, not a
+    // database and not a runner, and the runtime needs to know nothing about
+    // it beyond how to open and close it.
+    const documents = defineService({
+      name: 'hocuspocus',
+      kind: 'documents',
+      start: () => {
+        order.push('start documents')
+        return { connections: 0 }
+      },
+      stop: () => void order.push('stop documents'),
+    })
+
+    const noda = runtimeFor(
+      defineApp({
+        services: {
+          db: defineService({ name: 'prisma', kind: 'database', start: () => ({}) }),
+          documents,
+        },
+        plugins: [],
+      }),
+    )
+
+    await noda.start()
+    expect(documents.kind).toBe('documents')
+    expect(documents().connections).toBe(0)
+    expect(order).toEqual(['start documents'])
+
+    await noda.close()
+    expect(order).toEqual(['start documents', 'stop documents'])
+  })
+
+  it('says what kind of thing failed to start', async () => {
+    const noda = runtimeFor(
+      defineApp({
+        services: {
+          documents: defineService({
+            name: 'hocuspocus',
+            kind: 'documents',
+            start: () => {
+              throw new Error('port in use')
+            },
+          }),
+        },
+        plugins: [],
+      }),
+    )
+
+    // "documents documents" is the kind and the key: an operator reading a boot
+    // failure gets both what it was and what it was called.
+    await expect(noda.start()).rejects.toThrow(/Starting "documents documents" failed/)
+  })
+
+  it('defaults to a plain service kind', () => {
+    expect(defineService({ name: 'anything', start: () => 1 }).kind).toBe('service')
+  })
+
+  it('marks anything defineRunner built as a runner', () => {
+    expect(defineRunner({ name: 'bull', start: () => 1, enqueue: async () => 'x' }).kind).toBe(
+      'runner',
+    )
+    expect(inlineRunner().kind).toBe('runner')
+  })
+})
+
+describe('An embedded host in a split deployment', () => {
+  it('mounts as a server that consumes nothing', async () => {
+    const order: string[] = []
+    const noda = runtimeFor(defineApp({ plugins: [], runners: { background: recordingRunner(order) } }))
+
+    const host = await noda.mount({ tag: 'tanstack' }, { role: 'server', signals: [] })
+
+    expect(host).toEqual({ tag: 'tanstack' })
+    expect(noda.role).toBe('server')
+    // The runner is open so the process can enqueue; nothing takes work off it.
+    expect(order).toEqual(['start runner'])
+    await noda.close()
+  })
+
+  it('agrees with another entry point that chose the same role', async () => {
+    // Both halves of a dev server touch one runtime — the plugin that attaches
+    // sockets and the framework entry that mounts the handler. They must agree,
+    // and before `role` existed on mount they could not: mount was always
+    // combined, so pairing it with a non-consuming `start()` was a conflict the
+    // runtime refused and the app could not run split at all.
+    const noda = runtimeFor(defineApp({ plugins: [], runners: { background: recordingRunner([]) } }))
+
+    await noda.start()
+    await noda.mount({ tag: 'host' }, { role: 'server', signals: [] })
+
+    expect(noda.role).toBe('server')
+    await noda.close()
+  })
+
+  it('still refuses two entry points that disagree', async () => {
+    const noda = runtimeFor(defineApp({ plugins: [], runners: { background: recordingRunner([]) } }))
+
+    await noda.start()
+    await expect(noda.mount({ tag: 'host' }, { signals: [] })).rejects.toThrow(
+      /already started as server .* cannot also start as combined/,
+    )
+    await noda.close()
+  })
+})

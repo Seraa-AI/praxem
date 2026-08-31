@@ -1,6 +1,6 @@
 import { Queue, Worker, type ConnectionOptions } from 'bullmq'
-import { createMemoryJobQueue } from '@noda/core'
-import type { Job, JobQueue, Runtime } from '@noda/core'
+import { defineRunner, inlineRunner, spreadIf } from '@noda/core'
+import type { Job, Runner } from '@noda/core'
 
 /**
  * What this driver accepts beyond what Noda knows about.
@@ -51,60 +51,86 @@ function connection(): ConnectionOptions {
 }
 
 /**
- * This application's queue, built with the runtime it dispatches into.
+ * This application's `background` runner, described once — how to open it, how
+ * to put work on it, how to take work off it, and how to close it.
  *
- * A factory rather than a value because the cycle is real: the worker calls
- * `runJob`, and the runtime needs the queue at construction. Noda closes that
- * itself now, so this is the shape a driver takes — take the runtime, return
- * the queue, start whatever the driver needs.
+ * Registered under an execution class rather than a vendor name, so a plugin
+ * asks for `background` and never learns that BullMQ is what answers. Adding a
+ * `durable: temporalRunner(...)` alongside it would be a second entry in
+ * `app.ts` and no edit to any plugin.
  *
- * BullMQ when there is a Redis to reach, an in-process timer otherwise. The
- * choice lives here rather than in the composition root because it is a fact
- * about this driver, and because constructing a BullMQ worker with nothing to
- * connect to is not a decision worth making at import time.
+ * Nothing here says whether this process consumes. That is the entry point's to
+ * choose: `noda.run()` serves and consumes, `noda.work()` is a worker,
+ * `noda.start()` enqueues and leaves the running to someone else.
  *
- * The worker runs in this process, which is what lets the in-memory backplane
- * publish to browsers watching. A separate worker process needs storage both
- * processes share; that is the follow-up in TODO.md, not a different worker.
+ * BullMQ when there is a Redis to reach, an in-process timer otherwise. That
+ * choice lives here because it is a fact about this driver, and because
+ * constructing a BullMQ connection with nothing to connect to is not a decision
+ * worth making at import time.
  */
-export interface TodoJobsOptions {
-  /**
-   * Whether this process runs the work, or only asks for it.
-   *
-   * The whole difference between the web process and the worker. Everything
-   * else — the app graph, the storage, the runtime — is identical, which is
-   * the property worth keeping: a plugin cannot tell which process executes
-   * it, so there is no worker-shaped code path to drift.
-   *
-   * Defaults to the in-memory case, where one process is both.
-   */
-  consume?: boolean
-}
+export const background: Runner = usingBull()
+  ? defineRunner({
+      name: 'bullmq:noda-jobs',
 
-export function todoJobs(options: TodoJobsOptions = {}): (runtime: Runtime) => JobQueue {
-  return (runtime) => {
-    if (!usingBull()) {
-      // One process, one timer: it enqueues and runs its own work, because
-      // there is nowhere else for the work to go.
-      return createMemoryJobQueue((job, jobId) =>
-        runtime.runJob(job, { jobId }).then(() => undefined),
-      )
-    }
-
-    const queue = createBullJobQueue()
-    const worker = options.consume ? startJobWorker(runtime) : undefined
-
-    return {
-      enqueue: queue.enqueue,
-      // Closed by `Noda.close()`, so a dev-server reload does not leave a
-      // worker behind consuming jobs for a runtime nobody can reach.
-      close: async () => {
-        await worker?.close()
-        await queue.close()
+      start: () => {
+        const queue = new Queue(QUEUE, { connection: connection() })
+        // Without a handler an unreachable Redis takes the web server down with
+        // it, which is a poor trade: the queue is one feature, and the app
+        // should say so rather than refusing to boot.
+        queue.on('error', reportOnce)
+        return queue
       },
-    }
-  }
-}
+
+      enqueue: async (queue, job, options) => {
+        const added = await queue.add(job.actionId, job, {
+          ...spreadIf('delay', options.delayMs),
+          // Declared by this app above, so a plugin can ask for them by name.
+          ...spreadIf('priority', options.priority),
+          ...spreadIf('attempts', options.attempts),
+          // The key becomes BullMQ's job id, so an enqueue retried by the caller
+          // does not schedule the work twice. It becomes the invocation's
+          // request key when the job runs, which covers the other direction: a
+          // redelivery replays the first outcome rather than executing again.
+          ...spreadIf('jobId', options.key),
+          removeOnComplete: { age: 3600 },
+          removeOnFail: { age: 86_400 },
+        })
+
+        return String(added.id)
+      },
+
+      /**
+       * The whole contract: take the job, hand it back to Noda.
+       *
+       * Everything an action gets from an HTTP call it gets here — validation,
+       * middleware, the commit boundary, idempotency, and projection to every
+       * connected client. There is no job-shaped execution path to drift.
+       *
+       * `run` arrives from the runtime at the moment this process starts
+       * consuming, so this file never holds a runtime of its own.
+       */
+      consume: (_queue, run) => {
+        const worker = new Worker(QUEUE, (job) => run(job.data as Job, String(job.id)), {
+          connection: connection(),
+          concurrency: 4,
+        })
+
+        worker.on('error', reportOnce)
+        worker.on('failed', (job, error) => {
+          console.warn(`[jobs] ${job?.name ?? 'job'} failed: ${error.message}`)
+        })
+        worker.on('completed', (job) => {
+          console.info(`[jobs] ${job.name} ran (job ${job.id})`)
+        })
+
+        return { close: () => worker.close() }
+      },
+
+      stop: (queue) => queue.close(),
+    })
+  : // One process, one timer: it enqueues and runs its own work, because there
+    // is nowhere else for the work to go.
+    inlineRunner()
 
 /**
  * Whether this process has a Redis to run jobs against.
@@ -115,73 +141,6 @@ export function todoJobs(options: TodoJobsOptions = {}): (runtime: Runtime) => J
  */
 function usingBull(): boolean {
   return Boolean(process.env.REDIS_URL)
-}
-
-function createBullJobQueue(): JobQueue & { close: () => Promise<void> } {
-  const queue = new Queue(QUEUE, { connection: connection() })
-
-  // Without a handler an unreachable Redis takes the web server down with it,
-  // which is a poor trade: the queue is one feature, and the app should say so
-  // rather than refusing to boot.
-  queue.on('error', reportOnce)
-
-  return {
-    async enqueue(job, options) {
-      const added = await queue.add(job.actionId, job, {
-        ...(options.delayMs ? { delay: options.delayMs } : {}),
-        // Declared by this app above, so a plugin can ask for them by name.
-        ...(options.priority !== undefined ? { priority: options.priority } : {}),
-        ...(options.attempts !== undefined ? { attempts: options.attempts } : {}),
-        // The key becomes BullMQ's job id, so an enqueue retried by the caller
-        // does not schedule the work twice. It becomes the invocation's request
-        // key when the job runs, which covers the other direction: a redelivery
-        // replays the first outcome rather than executing again.
-        ...(options.key ? { jobId: options.key } : {}),
-        removeOnComplete: { age: 3600 },
-        removeOnFail: { age: 86_400 },
-      })
-
-      return String(added.id)
-    },
-
-    close: () => queue.close(),
-  }
-}
-
-/**
- * The worker, which is the whole contract: take the job, call `runJob`.
- *
- * Everything an action gets from an HTTP call it gets here — validation,
- * middleware, the commit boundary, idempotency, and projection to every
- * connected client. There is no job-shaped execution path to drift.
- *
- * Runs in the web process for this demo, which is what lets the in-memory
- * backplane publish to browsers watching. A separate worker process needs a
- * backplane both processes share; the port exists, the Redis implementation
- * does not yet (see TODO.md).
- */
-function startJobWorker(runtime: Runtime): Worker {
-  const worker = new Worker(
-    QUEUE,
-    async (job) => {
-      const payload = job.data as Job
-      const { output } = await runtime.runJob(payload, { jobId: String(job.id) })
-      return output
-    },
-    { connection: connection(), concurrency: 4 },
-  )
-
-  worker.on('error', reportOnce)
-
-  worker.on('failed', (job, error) => {
-    console.warn(`[jobs] ${job?.name ?? 'job'} failed: ${error.message}`)
-  })
-
-  worker.on('completed', (job) => {
-    console.info(`[jobs] ${job.name} ran (job ${job.id})`)
-  })
-
-  return worker
 }
 
 /**

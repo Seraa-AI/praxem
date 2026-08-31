@@ -348,6 +348,21 @@ Two honest options, and the choice belongs to the example rather than to the run
 
 Whichever is chosen, the failure must be loud at boot. A store that silently falls back to memory would reproduce exactly the defect the storage switch was designed to refuse.
 
+> **Decided: require Postgres.** `apps/docker` carries the compose file and
+> `apps/todo-start` is Prisma against it, with no fallback. `memoryStore` is
+> deleted from core rather than kept for the example — two implementations means
+> the one nobody runs is the one that diverges, and it was only ever there to
+> prove the interface before there was a real store to prove it with. Missing
+> `DATABASE_URL` fails at boot and names the command to run.
+>
+> The store also carries **no transaction runner**, which follows from the same
+> argument this note makes about the boundary: `todos.execute` waits about twenty
+> seconds on a model, and a runner spanning the invocation would hold a Postgres
+> connection for all of it. The plugin compensates instead — `todos.start` and
+> `todos.fail` are separate invocations for exactly that reason. `createRuntime`
+> warns that there is no runner, which is the correctness limit being stated
+> rather than discovered.
+
 ## Lifecycle ordering
 
 The proposed nesting is:

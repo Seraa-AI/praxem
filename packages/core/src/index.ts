@@ -64,6 +64,9 @@ export type {
   StoreFactory,
 } from './plugin'
 
+export { defineService } from './service'
+export type { AnyService, Service, ServiceDefinition, ServiceKind, ServiceRecord } from './service'
+
 // Middleware (auth and every other check that wraps an invocation)
 export { chainMiddleware, scope, unless, when } from './middleware'
 export type {
@@ -84,6 +87,7 @@ export type {
   ContextProvider,
   Invoke,
   Principal,
+  PrincipalResolver,
   ProvidedBy,
   RuntimeEnv,
   TraceMeta,
@@ -144,24 +148,32 @@ export type {
 
 export { createNoda, memoryStorage } from './noda'
 export type { LifecycleContext, LifecycleHooks } from './lifecycle'
-export type { Noda, NodaOptions, RunOptions, Storage } from './noda'
+export type {
+  ConsumerOptions,
+  MountOptions,
+  Noda,
+  NodaOptions,
+  ProcessRole,
+  RunOptions,
+  ShutdownSignal,
+  Storage,
+} from './noda'
 
 export { createHttpHandler, createRouteHandlers } from './http'
 export type { HttpHandlerOptions, RouteHandlers, RouteInput, WireChange } from './http'
 
-export { memoryStore, memoryTransactions } from './memory-store'
-export type { MemoryStoreOptions, StoreFactoryWithTransactions } from './memory-store'
-
 export { createMemoryTransactionRunner, noTransactions } from './transaction'
 export type { TransactionHandle, TransactionRunner } from './transaction'
 
-export { createMemoryJobQueue } from './jobs'
+export { defineRunner, inlineRunner } from './jobs'
 export type {
   BuiltinEnqueueOptions,
   EnqueueOptions,
   Job,
+  JobConsumer,
   JobOptions,
-  JobQueue,
+  Runner,
+  RunnerDefinition,
   Schedule,
 } from './jobs'
 
@@ -174,7 +186,7 @@ export type { ResumeMode, ResumeRequest, ResumeResolution } from './resume'
 export { Session, createSession } from './session'
 export type { SessionOptions } from './session'
 
-export { definedEntries, spreadIf } from './optional'
+export { definedEntries, spreadIf, suppliedEntries } from './optional'
 
 // Validation
 export { ValidationError, validate } from './schema'

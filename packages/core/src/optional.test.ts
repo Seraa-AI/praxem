@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { definedEntries, spreadIf } from './optional'
+import { definedEntries, spreadIf, suppliedEntries } from './optional'
 
 describe('spreadIf', () => {
   it('includes a property that has a value', () => {
@@ -37,5 +37,23 @@ describe('definedEntries', () => {
     expect(built).toEqual({ a: 1, d: false })
     expect('b' in built).toBe(false)
     expect('c' in built).toBe(false)
+  })
+})
+
+describe('suppliedEntries', () => {
+  it('keeps a null, because a null is an answer', () => {
+    // The distinction from `definedEntries`, and the reason both exist. An ORM
+    // reads a present null as "set this column to NULL" and an absent key as
+    // "do not touch it", so dropping the null turns "clear the parent" into
+    // "leave the parent alone" — a patch that silently does nothing.
+    const built = suppliedEntries({ parentId: null, title: 'kept', summary: undefined })
+
+    expect(built).toEqual({ parentId: null, title: 'kept' })
+    expect('summary' in built).toBe(false)
+    expect(definedEntries({ parentId: null }).parentId).toBeUndefined()
+  })
+
+  it('keeps values that are falsy but real', () => {
+    expect(suppliedEntries({ n: 0, s: '', b: false })).toEqual({ n: 0, s: '', b: false })
   })
 })

@@ -22,35 +22,6 @@ server still returns raw internal exception text to clients, though a
 is bounded — replay buffers live frames without a ceiling, `node-ws` ignores socket
 backpressure, and the client's outbound queue can grow without limit.
 
-**Cursors are compared as strings.** Both `session.ts` and the client reducer use
-plain `<=`, which holds for the padded in-memory cursor and breaks for Redis
-Stream ids. Cursors should be opaque, compared by whatever produced them.
-
-**The worker has no production entry.** `pnpm worker` runs `worker.ts` through
-`tsx`, from source, which is a development convenience. `pnpm build` emits only
-the web output, so there is no built artifact a container could run as a worker
-— the multi-process split is real in the runtime and dev-only in the app. It
-needs a second build entry, and until it has one the deployment story is one
-process.
-
-**Durability is in-memory.** The outbox, idempotency store, thread log, backplane
-and Todo store are all interfaces with memory implementations. Delivery is
-retryable within a process — and now actually retried on an interval, which it
-was not — but not across a restart, and nothing is multi-process.
-
-`@noda/redis` is the seam: `storage: redis(process.env.REDIS_URL ?? null)`, with
-`null` returning memory and a URL throwing rather than pretending. Filling it in
-is thread log on Streams, backplane on pub/sub, a durable outbox and `SET NX`
-idempotency — and it is where the cursor defect below has to be fixed, because
-that is the change that introduces Stream ids.
-→ `docs/ideas/noda-invocation-lifecycle.md`
-
-This now has a concrete first customer: **jobs work, but only in-process.** The
-BullMQ driver is real and a scheduled run projects to live browsers — because
-the worker shares the web process. Move the worker out and the projection stops
-at the process boundary until the backplane is shared. That is the single change
-that makes the whole runtime multi-process.
-
 **Authorization has no session behind it.** `Principal` is resolved by the host
 and nothing verifies it. There is no session contract, no host binding, no
 `SessionPort`. Middleware can enforce rules against whatever principal arrives,
@@ -118,6 +89,53 @@ possible later.
 so this needs a layer above it: base plus overlays, resolved on acknowledgement.
 → `docs/ideas/noda-client-runtime.md`
 
+**The invocation transaction is not the boundary it claims to be.** The runner
+rolls back the store and nothing else: `Outbox.append` takes no transaction
+handle, and neither `IdempotencyStore` implementation uses the one its signature
+offers. With `projection: 'on-commit'` this is observable in memory — an action
+that writes and then throws publishes projections for writes that were rolled
+back, repaired by invalidations arriving behind them.
+
+Measured rather than argued, now that the store is real: `todos.execute` took
+**24.5 seconds** in the worker. A runner spanning the invocation would have held
+a Postgres connection for all of it — past Prisma's five-second interactive
+transaction timeout, and pinning a connection under any concurrency. That is the
+case for moving the boundary, in one number.
+
+The execution-state design is decided: state is a log with a reduction and the
+journal replaces `IdempotencyStore` as a port, with no `paused` — an Action runs
+and ends. The publication boundary remains
+an implementation gate, not a solved consequence: publication must tail the
+journal from a durable cursor, join the journal append atomically, or be
+reconstructed by an idempotent reconciler. A separate journal append followed
+by an outbox append retains the same crash window. Retiring the durable port
+touches core and `@noda/redis` together.
+→ `docs/ideas/noda-execution-journal.md`, item 6 of `noda-api-shape.md`
+
+**Runner options are one global type for every driver.** `JobOptions` is widened
+by declaration merging, so an app that declares BullMQ's `priority` and
+`attempts` offers them on every `ctx.schedule` — including one routed to a
+runner that cannot use them. This was a known imperfection while there was one
+queue per process and the api-shape note said to revisit it "only if a second
+queue shape appears". `runners` makes that shape reachable, so it is now a real
+hole rather than a principled one. The fix is per-runner option types threaded
+through `ctx.schedule`.
+→ `docs/ideas/noda-api-shape.md`
+
+**`returns` is unvalidated against the resource it names.** An action declaring
+`returns: 'todo'` whose output is a summary produces envelopes that fail
+`TodoSchema` on the client, are dropped, and leave the cache empty — so a later
+`useResource` misses and nothing explains why except a console report naming a
+type. A store can no longer be narrower than the resource it serves, which
+closes the other half of this; the action side is still open, and wants a
+development assertion naming the action.
+→ `docs/ideas/noda-resource-projection-contract.md` §1
+
+**A typo in `resourceType` is silent.** It becomes `change.ref.type` and projects
+under a topic nobody is subscribed to. Catching it at boot means instantiating
+every store with a synthetic principal, which is its own hazard — so it needs a
+real answer rather than an obvious one.
+
 **Plugin ids are never checked for uniqueness.** One `Set` in `defineApp`. Latent
 today; a real last-write-wins bug the moment anything is keyed by plugin id,
 which schema versioning introduces.
@@ -156,14 +174,20 @@ adapter — even a bad one — proves the message model isn't shaped by the firs
 → `docs/ideas/noda-thread-protocol.md`
 
 **Approval as an `interaction` part.** The `PartCategory: 'interaction'` exists
-and nothing uses it. This is where HITL lands, and where a human approving a
-mutation a _cron_ proposed is the same shape — which no vendor protocol covers.
+and nothing uses it.
 
-Where the waiting state lives is now an open design question with a proposed
-answer: an approval is an **invocation that is paused**, and the part in the
-thread is a view of it — so a reload reads execution state rather than a
-transcript, and the cron case works with no thread in sight.
-→ `docs/ideas/noda-execution-journal.md`
+Deliberately unanswered, and deliberately not answered in the invocation
+lifecycle. Approval is a property of giving a *model* the ability to act, not of
+an Action — an Action runs and ends. The question becomes real when Actions are
+exposed to a model as tools, and belongs there, once, with the tool boundary in
+view. Building a waiting state into the runtime first would make every Action
+pay for a case only AI has, and would freeze a shape before the surface that
+needs it exists.
+
+So `interaction` stays unused until there is a tools surface to design it
+against, and a developer who needs a wait today composes one from invocations
+and whatever coordinates them.
+→ `docs/ideas/noda-runtime-boundary.md`
 
 **A thread definition's remaining half.** `threads:` exists on a plugin now, with
 parts, an access policy and the action that answers a message. Still missing from

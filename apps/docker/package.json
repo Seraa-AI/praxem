@@ -1,0 +1,8 @@
+{
+  "name": "docker",
+  "private": true,
+  "scripts": {
+    "dev": "docker compose up",
+    "clean": "docker compose down -v"
+  }
+}

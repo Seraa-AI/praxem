@@ -1,0 +1,52 @@
+// The row, which is deliberately wider than the resource.
+//
+// `TodoSchema` is a projection contract — what may reach a client. This is a
+// table. The two are related in one direction only: the store must be able to
+// produce every field the schema promises, and `serves: TodoSchema` on the
+// store is what holds it to that at compile time. Columns the schema never
+// mentions are normal and must never leak.
+
+generator client {
+  // The ESM generator, which is what Prisma 7 defaults to and what a TanStack
+  // build wants. Emitted into src/ rather than node_modules so the import is an
+  // ordinary relative one, and gitignored — `postinstall` and `build` both run
+  // `prisma generate`, so a fresh clone has it before anything reads it.
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  // No `url`. It lives in `prisma.config.ts` for the CLI and arrives through a
+  // driver adapter at runtime — see `src/server/db.ts`.
+}
+
+model Todo {
+  id String @id
+
+  // Every row is scoped to a tenant, and every query filters on it. A store
+  // that is not scoped is a tenancy bug waiting for its first second customer,
+  // which is why this is on the row rather than left to each call site.
+  orgId String
+
+  title       String
+  description String?
+  status      String
+  parentId    String?
+  threadId    String
+  summary     String?
+  scheduledFor DateTime?
+
+  createdAt DateTime
+  updatedAt DateTime
+
+  // Never reaches a client, and `TodoSchema` does not mention it. Here to make
+  // the point concrete rather than only in a comment: the row is wider, and a
+  // soft-delete flag is exactly the sort of column that belongs on it.
+  deletedAt DateTime?
+
+  // The two reads the store actually performs: everything for a tenant, and
+  // one parent's steps.
+  @@index([orgId, createdAt])
+  @@index([orgId, parentId])
+}

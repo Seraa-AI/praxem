@@ -5,7 +5,7 @@ import { defineAction } from './action'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import type { Backplane } from './backplane'
 import { createMemoryIdempotencyStore } from './idempotency'
-import type { Job, JobQueue } from './jobs'
+import type { Job, Runner } from './jobs'
 import { selectResume } from './resume'
 import { createSession } from './session'
 import { scope, type Middleware } from './middleware'
@@ -15,6 +15,7 @@ import { defineApp, definePlugin } from './plugin'
 import { defineResource } from './resource'
 import { createHttpHandler } from './http'
 import { createNoda, memoryStorage, type Storage } from './noda'
+import { spreadIf } from './optional'
 import { textStream, type TextChunk } from './stream'
 import { createMemoryOutbox } from './outbox'
 import { createRuntime, RuntimeError, type Runtime, type RuntimeOptions } from './runtime'
@@ -60,7 +61,7 @@ function createNoteStore() {
     },
   }
 
-  return { notes: resourceStore('note', impl) }
+  return { notes: resourceStore('note', impl, { serves: NoteSchema }) }
 }
 
 /** What each turn was given as history, recorded by the fixture's reply. */
@@ -81,10 +82,10 @@ const inference = createContextProvider(() => ({
   },
 }))
 
-function buildApp() {
+function buildApp(runner?: Runner) {
   const plugin = definePlugin({
     id: 'notes',
-    store: createNoteStore,
+    store: () => createNoteStore,
     resources: (resource) => ({
       note: resource({
         schema: NoteSchema,
@@ -200,7 +201,7 @@ function buildApp() {
     }),
   })
 
-  return defineApp({ plugins: [plugin] })
+  return defineApp({ plugins: [plugin], ...(runner ? { runners: { background: runner } } : {}) })
 }
 
 function setup(options: Partial<RuntimeOptions> = {}): {
@@ -710,7 +711,7 @@ describe('middleware', () => {
           sessions,
           definePlugin({
             id: 'notes',
-            store: createNoteStore,
+            store: () => createNoteStore,
             resources: (resource) => ({
               note: resource({
                 schema: NoteSchema,
@@ -774,7 +775,7 @@ describe('middleware', () => {
 
     const plugin = definePlugin({
       id: 'owned',
-      store: createNoteStore,
+      store: () => createNoteStore,
       middleware: [mustExist],
       actions: (action) => ({
         touch: action({
@@ -1280,13 +1281,16 @@ describe('jobs', () => {
   it('runs a scheduled action as the principal who scheduled it', async () => {
     const queued: Array<{ job: Job; jobId: string }> = []
     const { runtime } = setup({
-      jobs: {
-        async enqueue(job, options) {
-          const jobId = options.key ?? `job_${queued.length + 1}`
-          queued.push({ job, jobId })
-          return jobId
+      runners: {
+        background: {
+          async enqueue(job, options) {
+            const jobId = options.key ?? `job_${queued.length + 1}`
+            queued.push({ job, jobId })
+            return jobId
+          },
         },
       },
+      defaultRunner: 'background',
     })
 
     const created = await runtime.invoke<{ note: Note }>(
@@ -1315,13 +1319,16 @@ describe('jobs', () => {
   it('gives a job that narrates its own turn in the thread', async () => {
     const queued: Array<{ job: Job; jobId: string }> = []
     const { runtime } = setup({
-      jobs: {
-        async enqueue(job, options) {
-          const jobId = options.key ?? 'job_1'
-          queued.push({ job, jobId })
-          return jobId
+      runners: {
+        background: {
+          async enqueue(job, options) {
+            const jobId = options.key ?? 'job_1'
+            queued.push({ job, jobId })
+            return jobId
+          },
         },
       },
+      defaultRunner: 'background',
     })
 
     const created = await runtime.invoke<{ note: Note }>(
@@ -1354,21 +1361,24 @@ describe('jobs', () => {
 
   it('rejects an unschedulable input at the call site, not in the worker', async () => {
     const { runtime } = setup({
-      jobs: {
-        async enqueue() {
-          return 'job_1'
+      runners: {
+        background: {
+          async enqueue() {
+            return 'job_1'
+          },
         },
       },
+      defaultRunner: 'background',
     })
 
     await expect(runtime.schedule('notes.run', { id: 42 }, {}, { principal })).rejects.toThrow()
   })
 
-  it('refuses to schedule when no queue is configured', async () => {
+  it('refuses to schedule when no runner is configured', async () => {
     const { runtime } = setup()
 
     await expect(runtime.schedule('notes.run', { id: 'n1' }, {}, { principal })).rejects.toThrow(
-      /no job queue/,
+      /no runner/,
     )
   })
 })
@@ -2144,12 +2154,15 @@ describe('Scheduling by Action object', () => {
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
       onWarning: () => {},
-      jobs: {
-        enqueue: async (job, options) => {
-          enqueued.push({ job, options })
-          return 'job_1'
+      runners: {
+        background: {
+          enqueue: async (job, options) => {
+            enqueued.push({ job, options })
+            return 'job_1'
+          },
         },
       },
+      defaultRunner: 'background',
     })
 
     await runtime.invoke('sched.plan', { id: 'n1' }, { principal })
@@ -2192,7 +2205,8 @@ describe('Scheduling by Action object', () => {
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
       onWarning: () => {},
-      jobs: { enqueue: async () => 'job_1' },
+      runners: { background: { enqueue: async () => 'job_1' } },
+      defaultRunner: 'background',
     })
 
     await expect(runtime.invoke('sched.plan', { id: 'n1' }, { principal })).rejects.toThrow(
@@ -2221,23 +2235,17 @@ describe('createNoda', () => {
     await second.close()
   })
 
-  it('hands the job driver a runtime it can dispatch into', async () => {
-    const seen: Runtime[] = []
+  it('enqueues through the runner the app declared', async () => {
     const noda = createNoda({
-      app: buildApp(),
+      // No runtime handed to the driver, and no half-built reference: the
+      // queue is constructible on its own, and a consuming process gets a
+      // callback into Noda when it starts consuming.
+      app: buildApp({ enqueue: async () => 'job_1' }),
       singleton: false,
       onWarning: () => {},
-      // The cycle: the queue needs the runtime, the runtime needs the queue.
-      jobs: (runtime) => {
-        seen.push(runtime)
-        return { enqueue: async () => 'job_1' }
-      },
     })
 
-    expect(seen).toHaveLength(0)
     await noda.start()
-    expect(seen).toHaveLength(1)
-    expect(seen[0]).toBe(noda.runtime)
 
     const created = await noda.runtime.invoke<{ note: Note }>(
       'notes.create',
@@ -2340,16 +2348,18 @@ describe('createNoda', () => {
     await noda.close()
   })
 
-  it('closes the queue and the storage it was given', async () => {
+  it('closes the runner and the storage it was given', async () => {
     const closed: string[] = []
     const storage: Storage = { ...memoryStorage(), close: async () => void closed.push('storage') }
 
     const noda = createNoda({
-      app: buildApp(),
+      app: buildApp({
+        enqueue: async () => 'job_1',
+        onStop: () => void closed.push('jobs'),
+      }),
       singleton: 'closing',
       storage,
       onWarning: () => {},
-      jobs: () => ({ enqueue: async () => 'job_1', close: async () => void closed.push('jobs') }),
     })
 
     await noda.start()
@@ -2990,25 +3000,30 @@ describe('Lifecycle', () => {
     const storageStarted = new Promise<void>((resolve) => {
       storageEntered = resolve
     })
+    const warnings: string[] = []
     const noda = createNoda({
-      app: defineApp({ plugins: [] }),
+      // The queue stops through the lifecycle now, so a driver that refuses to
+      // close is warned about and stepped over — the same treatment a plugin's
+      // failing stop hook gets, rather than the duck-typed close that used to
+      // aggregate into the caller's error.
+      app: buildApp({
+        enqueue: async () => 'job',
+        onStop: () => {
+          released.push('jobs')
+          throw new Error('jobs would not close')
+        },
+      }),
       singleton: false,
-      onWarning: () => {},
+      onWarning: (message) => void warnings.push(message),
       storage: {
         ...memoryStorage(),
         close: async () => {
           released.push('storage')
           storageEntered()
           await storageGate
+          throw new Error('storage would not close')
         },
       },
-      jobs: {
-        enqueue: async () => 'job',
-        close: async () => {
-          released.push('jobs')
-          throw new Error('jobs would not close')
-        },
-      } as JobQueue,
     })
 
     await noda.start()
@@ -3019,7 +3034,10 @@ describe('Lifecycle', () => {
       closed = true
     })
     await storageStarted
+    // The queue released before storage, and its failure did not stop storage
+    // from being tried — which is the property that keeps a process exiting.
     expect(released).toEqual(['jobs', 'storage'])
+    expect(warnings.some((message) => /jobs would not close/.test(message))).toBe(true)
     expect(closed).toBe(false)
 
     releaseStorage()
@@ -3764,5 +3782,60 @@ describe('Host lifecycle hooks', () => {
 
     expect(order).toEqual([])
     expect(noda.running).toBe(false)
+  })
+})
+
+describe('Principal resolution', () => {
+  const request = new Request('http://localhost/api/actions')
+
+  it('uses the resolver the app declared', async () => {
+    const noda = createNoda({
+      app: defineApp({
+        plugins: [],
+        principal: () => ({ orgId: 'acme', userId: 'u1' }),
+      }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    expect(await noda.principal(request)).toEqual({ orgId: 'acme', userId: 'u1' })
+  })
+
+  it('lets the deployment override what the app declared', async () => {
+    const noda = createNoda({
+      app: defineApp({ plugins: [], principal: () => ({ orgId: 'acme' }) }),
+      // A test harness or an admin surface substituting one, without rebuilding
+      // the app graph — the same nesting host middleware has over the app's.
+      principal: () => ({ orgId: 'admin', userId: 'root' }),
+      singleton: false,
+      onWarning: () => {},
+    })
+
+    expect(await noda.principal(request)).toEqual({ orgId: 'admin', userId: 'root' })
+  })
+
+  it('warns and treats every caller as one tenant when neither declares one', async () => {
+    const warnings: string[] = []
+    const noda = createNoda({
+      app: defineApp({ plugins: [] }),
+      singleton: false,
+      onWarning: (message) => void warnings.push(message),
+    })
+
+    expect(warnings.some((message) => /No principal resolver/.test(message))).toBe(true)
+    expect(await noda.principal(request)).toEqual({ orgId: 'default' })
+  })
+
+  it('does not warn when only the app declares one', () => {
+    const warnings: string[] = []
+    createNoda({
+      app: defineApp({ plugins: [], principal: () => ({ orgId: 'acme' }) }),
+      singleton: false,
+      onWarning: (message) => void warnings.push(message),
+    })
+
+    // The warning exists to catch an app with no identity at all. An app that
+    // declared one and a deployment that did not is the intended shape.
+    expect(warnings.some((message) => /No principal resolver/.test(message))).toBe(false)
   })
 })

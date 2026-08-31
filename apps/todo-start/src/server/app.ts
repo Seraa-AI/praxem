@@ -1,9 +1,15 @@
+// Before anything reads `process.env` — see the file for why this is an
+// import for effect rather than a call.
+import './env'
 import { defineApp, scope, type Middleware } from '@noda/core'
 import { RuntimeError } from '@noda/core'
 import { sessionPlugin } from '../session/plugin'
 import { createTodosPlugin } from '../todos/plugin'
 import { agent } from './agent'
 import { inference } from './inference'
+import { principalFor } from './principal'
+import { background } from './jobs'
+import { db } from './db'
 
 /**
  * Every mutation, in order, with what it cost. Illustrative but not throwaway:
@@ -51,6 +57,24 @@ const requireSession: Middleware = async (ctx, next) => {
 
 export const app = defineApp({
   plugins: [sessionPlugin, createTodosPlugin({ inference, agent })],
+
+  // The long-lived things this application opens. The Todo store holds the
+  // client but does not own its lifetime: the pool opens once here and closes
+  // once, and a store factory called per invocation reaches it through `db()`.
+  services: { db },
+
+  // How a request becomes an identity, declared where the rules that read it
+  // are. Every deployment of this app resolves it the same way; only a test
+  // harness has reason to substitute one.
+  principal: principalFor,
+
+  // Where scheduled work goes, keyed by execution class. One today; a
+  // `durable: temporalRunner(...)` would sit beside it and need a
+  // `defaultRunner` to say which carries work that did not ask.
+  //
+  // Whether *this* process takes work off any of them is the entry point's
+  // choice, and appears nowhere in this file.
+  runners: { background },
 
   middleware: [
     auditMutations,

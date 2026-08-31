@@ -13,8 +13,33 @@
  * the data, which is the other half of the problem.
  *
  * So the runtime asks the application to run the whole invocation inside its own
- * transaction. Everything the action wrote and everything it intends to publish
- * commit together, or none of it does.
+ * transaction. What that buys is worth stating exactly, because the obvious
+ * reading is stronger than the truth:
+ *
+ * | Guarantee | Condition |
+ * | --- | --- |
+ * | One live claimant for a request key | The idempotency lease remains valid |
+ * | One accepted outcome for the current claim | The idempotency store fences completion by token |
+ * | The action's writes commit or roll back together | A transaction runner is configured and every store joins it |
+ * | The accepted outcome commits with those writes | The idempotency store joins that same transaction |
+ * | The projection intent commits with them | **Not provided by the current ports** |
+ * | An external effect happens exactly once | Never. Noda cannot know |
+ *
+ * The projection row is the one this used to claim. It cannot hold: `Outbox.append`
+ * takes no transaction handle, and neither `IdempotencyStore` implementation
+ * uses the one its signature offers. An outbox on Redis and a store on Postgres
+ * do not commit together, and no runner the application supplies can make them.
+ *
+ * The gap is observable today rather than only in a deployed system. With
+ * `projection: 'on-commit'`, an action that writes and then throws publishes
+ * projections for writes the runner rolled back, and the invalidation that
+ * repairs them arrives behind. `on-commit` documents that trade; the point here
+ * is that a transaction is not what prevents it, and never was.
+ *
+ * The execution journal proposal gives runtime attempts a durable, fenced
+ * history. It does not manufacture atomicity between independent databases;
+ * publication and domain-state reconciliation remain explicit requirements.
+ * → `docs/ideas/noda-execution-journal.md`
  */
 export interface TransactionRunner {
   /**

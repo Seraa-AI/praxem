@@ -12,9 +12,11 @@ Working architectural and product ideas. These are design inputs, not frozen spe
 - [First migration](./noda-first-migration.md) — the legal collaboration app: coexistence with GraphQL, the content/metadata boundary, and resource envelopes in action output.
 - [Action runtime merge](./noda-action-runtime-merge.md) — what merges from the legal app's own action-runtime design, what Noda's version supersedes, and the order it lands in.
 - [Action-object invocation migration](./noda-action-object-invocation-migration.md) — moves plugin code from string IDs to typed Action references while retaining IDs at protocol and persistence boundaries.
+- [A collaborative blog](./noda-blog-app-design.md) — two authors and a model on one draft: block-grained documents against a whole-resource cache, two execution classes, and an approval that waits days.
 
 ## Runtime design
 
+- [Noda's runtime boundary](./noda-runtime-boundary.md) — research-backed guardrails for what Noda owns, what remains outside core, and how to test new runtime primitives.
 - [Architecture notes](./noda-architecture-notes.md) — risks, validation questions, and the recommended falsification spike.
 - [Architecture correction guide](./noda-architecture-correction-guide.md) — restores the Resource/Action/Thread/Part compression boundary and identifies runtime mechanics that must move out of plugin code.
 - [Todo plugin compression redesign](./noda-todo-compression-redesign.md) — rewrites the reference Todo plugin in domain terms and maps the simpler API to the runtime guarantees required to make it correct.
