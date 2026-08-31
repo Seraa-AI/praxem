@@ -1,4 +1,4 @@
-import { memoryStorage, type Storage } from '@noda/core'
+import { memoryStorage, type Logger, type Storage } from '@noda/core'
 import { spreadIf } from '@noda/core'
 import { connect, keyspace, type ConnectionOptions, type RedisClient } from './client'
 import { createRedisBackplane } from './backplane'
@@ -44,6 +44,7 @@ export function redis(
 
   const key = keyspace(options.namespace)
   const primary = connect(source, options)
+  let log: Logger | undefined
 
   // Pub/sub needs its own connection: a client in subscriber mode may only
   // issue subscribe commands. Duplicating rather than asking for a second one
@@ -58,7 +59,14 @@ export function redis(
       }
 
   return {
-    backplane: createRedisBackplane(primary.client, subscriber.client, { key }),
+    backplane: createRedisBackplane(primary.client, subscriber.client, {
+      key,
+      onError: (error, channel) =>
+        log?.error('redis.backplane-failed', 'A Redis backplane operation failed.', {
+          error,
+          channel,
+        }),
+    }),
     threads: createRedisThreadStore(primary.client, {
       key,
       ...spreadIf('ttlSeconds', options.threadTtlSeconds),
@@ -71,8 +79,9 @@ export function redis(
 
     // Nothing runs before both connections are up, so an unreachable Redis
     // fails the boot rather than the first request that happens to need it.
-    async start(signal?: AbortSignal) {
-      await Promise.all([primary.ready(signal), waitFor(subscriber.client, signal)])
+    async start(context) {
+      log = context.log
+      await Promise.all([primary.ready(context.signal), waitFor(subscriber.client, context.signal)])
     },
 
     async close() {
@@ -87,6 +96,7 @@ export function redis(
       )
       if (errors.length > 0)
         throw new AggregateError(errors, 'One or more Redis connections failed to close')
+      log = undefined
     },
   }
 }

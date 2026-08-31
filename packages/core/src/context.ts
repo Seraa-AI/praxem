@@ -21,6 +21,8 @@ export type PrincipalResolver = (request: Request) => Principal | Promise<Princi
 
 /** Tracing metadata for nested invocations and AI work (brief §24). */
 export interface TraceMeta {
+  /** Stable across immediate calls and deferred delivery in another process. */
+  traceId: string
   invocationId: string
   parentInvocationId?: string
   threadId?: string

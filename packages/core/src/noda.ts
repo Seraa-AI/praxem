@@ -50,9 +50,16 @@ export interface Storage {
    * request — which is the difference between a deploy that does not come up
    * and one that comes up broken.
    */
-  start?(signal?: AbortSignal): Promise<void>
+  start?(context: StorageLifecycleContext): Promise<void>
   /** Release connections this storage opened. Called by `Noda.close()`. */
   close?(): Promise<void>
+}
+
+export interface StorageLifecycleContext {
+  /** Aborted when shutdown races an in-progress connection attempt. */
+  signal: AbortSignal
+  /** The same logger used by lifecycle hooks, Actions, and entry points. */
+  log: Logger
 }
 
 /**
@@ -98,6 +105,7 @@ export interface NodaOptions {
   topics?: RuntimeOptions['topics']
   projection?: RuntimeOptions['projection']
   newId?: RuntimeOptions['newId']
+  newTraceId?: RuntimeOptions['newTraceId']
   invocationLeaseMs?: RuntimeOptions['invocationLeaseMs']
   maxQueuedTurns?: ThreadRuntimeOptions['maxQueuedTurns']
   /** Durable cancellation reconciliation interval. Defaults to one second. */
@@ -339,7 +347,9 @@ export function createNoda(options: NodaOptions): Noda {
   const sink: LogSink = (record) => {
     configured({
       ...record,
-      fields: { instance, ...(role ? { role } : {}), ...record.fields },
+      // Process identity is runtime-owned. Application fields cannot spoof the
+      // worker or runtime instance that actually emitted a record.
+      fields: { ...record.fields, instance, ...(role ? { role } : {}) },
     })
   }
   const log = createLogger(sink)
@@ -383,6 +393,7 @@ export function createNoda(options: NodaOptions): Noda {
     ...spreadIf('topics', options.topics),
     ...spreadIf('projection', options.projection),
     ...spreadIf('newId', options.newId),
+    ...spreadIf('newTraceId', options.newTraceId),
     ...spreadIf('invocationLeaseMs', options.invocationLeaseMs),
   })
 
@@ -534,7 +545,9 @@ export function createNoda(options: NodaOptions): Noda {
       try {
         // Framework ports first: a plugin's hook may use a store, and a store
         // that is not connected yet would fail it for no reason it can see.
-        storageStartPromise ??= Promise.resolve(storage.start?.(storageStartup.signal))
+        storageStartPromise ??= Promise.resolve(
+          storage.start?.({ signal: storageStartup.signal, log }),
+        )
         await storageStartPromise
         if (closing) throw new Error('Startup was stopped while storage was opening.')
 
@@ -567,15 +580,11 @@ export function createNoda(options: NodaOptions): Noda {
       } catch (error) {
         // Queue workers and projection retries are owned by Noda rather than a
         // plugin hook. A failed boot is terminal and must release those too.
-        await noda
-          .close()
-          .catch((closeError) =>
-            log.error(
-              'lifecycle.cleanup-failed',
-              'Cleanup after a failed startup also failed.',
-              { error: closeError },
-            ),
-          )
+        await noda.close().catch((closeError) =>
+          log.error('lifecycle.cleanup-failed', 'Cleanup after a failed startup also failed.', {
+            error: closeError,
+          }),
+        )
         throw error
       }
     })()
@@ -808,4 +817,3 @@ function hooksOf(runner: Runner): LifecycleHooks {
     ...spreadIf('onStop', runner.onStop),
   }
 }
-

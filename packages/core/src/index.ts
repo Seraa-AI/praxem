@@ -157,6 +157,7 @@ export type {
   RunOptions,
   ShutdownSignal,
   Storage,
+  StorageLifecycleContext,
 } from './noda'
 
 export { createHttpHandler, createRouteHandlers } from './http'

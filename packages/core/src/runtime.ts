@@ -81,12 +81,16 @@ export interface RuntimeOptions {
   topics?: TopicScheme
   /** Ids for invocations, messages and parts. Injected so tests stay deterministic. */
   newId?: (prefix: string) => string
+  /** A W3C-compatible 128-bit trace id. Injected when deterministic traces matter. */
+  newTraceId?: () => string
   /**
    * Where log records go. Defaults to a formatted console at `info`.
    *
-   * One function, so adapting `pino`, `winston` or an OTel exporter is a lambda
-   * — and so the deployment decides what survives, the way it decides storage.
-   * `silentSink` for a test; `consoleSink({ json: true })` for a collector.
+   * One synchronous function, so adapting a logger's emit operation is small
+   * and the deployment decides what survives, the way it decides storage. A
+   * buffered exporter still needs a lifecycle-managed service to flush its SDK
+   * during shutdown. `silentSink` for a test; `consoleSink({ json: true })` for
+   * a collector.
    */
   log?: LogSink
   /**
@@ -191,6 +195,7 @@ export class Runtime {
   readonly topics: TopicScheme
   private readonly options: RuntimeOptions
   private readonly newId: (prefix: string) => string
+  private readonly newTraceId: () => string
   private readonly projections: ProjectionWorker
   private readonly transactions: TransactionRunner
   /**
@@ -206,6 +211,7 @@ export class Runtime {
     this.app = options.app
     this.topics = options.topics ?? defaultTopicScheme
     this.newId = options.newId ?? defaultNewId
+    this.newTraceId = options.newTraceId ?? defaultTraceId
     this.options.outbox ??= createMemoryOutbox()
     // Declared explicitly, else whatever the app's stores brought with them.
     this.log = createLogger(options.log ?? consoleSink())
@@ -417,7 +423,11 @@ export class Runtime {
     actionId: string,
     input: unknown,
     options: EnqueueOptions,
-    call: { principal: Principal; thread?: { threadId: string; messageId: string } },
+    call: {
+      principal: Principal
+      trace?: Pick<TraceMeta, 'traceId' | 'invocationId'>
+      thread?: { threadId: string; messageId: string }
+    },
   ): Promise<string> {
     const runner = this.runnerFor(actionId, options.runner)
 
@@ -430,6 +440,9 @@ export class Runtime {
         actionId,
         input,
         principal: call.principal,
+        ...(call.trace
+          ? { trace: { traceId: call.trace.traceId, parentInvocationId: call.trace.invocationId } }
+          : {}),
         ...(options.threadId ? { thread: { threadId: options.threadId } } : {}),
       },
       options,
@@ -453,7 +466,7 @@ export class Runtime {
         'internal',
         available.length > 1
           ? `Cannot schedule "${actionId}": this app has runners (${available.join(', ')}) but no ` +
-            `default. Pass { runner } to schedule, or defaultRunner to defineApp.`
+              `default. Pass { runner } to schedule, or defaultRunner to defineApp.`
           : `Cannot schedule "${actionId}": this runtime has no runner. Pass runners to defineApp.`,
       )
     }
@@ -480,7 +493,11 @@ export class Runtime {
    * outcome instead of running it twice.
    */
   async runJob(job: Job, options: { jobId: string }): Promise<InvokeResult> {
-    const call = { principal: job.principal, requestKey: options.jobId }
+    const call = {
+      principal: job.principal,
+      requestKey: options.jobId,
+      ...(job.trace ? { trace: job.trace } : {}),
+    }
 
     if (!job.thread) return this.invoke(job.actionId, job.input, call)
 
@@ -593,6 +610,7 @@ export class Runtime {
     options.signal?.addEventListener('abort', () => controller.abort(options.signal?.reason))
 
     const trace: TraceMeta = {
+      traceId: options.trace?.traceId ?? this.newTraceId(),
       invocationId: this.newId('inv'),
       ...options.trace,
       ...(options.thread
@@ -630,6 +648,8 @@ export class Runtime {
           trace,
           thread: options.thread,
           actionId,
+          ...spreadIf('requestKey', options.requestKey),
+          ...spreadIf('attemptId', claim?.token),
           tx,
         })
 
@@ -897,7 +917,7 @@ export class Runtime {
     const env = this.envFor(plugin, new ChangeSet(), {
       principal: options.principal,
       signal: controller.signal,
-      trace: { invocationId: this.newId('read') },
+      trace: { traceId: this.newTraceId(), invocationId: this.newId('read') },
     })
 
     return {
@@ -1113,6 +1133,9 @@ export class Runtime {
         | undefined
       /** Names the invocation in warnings — e.g. a write discarded outside a thread. */
       actionId?: string
+      /** Stable intent and claimed attempt, when this invocation is deduplicated. */
+      requestKey?: string
+      attemptId?: string
       /** Scopes this invocation's writes to one transaction. */
       tx?: TransactionHandle
     },
@@ -1123,6 +1146,10 @@ export class Runtime {
     // lines about one invocation correlate.
     const log = this.log.child({
       invocationId: call.trace.invocationId,
+      traceId: call.trace.traceId,
+      ...spreadIf('parentInvocationId', call.trace.parentInvocationId),
+      ...spreadIf('requestKey', call.requestKey),
+      ...spreadIf('attemptId', call.attemptId),
       ...spreadIf('actionId', call.actionId),
       pluginId: plugin.id,
       orgId: call.principal.orgId,
@@ -1157,7 +1184,10 @@ export class Runtime {
         const nested = {
           principal: call.principal,
           signal: call.signal,
-          trace: { parentInvocationId: call.trace.invocationId },
+          trace: {
+            traceId: call.trace.traceId,
+            parentInvocationId: call.trace.invocationId,
+          },
         }
 
         // A named thread means the callee owns its own transcript, so it gets
@@ -1178,6 +1208,7 @@ export class Runtime {
       schedule: ((actionOrId: string | Action, input: unknown, options: EnqueueOptions = {}) =>
         this.schedule(this.resolveActionId(actionOrId, 'schedule'), input, options, {
           principal: call.principal,
+          trace: call.trace,
           // Deliberately NOT inherited: the thread this action is narrating
           // into will be finished long before the job runs, and appending to a
           // closed conversation reads as work arriving from nowhere. A job that
@@ -1346,6 +1377,13 @@ function effectOf(action: Action<any, any, any, any>): ActionEffect {
 let counter = 0
 function defaultNewId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}${(++counter).toString(36)}`
+}
+
+/** W3C Trace Context uses 16-byte trace ids rendered as 32 lowercase hex digits. */
+function defaultTraceId(): string {
+  const bytes = new Uint8Array(16)
+  globalThis.crypto.getRandomValues(bytes)
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
 export type { Action }

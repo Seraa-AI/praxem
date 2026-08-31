@@ -21,6 +21,15 @@
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
 
 export interface LogFields {
+  /**
+   * Operational metadata only. Do not put credentials, authorization headers,
+   * raw prompts, request bodies, or complete domain objects here: sinks commonly
+   * leave the process and retention is a deployment concern.
+   *
+   * Keep `event` stable and low-cardinality. Identifiers belong in fields, not
+   * in the event name, so collectors can group records without creating one
+   * series per invocation or user.
+   */
   readonly [field: string]: unknown
 }
 
@@ -41,9 +50,11 @@ export interface LogRecord {
 }
 
 /**
- * Where records go. One function, so adapting `pino`, `winston` or an OTel
- * exporter is a lambda rather than a class — the deployment owns this the same
- * way it owns storage.
+ * Where records go. One synchronous function, so adapting pino, Winston, or an
+ * OpenTelemetry Logger is a small bridge and the deployment owns the output.
+ * A buffered exporter also needs its SDK registered as a lifecycle-managed
+ * service so shutdown can flush it; a callback cannot honestly own that
+ * lifetime.
  */
 export type LogSink = (record: LogRecord) => void
 
@@ -77,6 +88,25 @@ export interface Logger {
 }
 
 export function createLogger(sink: LogSink, base: LogFields = {}): Logger {
+  // Logging observes application work. It must never become part of that
+  // work's success condition: an unavailable collector or a broken adapter is
+  // not a reason to retry a mutation that already happened.
+  const emit = (record: LogRecord): void => {
+    try {
+      const result = sink(record) as unknown
+      // TypeScript permits an async function where a void-returning callback is
+      // expected. Contain an accidental async adapter's rejection instead of
+      // turning it into an unhandled process rejection. Buffered exporters
+      // still belong to a managed service whose stop hook flushes its SDK.
+      if (isPromiseLike(result)) void result.catch(() => {})
+    } catch {
+      // There is intentionally no fallback logger here. Reporting a broken
+      // sink through another sink creates a second output path and can recurse.
+      // Production adapters should expose their own health through the
+      // lifecycle-managed client they bridge.
+    }
+  }
+
   const write = (
     level: LogLevel,
     event: string,
@@ -84,15 +114,17 @@ export function createLogger(sink: LogSink, base: LogFields = {}): Logger {
     fields?: LogFieldsWithError,
   ): void => {
     if (!fields) {
-      sink({ level, event, message, fields: base })
+      emit({ level, event, message, fields: base })
       return
     }
     const { error, ...rest } = fields
-    sink({
+    emit({
       level,
       event,
       message,
-      fields: { ...base, ...rest },
+      // Bound context is authoritative. A call site may add fields, but cannot
+      // make a worker record claim it belongs to another invocation.
+      fields: { ...rest, ...base },
       ...(error === undefined ? {} : { error }),
     })
   }
@@ -104,8 +136,21 @@ export function createLogger(sink: LogSink, base: LogFields = {}): Logger {
     error: (event, message, fields) => write('error', event, message, fields),
     // Merged at bind time rather than kept as a chain, so writing a record is
     // one spread however deeply the logger was derived.
-    child: (fields) => createLogger(sink, { ...base, ...fields }),
+    child: (fields) => createLogger(sink, { ...fields, ...base }),
   }
+}
+
+function isPromiseLike(
+  value: unknown,
+): value is PromiseLike<unknown> & { catch(onRejected: () => void): unknown } {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'then' in value &&
+    typeof value.then === 'function' &&
+    'catch' in value &&
+    typeof value.catch === 'function'
+  )
 }
 
 export interface ConsoleSinkOptions {
@@ -178,7 +223,7 @@ export function consoleSink(options: ConsoleSinkOptions = {}): LogSink {
       // that is obviously truncated.
       const { error, ...rest } = record
       console.log(
-        JSON.stringify({
+        safeJson({
           time: now(),
           ...rest,
           ...(error === undefined ? {} : { error: describe(error) }),
@@ -214,6 +259,31 @@ function format(value: unknown): string {
     return JSON.stringify(value) ?? String(value)
   } catch {
     return '[unserializable]'
+  }
+}
+
+/**
+ * JSON logging has to accept the values TypeScript cannot police at a trust
+ * boundary: circular objects, bigint values, symbols and hostile `toJSON`
+ * implementations. A diagnostic field must not take the process down.
+ */
+function safeJson(value: unknown): string {
+  const seen = new WeakSet<object>()
+  try {
+    return JSON.stringify(value, (_key, current: unknown) => {
+      if (typeof current === 'bigint') return current.toString()
+      if (typeof current === 'symbol') return current.toString()
+      if (typeof current !== 'object' || current === null) return current
+      if (seen.has(current)) return '[circular]'
+      seen.add(current)
+      return current
+    })
+  } catch {
+    return JSON.stringify({
+      level: 'error',
+      event: 'logging.serialization-failed',
+      message: 'A log record could not be serialized.',
+    })
   }
 }
 

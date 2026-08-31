@@ -1,5 +1,5 @@
 import type { Action, ActionInputOf } from './action'
-import type { Principal } from './context'
+import type { Principal, TraceMeta } from './context'
 import { unrefIfPossible } from './timers'
 import { defineService } from './service'
 import type { ServiceKind } from './service'
@@ -30,6 +30,14 @@ export interface Job {
    * a reason to stop asking who is asking.
    */
   principal: Principal
+  /**
+   * Causal identity captured when the job is scheduled.
+   *
+   * The worker creates a new invocation id, but retains this trace id and
+   * names the scheduling invocation as its parent. Queue delivery is a process
+   * boundary, not a reason for the trace to disappear.
+   */
+  trace?: Pick<TraceMeta, 'traceId' | 'parentInvocationId'>
   /**
    * A thread to narrate into.
    *

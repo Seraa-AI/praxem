@@ -57,6 +57,30 @@ describe('createLogger', () => {
 
     expect('error' in records[0]!).toBe(false)
   })
+
+  it('does not let call sites replace context bound by the runtime', () => {
+    const records: LogRecord[] = []
+    const log = createLogger((record) => records.push(record), {
+      invocationId: 'inv_real',
+      role: 'worker',
+    })
+
+    log.info('a.b', 'happened', { invocationId: 'inv_spoofed', role: 'server', todoId: 't1' })
+
+    expect(records[0]?.fields).toEqual({
+      invocationId: 'inv_real',
+      role: 'worker',
+      todoId: 't1',
+    })
+  })
+
+  it('does not let a broken sink change application control flow', () => {
+    const log = createLogger(() => {
+      throw new Error('collector unavailable')
+    })
+
+    expect(() => log.info('a.b', 'happened')).not.toThrow()
+  })
 })
 
 describe('consoleSink', () => {
@@ -111,6 +135,49 @@ describe('consoleSink', () => {
 
     expect(String(info.mock.calls[0]?.[0])).toContain('[unserializable]')
     info.mockRestore()
+  })
+
+  it('contains a rejection from an accidentally async sink', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => void unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+
+    // TypeScript permits an async function where a void-returning callback is
+    // expected, so this is a mistake an adapter author will actually make —
+    // and an unhandled rejection can take a Node process down.
+    const log = createLogger(async () => {
+      await Promise.resolve()
+      throw new Error('collector unavailable')
+    })
+
+    expect(() => log.info('a.b', 'happened')).not.toThrow()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    process.off('unhandledRejection', onUnhandled)
+    expect(unhandled).toEqual([])
+  })
+
+  it('writes circular and bigint fields as valid JSON', () => {
+    const lines: string[] = []
+    const output = vi
+      .spyOn(console, 'log')
+      .mockImplementation((line) => void lines.push(String(line)))
+    const cyclic: Record<string, unknown> = { count: 2n }
+    cyclic['self'] = cyclic
+
+    expect(() =>
+      consoleSink({ json: true })({
+        level: 'info',
+        event: 'a',
+        message: 'm',
+        fields: { cyclic },
+      }),
+    ).not.toThrow()
+
+    expect(JSON.parse(lines[0]!)).toMatchObject({
+      fields: { cyclic: { count: '2', self: '[circular]' } },
+    })
+    output.mockRestore()
   })
 })
 
@@ -332,7 +399,7 @@ describe('which process wrote this', () => {
     expect(new Set(seen).size).toBe(2)
   })
 
-  it('does not let the stamp overwrite a field a caller supplied', () => {
+  it('does not let a caller spoof the runtime stamp', () => {
     const records: LogRecord[] = []
     const noda = createNoda({
       app: defineApp({ plugins: [] }),
@@ -341,6 +408,7 @@ describe('which process wrote this', () => {
     })
 
     noda.log.info('a.b', 'm', { instance: 'mine' })
-    expect(records.at(-1)?.fields['instance']).toBe('mine')
+    expect(records.at(-1)?.fields['instance']).toMatch(/^proc_/)
+    expect(records.at(-1)?.fields['instance']).not.toBe('mine')
   })
 })

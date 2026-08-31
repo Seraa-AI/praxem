@@ -2144,12 +2144,16 @@ describe('Message routing', () => {
 describe('Scheduling by Action object', () => {
   it('schedules the registered Action and validates its input at the call site', async () => {
     const enqueued: Array<{ job: Job; options: unknown }> = []
+    const records: LogRecord[] = []
     const scheduling = definePlugin({
       id: 'sched',
       actions: (action) => {
         const later = action({
           input: z.object({ id: z.string() }),
-          execute: async (input) => input.id,
+          execute: async (input, ctx) => {
+            ctx.log.info('sched.later-ran', 'The scheduled Action ran.')
+            return input.id
+          },
         })
 
         const plan = action({
@@ -2165,7 +2169,7 @@ describe('Scheduling by Action object', () => {
       app: defineApp({ plugins: [scheduling] }),
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
-      log: silentSink,
+      log: (record) => records.push(record),
       runners: {
         background: {
           enqueue: async (job, options) => {
@@ -2183,6 +2187,16 @@ describe('Scheduling by Action object', () => {
     // an object reference does not survive the trip.
     expect(enqueued).toHaveLength(1)
     expect(enqueued[0]?.job).toMatchObject({ actionId: 'sched.later', input: { id: 'n1' } })
+    expect(enqueued[0]?.job.trace).toMatchObject({
+      traceId: expect.any(String),
+      parentInvocationId: expect.any(String),
+    })
+
+    await runtime.runJob(enqueued[0]!.job, { jobId: 'job_1' })
+    const ran = records.find((record) => record.event === 'sched.later-ran')
+    expect(ran?.fields['traceId']).toBe(enqueued[0]?.job.trace?.traceId)
+    expect(ran?.fields['parentInvocationId']).toBe(enqueued[0]?.job.trace?.parentInvocationId)
+    expect(ran?.fields['invocationId']).not.toBe(ran?.fields['parentInvocationId'])
   })
 
   it('refuses an Action object from a different app even when its id matches', async () => {
@@ -2924,7 +2938,7 @@ describe('Lifecycle', () => {
     const events: string[] = []
     const storage: Storage = {
       ...memoryStorage(),
-      start: (signal) =>
+      start: ({ signal }) =>
         new Promise<void>((_resolve, reject) => {
           signal?.addEventListener(
             'abort',
