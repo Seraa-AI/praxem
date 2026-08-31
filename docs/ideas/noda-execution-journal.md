@@ -93,7 +93,7 @@ journal is the fourth subsystem answering it — or the thing that makes them on
 answer. Which of those it is depends entirely on whether it _replaces_ the
 idempotency store rather than sitting beside it. That is the test.
 
-**2. `paused` as a first-class state — and this unblocks approvals.**
+**2. ~~`paused` as a first-class state~~ — withdrawn, see below.**
 
 `docs/ideas/noda-chat-client.md` ends with an open question: does an approval
 live in the thread log as a part, or as thread status? Neither answer was
@@ -107,22 +107,26 @@ the transcript. And the same shape covers the case no vendor protocol does: a
 human approving what a cron proposed is an invocation paused with no thread in
 sight.
 
-> **Contested.** `noda-runtime-boundary.md` argues the opposite from a survey of
-> systems that solved this: *Actions end; durable continuation stays outside
-> them.* Under that boundary a paused invocation is exactly the responsibility
-> Noda should leave to a workflow engine, and `paused` becomes a continuation
-> API in core rather than a state.
+> **Withdrawn.** An Action does not wait for a human, and Noda will not grow a
+> state that says it does. `noda-runtime-boundary.md` reached the same place from
+> a survey of adjacent systems — *Actions end; durable continuation stays
+> outside them* — but the deciding argument is narrower and about product scope
+> rather than architecture:
 >
-> Both cannot be fully true, and the disagreement is worth keeping visible
-> rather than resolving on paper. That note names the experiment that settles
-> it: a Temporal workflow invokes three Actions, waits for approval, and resumes
-> **without** introducing continuation APIs into Noda. If that works, `paused`
-> comes out of this design and approvals are a workflow concern. If it cannot be
-> made to work without leaking the wait into every call site, the boundary moves
-> instead.
+> **Approval is not an Action concern. It is an AI concern.** A human approving
+> something is a property of a model being given the ability to act, not of an
+> invocation. It becomes a real design question when Actions are exposed to a
+> model *as tools*, and it should be answered there, once, with the tool
+> boundary in view — not smuggled into the invocation lifecycle in advance where
+> every Action pays for it.
 >
-> Nothing else in this note depends on the answer — the log-versus-record
-> decision, the epoch, and the promise all stand either way.
+> So the lifecycle stays narrow on purpose: an Action runs and ends, and a
+> developer who needs a wait composes one out of invocations and whatever
+> coordinates them. That is a smaller promise than "the runtime suspends your
+> work for you", and it is one that can actually be kept.
+>
+> Nothing else in this note depends on it — the log-versus-record decision, the
+> epoch, and the promise all stand unchanged.
 
 **3. An epoch per invocation, not a token per request key.**
 
@@ -287,9 +291,8 @@ append guarded by the epoch, which is the same rule in a different shape.
 ### What that commits us to
 
 - `attempt.started` / `attempt.completed` / `attempt.failed` / `cancelled` as
-  journal events, reduced into state. `paused` / `resumed` are held back
-  pending the Temporal experiment above — a journal that can represent them is
-  not the same as a runtime that should offer them.
+  journal events, reduced into state. No `paused`, no `resumed`: a journal that
+  can represent a wait is not the same as a runtime that should offer one.
 - An `executionEpoch` per invocation, not a token per request key, so an attempt
   at an invocation nobody named is still fenced.
 - `IdempotencyStore` deleted as a port. `begin` becomes an epoch-guarded
@@ -358,9 +361,14 @@ input would be changing what a human approved. Pinning to a worker revision is
 rejected: it means keeping every deployed version alive to drain approvals, and
 approvals are exactly the thing that sits for days.
 
-**4. An invocation is cancelled while paused.** (Answered as though `paused`
-exists; if the boundary note's experiment removes it, this scenario becomes
-"cancelled while a workflow waits", which the workflow engine owns.)
+**4. An invocation is cancelled while paused.** No longer a scenario for this
+design: an invocation is never paused. What remains is cancelling one that is
+*running*, which is `cancelled(epoch)` — valid from `running`, terminal, and
+authorized against the principal the invocation runs as rather than against
+whoever holds the id. A cancel racing a completion is settled by the epoch: one
+appends, the other is refused and told why. A wait that a developer built out of
+several invocations is cancelled by whatever coordinates them, which is the
+same place the wait lives.
  Yes, a transition:
 `cancelled(epoch)`, valid from `paused` and from `running`, terminal. Who may
 make it is the same question `canObserve` already answers for threads — the

@@ -329,9 +329,11 @@ Settled since this was written:
 Item 6 is last for the reason given when this was written: it changes what the
 runtime promises rather than where a thing is declared, and it wants the
 execution journal decided first. That decision is now made — state is a log with
-a reduction, and the journal replaces `IdempotencyStore` as a port. One part of
-it is contested: whether `paused` belongs in the journal at all, or whether
-durable continuation is a workflow engine's job. → `noda-runtime-boundary.md`
+a reduction, and the journal replaces `IdempotencyStore` as a port. `paused` was
+part of that design and has been withdrawn: an Action runs and ends, and waiting
+for a human is an AI concern to be answered where Actions are exposed to a model
+as tools — not a state every invocation pays for.
+→ `noda-runtime-boundary.md`, `noda-execution-journal.md`
 
 What the decision does **not** settle, and what gates the build: the journal
 does not make two durable systems atomic. Appending `attempt.completed` and then
