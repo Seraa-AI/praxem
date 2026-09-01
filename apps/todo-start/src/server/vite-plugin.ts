@@ -60,8 +60,12 @@ export function nodaServer(noda: Noda, options: NodaServerOptions = {role: 'comb
       // entry: open the app and consume its local jobs.
       //
       await (options.role === 'server' ? noda.start() : noda.startCombined())
-      console.info(`[web] running as ${noda.role}`)
-      server.httpServer?.once('close', () => void close().catch(console.error))
+      noda.log.info('web.started', 'The dev server opened its runtime.', { role: noda.role })
+      server.httpServer?.once('close', () => {
+        void close().catch((error: unknown) =>
+          noda.log.error('web.close-failed', 'The dev server failed to close its runtime.', { error }),
+        )
+      })
 
       // The runtime resolves the principal, so the socket and the HTTP surface
       // agree about who is asking — they did not when this passed its own.

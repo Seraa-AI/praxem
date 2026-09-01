@@ -55,7 +55,10 @@ export function attachNodeSockets(
     HttpServer,
     (request: IncomingMessage, socket: Duplex, head: Buffer) => void
   >()
-  const onError = options.onError ?? ((error: unknown) => console.error('[noda/node-ws]', error))
+  const report = (event: string, message: string, error: unknown) => {
+    if (options.onError) options.onError(error)
+    else noda.log.error(event, message, { error })
+  }
 
   wss.on('connection', (socket: WebSocket, request: IncomingMessage) => {
     void bind(socket, request)
@@ -72,7 +75,7 @@ export function attachNodeSockets(
       // against, so one resolver can answer both without a second signature.
       principal = await resolvePrincipal(await toWebRequest(request))
     } catch (error) {
-      onError(error)
+      report('socket.principal-failed', 'A WebSocket principal could not be resolved.', error)
       send({ t: 'error', code: 'unauthorized', message: 'Rejected' })
       socket.close()
       return
@@ -90,7 +93,7 @@ export function attachNodeSockets(
         try {
           await session.handle(decodeClientFrame(raw.toString()))
         } catch (error) {
-          onError(error)
+          report('socket.frame-failed', 'A WebSocket frame could not be handled.', error)
           // A refusal is not an internal error. Flattening every failure to
           // `internal` tells a client to retry something it must not retry,
           // and hides an authorization decision behind what looks like a bug.
@@ -109,7 +112,7 @@ export function attachNodeSockets(
 
     socket.on('close', () => session.close())
     socket.on('error', (error) => {
-      onError(error)
+      report('socket.failed', 'A WebSocket connection failed.', error)
       session.close()
     })
   }

@@ -85,6 +85,7 @@ export type {
   ComposedFacilities,
   BaseContext,
   ContextProvider,
+  ExecutionMeta,
   Invoke,
   Principal,
   PrincipalResolver,
@@ -157,6 +158,7 @@ export type {
   RunOptions,
   ShutdownSignal,
   Storage,
+  StorageLifecycleContext,
 } from './noda'
 
 export { createHttpHandler, createRouteHandlers } from './http'
@@ -185,6 +187,17 @@ export type { ResumeMode, ResumeRequest, ResumeResolution } from './resume'
 
 export { Session, createSession } from './session'
 export type { SessionOptions } from './session'
+
+export { consoleSink, createLogger, silentSink } from './logger'
+export type {
+  ConsoleSinkOptions,
+  LogFields,
+  LogFieldsWithError,
+  Logger,
+  LogLevel,
+  LogRecord,
+  LogSink,
+} from './logger'
 
 export { definedEntries, spreadIf, suppliedEntries } from './optional'
 

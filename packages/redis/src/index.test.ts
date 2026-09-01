@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { createLogger, silentSink } from '@noda/core'
 import { connect } from './client'
 import { redis } from './index'
 
 const url = process.env.NODA_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379'
+const lifecycle = () => ({ signal: new AbortController().signal, log: createLogger(silentSink) })
 
 describe('redis storage', () => {
   it('does not connect a URL-owned client until readiness is requested', async () => {
@@ -36,7 +38,7 @@ describe('redis storage', () => {
     expect(storage.outbox).toBeDefined()
     expect(storage.idempotency).toBeDefined()
 
-    await storage.start?.()
+    await storage.start?.(lifecycle())
     const thread = await storage.threads.create({ id: 'seam_1', orgId: 'org_1' })
     expect(thread.id).toBe('seam_1')
     await storage.close?.()
@@ -48,7 +50,7 @@ describe('redis storage', () => {
       redisOptions: { retryStrategy: () => null },
     })
 
-    await expect(storage.start?.()).rejects.toThrow()
+    await expect(storage.start?.(lifecycle())).rejects.toThrow()
     await storage.close?.()
   })
 
@@ -57,7 +59,7 @@ describe('redis storage', () => {
     await connection.ready()
 
     const storage = redis(connection.client, { namespace: `borrowed_${Date.now()}` })
-    await storage.start?.()
+    await storage.start?.(lifecycle())
     await storage.close?.()
 
     // Still usable: closing something the application still holds is the kind

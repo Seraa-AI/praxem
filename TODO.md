@@ -112,6 +112,31 @@ by an outbox append retains the same crash window. Retiring the durable port
 touches core and `@noda/redis` together.
 → `docs/ideas/noda-execution-journal.md`, item 6 of `noda-api-shape.md`
 
+**An Action slower than its lease is silently not idempotent.** Found by
+`crash-fence.ts`, and the sharpest thing the crash tests have turned up.
+
+The invocation lease is a TTL on the claim record itself, and nothing renews it.
+When it lapses the record does not go stale, it disappears — so `complete` finds
+no token and stores nothing, and every redelivery of that request key executes
+the work again. Measured: three runs for one key, where the same script with the
+action inside its lease runs it once.
+
+Second half of the same defect: `complete` is typed `Promise<void>`, so a
+superseded attempt is never told. It returns its result to its caller and
+publishes its projections as though it had been accepted, which is exactly what
+`noda-execution-journal.md` scenario 2 says must not happen.
+
+The fix is renewal plus a completion that reports acceptance, and the two must
+land together — refusing without renewing turns every slow Action from quietly
+non-idempotent into loudly broken. The turn lease is the precedent; it renews on
+a timer and aborts a holder whose renewal is refused. This changes
+`IdempotencyStore` across core and `@noda/redis`, which is the port item 6
+replaces anyway.
+→ `docs/ideas/noda-execution-journal.md`
+
+Scenario 1 (kill a worker mid-run) is run and recorded: redelivery works, the
+body executes twice, exactly one outcome is accepted.
+
 **Runner options are one global type for every driver.** `JobOptions` is widened
 by declaration merging, so an app that declares BullMQ's `priority` and
 `attempts` offers them on every `ctx.schedule` — including one routed to a

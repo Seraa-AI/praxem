@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { defineApp, definePlugin } from './plugin'
 import type { App } from './plugin'
+import { silentSink } from './logger'
 import { createNoda, memoryStorage } from './noda'
 import { defineService } from './service'
 
@@ -20,7 +21,7 @@ function runtimeFor(app: App<any, any>, order?: string[]) {
   return createNoda({
     app,
     singleton: false,
-    onWarning: () => {},
+    log: silentSink,
     ...(order
       ? { storage: { ...memoryStorage(), start: async () => void order.push('start storage') } }
       : {}),

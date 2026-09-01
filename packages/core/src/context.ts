@@ -1,3 +1,4 @@
+import type { Logger } from './logger'
 import type { Schedule } from './jobs'
 import type { Action, ActionInputOf, ActionOutputOf } from './action'
 import type { PartRecord } from './part'
@@ -20,11 +21,26 @@ export type PrincipalResolver = (request: Request) => Principal | Promise<Princi
 
 /** Tracing metadata for nested invocations and AI work (brief §24). */
 export interface TraceMeta {
+  /** Stable across immediate calls and deferred delivery in another process. */
+  traceId: string
   invocationId: string
   parentInvocationId?: string
   threadId?: string
   messageId?: string
   callId?: string
+}
+
+/**
+ * The retry identity of the work currently executing.
+ *
+ * `idempotencyKey` names the intent and is stable across retries. It is the
+ * value an application may pass to an external system's idempotency API.
+ * `attemptId` names one Noda-owned claim and changes when another process takes
+ * over; it is useful for diagnostics, never as an external idempotency key.
+ */
+export interface ExecutionMeta {
+  idempotencyKey?: string
+  attemptId?: string
 }
 
 export interface InvokeFromActionOptions {
@@ -71,6 +87,7 @@ export interface RuntimeEnv {
   principal: Principal
   signal: AbortSignal
   trace: TraceMeta
+  execution: ExecutionMeta
   invoke: Invoke
   /** Run an action later. Beside `invoke`, because that is what it is. */
   schedule: Schedule
@@ -90,6 +107,7 @@ export interface RuntimeEnv {
   transcript: (options?: { limit?: number }) => Promise<TranscriptMessage[]>
   stores: StoreRegistry
   thread: ThreadWriter<PartRecord>
+  log: Logger
 }
 
 /** Always present, whatever the action composed. */
@@ -97,10 +115,27 @@ export interface BaseContext {
   principal: Principal
   signal: AbortSignal
   trace: TraceMeta
+  execution: ExecutionMeta
   invoke: Invoke
   schedule: Schedule
   tools: RuntimeEnv['tools']
   transcript: RuntimeEnv['transcript']
+  /**
+   * Say something about this invocation.
+   *
+   * Already bound to it — the invocation id, the action, the plugin, the
+   * principal and the process role travel on every record without any call site
+   * repeating them. So a line written four frames deep inside an action can be
+   * tied to the request that caused it and to whichever process ran it, which
+   * is the difference between a log and a pile of sentences.
+   *
+   *     ctx.log.info('todo.executed', 'finished the run', { todoId: todo.id })
+   *
+   * Which levels survive is the deployment's choice, made once where the sink
+   * is configured — `debug` locally, `info` in production — rather than by an
+   * `if` at every call site.
+   */
+  log: Logger
 }
 
 export interface ContextProvider<T extends object> {
@@ -199,9 +234,11 @@ export function baseContext(env: RuntimeEnv): BaseContext {
     principal: env.principal,
     signal: env.signal,
     trace: env.trace,
+    execution: env.execution,
     invoke: env.invoke,
     schedule: env.schedule,
     tools: env.tools,
     transcript: env.transcript,
+    log: env.log,
   }
 }

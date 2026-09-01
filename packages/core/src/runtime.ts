@@ -6,6 +6,8 @@ import { chainMiddleware } from './middleware'
 import type { InvocationMeta, Middleware, MiddlewareContext } from './middleware'
 import type { Backplane, BackplaneMessage, Subscription } from './backplane'
 import type { App, AnyPlugin, StoreFactory } from './plugin'
+import { consoleSink, createLogger } from './logger'
+import type { Logger, LogSink } from './logger'
 import type { PartRecord } from './part'
 import { baseContext } from './context'
 import type { Invoke, InvokeFromActionOptions, Principal, RuntimeEnv, TraceMeta } from './context'
@@ -30,6 +32,7 @@ import { toolNameOf, type ToolDescriptor, type ToolsOptions } from './tools'
 import type { TranscriptMessage } from './thread'
 import { validate, ValidationError } from './schema'
 import type { StandardSchemaV1 } from './schema'
+import { unrefIfPossible } from './timers'
 
 export class RuntimeError extends Error {
   /**
@@ -47,6 +50,18 @@ export class RuntimeError extends Error {
   ) {
     super(message)
     this.name = 'RuntimeError'
+  }
+}
+
+/** A stale attempt is control flow, not an Action failure to repair or publish. */
+class AttemptSupersededError extends RuntimeError {
+  constructor(requestKey: string) {
+    super(
+      'conflict',
+      `Request "${requestKey}" was superseded after its execution lease was lost. ` +
+        'Its outcome was rejected and must not be returned or published.',
+    )
+    this.name = 'AttemptSupersededError'
   }
 }
 
@@ -79,12 +94,18 @@ export interface RuntimeOptions {
   topics?: TopicScheme
   /** Ids for invocations, messages and parts. Injected so tests stay deterministic. */
   newId?: (prefix: string) => string
+  /** A W3C-compatible 128-bit trace id. Injected when deterministic traces matter. */
+  newTraceId?: () => string
   /**
-   * Reports conditions that are wrong but not fatal — an unvalidated output, a
-   * schema mismatch after a commit. Defaults to `console.warn`; pass a function
-   * to route them somewhere, or a no-op to silence them.
+   * Where log records go. Defaults to a formatted console at `info`.
+   *
+   * One synchronous function, so adapting a logger's emit operation is small
+   * and the deployment decides what survives, the way it decides storage. A
+   * buffered exporter still needs a lifecycle-managed service to flush its SDK
+   * during shutdown. `silentSink` for a test; `consoleSink({ json: true })` for
+   * a collector.
    */
-  onWarning?: (message: string, context: { actionId?: string }) => void
+  log?: LogSink
   /**
    * When resource changes are recorded for delivery.
    *
@@ -187,17 +208,32 @@ export class Runtime {
   readonly topics: TopicScheme
   private readonly options: RuntimeOptions
   private readonly newId: (prefix: string) => string
+  private readonly newTraceId: () => string
   private readonly projections: ProjectionWorker
   private readonly transactions: TransactionRunner
+  /**
+   * The runtime's own logger. Per-invocation children are bound in `envFor`,
+   * so anything written from inside an action already says which invocation,
+   * action, plugin and principal produced it.
+   */
+  readonly log: Logger
   private readonly storeFactories = new Map<string, StoreFactory<StoreRecord>>()
 
   constructor(options: RuntimeOptions) {
+    if (
+      options.invocationLeaseMs !== undefined &&
+      (!Number.isFinite(options.invocationLeaseMs) || options.invocationLeaseMs <= 0)
+    ) {
+      throw new Error('invocationLeaseMs must be a positive finite number.')
+    }
     this.options = options
     this.app = options.app
     this.topics = options.topics ?? defaultTopicScheme
     this.newId = options.newId ?? defaultNewId
+    this.newTraceId = options.newTraceId ?? defaultTraceId
     this.options.outbox ??= createMemoryOutbox()
     // Declared explicitly, else whatever the app's stores brought with them.
+    this.log = createLogger(options.log ?? consoleSink())
     this.transactions = options.transactions ?? options.app.transactions ?? noTransactions
     this.projections = createProjectionWorker({
       outbox: this.options.outbox,
@@ -206,11 +242,15 @@ export class Runtime {
       // and the next pass retries — so they go where other non-fatal
       // conditions go rather than straight to the console.
       onError: (error, record) =>
-        (this.options.onWarning ?? defaultWarning)(
-          `Projection ${record.id} to "${record.topic}" failed and stays pending: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-          {},
+        this.log.warn(
+          'projection.deferred',
+          'A projection could not be delivered and stays pending for the next pass.',
+          {
+            error,
+            projectionId: record.id,
+            topic: record.topic,
+            invocationId: record.invocationId,
+          },
         ),
     })
     this.warnAboutUncheckedOutput()
@@ -219,11 +259,11 @@ export class Runtime {
 
   private warnAboutMissingTransactions(): void {
     if (this.transactions !== noTransactions) return
-    ;(this.options.onWarning ?? defaultWarning)(
+    this.log.warn(
+      'runtime.no-transactions',
       'No transaction runner: an action that writes and then fails will leave those writes ' +
         'behind with nothing published, so a read and every subscriber disagree until an ' +
         'unrelated mutation reconciles them. Pass `transactions` to createRuntime.',
-      {},
     )
   }
 
@@ -240,11 +280,11 @@ export class Runtime {
 
     if (unchecked.length === 0) return
 
-    const warn = this.options.onWarning ?? defaultWarning
-    warn(
-      `No output schema on ${unchecked.length} action(s): ${unchecked.join(', ')}. ` +
-        'Their results cross the wire unvalidated.',
-      {},
+    this.log.warn(
+      'runtime.unchecked-output',
+      `No output schema on ${unchecked.length} action(s). Their results cross the wire ` +
+        'unvalidated.',
+      { actionIds: unchecked },
     )
   }
 
@@ -402,7 +442,11 @@ export class Runtime {
     actionId: string,
     input: unknown,
     options: EnqueueOptions,
-    call: { principal: Principal; thread?: { threadId: string; messageId: string } },
+    call: {
+      principal: Principal
+      trace?: Pick<TraceMeta, 'traceId' | 'invocationId'>
+      thread?: { threadId: string; messageId: string }
+    },
   ): Promise<string> {
     const runner = this.runnerFor(actionId, options.runner)
 
@@ -415,6 +459,9 @@ export class Runtime {
         actionId,
         input,
         principal: call.principal,
+        ...(call.trace
+          ? { trace: { traceId: call.trace.traceId, parentInvocationId: call.trace.invocationId } }
+          : {}),
         ...(options.threadId ? { thread: { threadId: options.threadId } } : {}),
       },
       options,
@@ -438,7 +485,7 @@ export class Runtime {
         'internal',
         available.length > 1
           ? `Cannot schedule "${actionId}": this app has runners (${available.join(', ')}) but no ` +
-            `default. Pass { runner } to schedule, or defaultRunner to defineApp.`
+              `default. Pass { runner } to schedule, or defaultRunner to defineApp.`
           : `Cannot schedule "${actionId}": this runtime has no runner. Pass runners to defineApp.`,
       )
     }
@@ -465,7 +512,11 @@ export class Runtime {
    * outcome instead of running it twice.
    */
   async runJob(job: Job, options: { jobId: string }): Promise<InvokeResult> {
-    const call = { principal: job.principal, requestKey: options.jobId }
+    const call = {
+      principal: job.principal,
+      requestKey: options.jobId,
+      ...(job.trace ? { trace: job.trace } : {}),
+    }
 
     if (!job.thread) return this.invoke(job.actionId, job.input, call)
 
@@ -516,14 +567,25 @@ export class Runtime {
     input?: unknown,
     options: InvokeOptions = { principal: { orgId: 'default' } },
   ): Promise<InvokeResult<T>> {
+    const request = options.requestKey
+      ? await requestIdentityOf(options.principal, actionId, options.requestKey)
+      : undefined
     const store = this.options.idempotency
-    if (!options.requestKey || !store) return this.run(actionId, input, options)
+    if (!request || !store)
+      return this.run(actionId, input, options, undefined, request?.idempotencyKey)
+
+    // A read has no outcome worth claiming. Replaying a stored one would hand
+    // back a snapshot from whenever the key was first used, which is the
+    // opposite of what a read is for — and claiming every list would fill the
+    // idempotency store with results nobody will ask for twice.
+    const declared = this.app.actions[actionId]
+    if (declared && effectOf(declared) === 'read')
+      return this.run(actionId, input, options, undefined, request.idempotencyKey)
 
     // The action is part of the key. Without it two different actions sharing a
     // request key — which a client generating one key per user gesture will do —
     // each return the other's stored result.
-    const subject = options.principal.userId ?? '-'
-    const key = `${options.principal.orgId}:${subject}:${actionId}:${options.requestKey}`
+    const key = request.claimKey
     const claim = await store.begin(key, {
       fingerprint: fingerprintOf(input),
       leaseMs: this.options.invocationLeaseMs ?? 60_000,
@@ -542,21 +604,41 @@ export class Runtime {
       throw new RuntimeError('conflict', `Request "${options.requestKey}" is already in flight`)
     }
 
+    const leaseMs = this.options.invocationLeaseMs ?? 60_000
+    const lease = maintainClaimLease({
+      store,
+      key,
+      token: claim.token,
+      leaseMs,
+      requestKey: request.requestKey,
+      log: this.log.child({ actionId, requestKey: options.requestKey, attemptId: claim.token }),
+    })
+
     try {
-      // The completion is written inside the invocation's transaction, not
-      // after it. Recording it afterwards leaves a window where the work has
-      // committed but nothing remembers it did: a crash there releases the key
-      // and the retry executes work that already landed.
-      return await this.run<T>(actionId, input, options, {
-        store,
-        key,
-        token: claim.token,
-      })
+      // `run` passes the transaction handle to completion. A store backed by
+      // the same database can join it; Redis cannot, so the execution-journal
+      // note deliberately keeps that dual-write crash window open rather than
+      // claiming this lease protocol closes it.
+      return await this.run<T>(
+        actionId,
+        input,
+        options,
+        {
+          store,
+          key,
+          token: claim.token,
+          requestKey: request.requestKey,
+          lease,
+        },
+        request.idempotencyKey,
+      )
     } catch (error) {
       // A failed attempt must not poison the key: the caller is expected to
       // retry, and a claim nobody can release would block it forever.
       await store.release(key, claim.token)
       throw error
+    } finally {
+      await lease.stop()
     }
   }
 
@@ -565,7 +647,14 @@ export class Runtime {
     input?: unknown,
     options: InvokeOptions = { principal: { orgId: 'default' } },
     /** Present when this invocation is deduplicating against a request key. */
-    claim?: { store: IdempotencyStore; key: string; token: string },
+    claim?: {
+      store: IdempotencyStore
+      key: string
+      token: string
+      requestKey: string
+      lease: ClaimLease
+    },
+    idempotencyKey?: string,
   ): Promise<InvokeResult<T>> {
     const action = this.app.actions[actionId]
     const plugin = this.app.pluginOf[actionId]
@@ -576,8 +665,16 @@ export class Runtime {
     const projection = this.options.projection ?? 'on-success'
     const controller = new AbortController()
     options.signal?.addEventListener('abort', () => controller.abort(options.signal?.reason))
+    if (claim?.lease.signal.aborted) controller.abort(claim.lease.signal.reason)
+    else
+      claim?.lease.signal.addEventListener(
+        'abort',
+        () => controller.abort(claim.lease.signal.reason),
+        { once: true },
+      )
 
     const trace: TraceMeta = {
+      traceId: options.trace?.traceId ?? this.newTraceId(),
       invocationId: this.newId('inv'),
       ...options.trace,
       ...(options.thread
@@ -603,7 +700,10 @@ export class Runtime {
         // and an append that fails fails the invocation instead of vanishing
         // into an unhandled rejection.
         const recorded: Array<Promise<void>> = []
-        if (projection === 'on-commit') {
+        // A claimed attempt must cross its fence before any projection intent
+        // becomes durable. `on-commit` remains available to unclaimed local
+        // work, but cannot publish a stale attempt after another took over.
+        if (projection === 'on-commit' && !claim) {
           changeSet.onCommit((change) => {
             recorded.push(this.record([change], trace.invocationId))
           })
@@ -615,6 +715,12 @@ export class Runtime {
           trace,
           thread: options.thread,
           actionId,
+          execution: {
+            ...spreadIf('idempotencyKey', idempotencyKey),
+            ...spreadIf('attemptId', claim?.token),
+          },
+          ...spreadIf('requestKey', options.requestKey),
+          ...spreadIf('attemptId', claim?.token),
           tx,
         })
 
@@ -663,22 +769,33 @@ export class Runtime {
           output = await this.validateOutput(action, output)
         }
 
-        if (projection === 'on-success') await this.record(changeSet.changes(), trace.invocationId)
-        else await Promise.all(recorded)
-
         const result = {
           output: output as T,
           changes: changeSet.changes(),
           resources: this.envelopesFrom(action, output),
         }
 
-        // Inside the transaction, so the work and the record of having done it
-        // land together. Written afterwards there is a window where the work
-        // has committed and nothing remembers it: a crash there releases the
-        // key, and the retry executes what already happened.
+        // A store that can join `tx` may commit the work and accepted outcome
+        // together. Redis cannot join a database transaction; for that shape
+        // an application outbox or authoritative journal is still required to
+        // close the crash window. What always holds here is the fence: only the
+        // current token may advance the runtime outcome or its projections.
         if (claim) {
-          await claim.store.complete(claim.key, { token: claim.token, result, tx })
+          // Stop and join renewal first, so it cannot race completion and
+          // extend a key after it has become a retained outcome.
+          await claim.lease.stop()
+          if (!claim.lease.owned) throw new AttemptSupersededError(claim.requestKey)
+          const accepted = await claim.store.complete(claim.key, {
+            token: claim.token,
+            result,
+            tx,
+          })
+          if (!accepted) throw new AttemptSupersededError(claim.requestKey)
         }
+
+        if (projection === 'on-success' || claim)
+          await this.record(changeSet.changes(), trace.invocationId)
+        else await Promise.all(recorded)
 
         return result
       })
@@ -688,6 +805,13 @@ export class Runtime {
       return committed
     } catch (error) {
       const failure = asRuntimeError(error)
+
+      // Ownership loss is not an Action failure. Its outcome and projections
+      // are discarded; repairing from a stale attempt would itself publish
+      // after the fence and let the loser disturb the accepted attempt.
+      if (error instanceof AttemptSupersededError || (claim && !claim.lease.owned)) {
+        throw new AttemptSupersededError(claim?.requestKey ?? options.requestKey ?? 'unknown')
+      }
 
       // A read changed nothing, so there is nothing to put right.
       if (effectOf(action) === 'read') throw failure
@@ -781,7 +905,8 @@ export class Runtime {
         throw new RuntimeError('validation_failed', `Invalid output from "${action.id}": ${detail}`)
       }
 
-      this.options.onWarning?.(
+      this.log.warn(
+        'output.invalid-after-commit',
         `Invalid output from "${action.id}" after it already committed: ${detail}`,
         { actionId: action.id },
       )
@@ -881,7 +1006,7 @@ export class Runtime {
     const env = this.envFor(plugin, new ChangeSet(), {
       principal: options.principal,
       signal: controller.signal,
-      trace: { invocationId: this.newId('read') },
+      trace: { traceId: this.newTraceId(), invocationId: this.newId('read') },
     })
 
     return {
@@ -1087,6 +1212,7 @@ export class Runtime {
       principal: Principal
       signal: AbortSignal
       trace: TraceMeta
+      execution?: RuntimeEnv['execution']
       thread?:
         | {
             threadId: string
@@ -1097,14 +1223,37 @@ export class Runtime {
         | undefined
       /** Names the invocation in warnings — e.g. a write discarded outside a thread. */
       actionId?: string
+      /** Stable intent and claimed attempt, when this invocation is deduplicated. */
+      requestKey?: string
+      attemptId?: string
       /** Scopes this invocation's writes to one transaction. */
       tx?: TransactionHandle
     },
   ): RuntimeEnv {
+    // Bound once per invocation. Every record written from inside the action —
+    // by the runtime or by the developer through `ctx.log` — carries these
+    // without any call site repeating them, which is what makes two processes'
+    // lines about one invocation correlate.
+    const log = this.log.child({
+      invocationId: call.trace.invocationId,
+      traceId: call.trace.traceId,
+      ...spreadIf('parentInvocationId', call.trace.parentInvocationId),
+      ...spreadIf('requestKey', call.requestKey),
+      ...spreadIf('attemptId', call.attemptId),
+      ...spreadIf('actionId', call.actionId),
+      pluginId: plugin.id,
+      orgId: call.principal.orgId,
+      ...spreadIf('userId', call.principal.userId),
+      ...spreadIf('threadId', call.thread?.threadId),
+    })
+
     const stores = () =>
       trackStores(
-        (this.storeFactoryFor(plugin)?.({ principal: call.principal, tx: call.tx }) ??
-          {}) as StoreRecord,
+        (this.storeFactoryFor(plugin)?.({
+          principal: call.principal,
+          execution: call.execution ?? {},
+          tx: call.tx,
+        }) ?? {}) as StoreRecord,
         changeSet,
         (type, entity) => this.app.resources[type]?.versionOf(entity),
       )
@@ -1113,15 +1262,12 @@ export class Runtime {
       principal: call.principal,
       signal: call.signal,
       trace: call.trace,
+      execution: call.execution ?? {},
+      log,
       stores: { forCurrentPlugin: stores },
       thread: call.thread
         ? this.threadWriter(call.thread.threadId, call.thread.messageId, call.thread.lease)
-        : nullThreadWriter((message) =>
-            (this.options.onWarning ?? defaultWarning)(
-              call.actionId ? `${call.actionId}: ${message}` : message,
-              call.actionId ? { actionId: call.actionId } : {},
-            ),
-          ),
+        : nullThreadWriter((message) => log.warn('thread.write-discarded', message)),
       invoke: (async (
         actionOrId: string | Action,
         input: unknown,
@@ -1132,7 +1278,10 @@ export class Runtime {
         const nested = {
           principal: call.principal,
           signal: call.signal,
-          trace: { parentInvocationId: call.trace.invocationId },
+          trace: {
+            traceId: call.trace.traceId,
+            parentInvocationId: call.trace.invocationId,
+          },
         }
 
         // A named thread means the callee owns its own transcript, so it gets
@@ -1153,6 +1302,7 @@ export class Runtime {
       schedule: ((actionOrId: string | Action, input: unknown, options: EnqueueOptions = {}) =>
         this.schedule(this.resolveActionId(actionOrId, 'schedule'), input, options, {
           principal: call.principal,
+          trace: call.trace,
           // Deliberately NOT inherited: the thread this action is narrating
           // into will be finished long before the job runs, and appending to a
           // closed conversation reads as work arriving from nowhere. A job that
@@ -1268,6 +1418,88 @@ export class Runtime {
   }
 }
 
+interface ClaimLease {
+  readonly signal: AbortSignal
+  readonly owned: boolean
+  stop(): Promise<void>
+}
+
+/**
+ * Renew a claimed invocation while it is making progress.
+ *
+ * The store performs the compare-and-expire atomically. A process death stops
+ * renewal and lets the TTL provide liveness; a refused renewal aborts the
+ * cooperative Action and, independently, makes completion fail closed.
+ */
+function maintainClaimLease(options: {
+  store: IdempotencyStore
+  key: string
+  token: string
+  leaseMs: number
+  requestKey: string
+  log: Logger
+}): ClaimLease {
+  const controller = new AbortController()
+  const intervalMs = Math.max(1, Math.floor(options.leaseMs / 3))
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let renewal: Promise<void> | undefined
+  let stopped = false
+  let owned = true
+
+  const lose = (reason: unknown): void => {
+    if (!owned) return
+    owned = false
+    controller.abort(reason)
+  }
+
+  const schedule = (): void => {
+    if (stopped || !owned) return
+    timer = setTimeout(() => {
+      renewal = (async () => {
+        try {
+          if (!(await options.store.renew(options.key, options.token, options.leaseMs))) {
+            options.log.warn(
+              'attempt.superseded',
+              'The invocation lease was lost; this attempt may not publish an outcome.',
+            )
+            lose(new AttemptSupersededError(options.requestKey))
+            return
+          }
+          schedule()
+        } catch (error) {
+          options.log.error(
+            'attempt.renewal-failed',
+            'The invocation lease could not be renewed; this attempt will fail closed.',
+            { error },
+          )
+          lose(error)
+        }
+      })().finally(() => {
+        renewal = undefined
+      })
+    }, intervalMs)
+    unrefIfPossible(timer)
+  }
+
+  schedule()
+
+  return {
+    signal: controller.signal,
+    get owned() {
+      return owned
+    },
+    async stop() {
+      if (stopped) {
+        await renewal
+        return
+      }
+      stopped = true
+      if (timer !== undefined) clearTimeout(timer)
+      await renewal
+    },
+  }
+}
+
 /** Text deltas are the one write the runtime itself owns, so it narrows here. */
 function isTextWrite(
   part: ThreadWrite<PartRecord>,
@@ -1318,13 +1550,16 @@ function effectOf(action: Action<any, any, any, any>): ActionEffect {
   return action.effect ?? 'mutate'
 }
 
-function defaultWarning(message: string): void {
-  console.warn(`[noda] ${message}`)
-}
-
 let counter = 0
 function defaultNewId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}${(++counter).toString(36)}`
+}
+
+/** W3C Trace Context uses 16-byte trace ids rendered as 32 lowercase hex digits. */
+function defaultTraceId(): string {
+  const bytes = new Uint8Array(16)
+  globalThis.crypto.getRandomValues(bytes)
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
 export type { Action }
@@ -1346,4 +1581,34 @@ function fingerprintOf(input: unknown): string {
         .map((key) => [key, record[key]]),
     )
   })
+}
+
+interface RequestIdentity {
+  requestKey: string
+  /** Existing storage identity, retained so deploys can replay prior outcomes. */
+  claimKey: string
+  /** Provider-safe identity: stable, bounded, and free of principal details. */
+  idempotencyKey: string
+}
+
+async function requestIdentityOf(
+  principal: Principal,
+  actionId: string,
+  requestKey: string,
+): Promise<RequestIdentity> {
+  const subject = principal.userId ?? '-'
+  const claimKey = `${principal.orgId}:${subject}:${actionId}:${requestKey}`
+  // The external identity is a new contract, so it can use an unambiguous
+  // encoding without changing the keys of outcomes already retained by an
+  // existing idempotency store during a rolling deploy.
+  const identity = JSON.stringify([principal.orgId, principal.userId ?? null, actionId, requestKey])
+  const digest = await globalThis.crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(identity),
+  )
+  const hash = Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('')
+
+  return { requestKey, claimKey, idempotencyKey: `noda_${hash}` }
 }

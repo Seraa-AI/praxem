@@ -14,6 +14,9 @@ import { Lifecycle } from './lifecycle'
 import type { LifecycleHooks } from './lifecycle'
 import { createRuntime, Runtime } from './runtime'
 import { serviceHooks } from './service'
+import { consoleSink, createLogger } from './logger'
+import type { LogSink } from './logger'
+import type { Logger } from './logger'
 import type { RuntimeOptions } from './runtime'
 import type { ThreadStore } from './thread'
 import { createThreadRuntime, ThreadRuntime } from './thread-runtime'
@@ -47,9 +50,16 @@ export interface Storage {
    * request — which is the difference between a deploy that does not come up
    * and one that comes up broken.
    */
-  start?(signal?: AbortSignal): Promise<void>
+  start?(context: StorageLifecycleContext): Promise<void>
   /** Release connections this storage opened. Called by `Noda.close()`. */
   close?(): Promise<void>
+}
+
+export interface StorageLifecycleContext {
+  /** Aborted when shutdown races an in-progress connection attempt. */
+  signal: AbortSignal
+  /** The same logger used by lifecycle hooks, Actions, and entry points. */
+  log: Logger
 }
 
 /**
@@ -83,11 +93,19 @@ export interface NodaOptions {
   /** Path prefix the HTTP surface is mounted under. Defaults to `/api`. */
   prefix?: string
   onError?: HttpHandlerOptions['onError']
-  onWarning?: RuntimeOptions['onWarning']
+  /**
+   * Where log records go, for this deployment only.
+   *
+   * The app declares its own on `defineApp`; this overrides it, the way
+   * `principal` does — a test that wants silence, or an environment shipping to
+   * a collector the app knows nothing about.
+   */
+  log?: RuntimeOptions['log']
   middleware?: RuntimeOptions['middleware']
   topics?: RuntimeOptions['topics']
   projection?: RuntimeOptions['projection']
   newId?: RuntimeOptions['newId']
+  newTraceId?: RuntimeOptions['newTraceId']
   invocationLeaseMs?: RuntimeOptions['invocationLeaseMs']
   maxQueuedTurns?: ThreadRuntimeOptions['maxQueuedTurns']
   /** Durable cancellation reconciliation interval. Defaults to one second. */
@@ -129,6 +147,15 @@ export interface Noda {
   readonly handler: (request: Request) => Promise<Response>
   /** The one principal resolver, for hosts that need it themselves. */
   principal(request: Request): Promise<Principal>
+  /**
+   * This runtime's logger, for the entry point that opened it.
+   *
+   * The same sink every action writes through, so a worker announcing itself
+   * and an action four frames deep produce one stream in one format. An entry
+   * point reaches for this rather than importing a logger of its own — two
+   * loggers is two formats and two places to change the level.
+   */
+  readonly log: Logger
   /**
    * Open Noda alongside an embedded HTTP host and return that host unchanged.
    *
@@ -297,14 +324,42 @@ export function createNoda(options: NodaOptions): Noda {
     if (existing) return existing
   }
 
-  const warn = options.onWarning ?? defaultWarning
+  // The deployment's, then the application's, then a console — the same
+  // precedence `principal` has, and for the same reason.
+  const configured = options.log ?? options.app.log ?? consoleSink()
+
+  /**
+   * Which process wrote this, stamped on every record.
+   *
+   * `instance` is fixed for the life of the runtime; `role` is read at write
+   * time because the entry point does not choose it until `open()`, and a role
+   * captured at construction would be a lie on every line written before then.
+   *
+   * Both exist for the same reason the invocation id does. Two workers taking
+   * turns at one invocation produce interleaved lines, and without these there
+   * is no way to tell which of them was still running when the other took over.
+   */
+  const instance = newInstanceId()
+  // Declared here rather than with the other start state because the sink below
+  // closes over it, and records are written during construction — before an
+  // entry point has chosen a role.
+  let role: ProcessRole | undefined
+  const sink: LogSink = (record) => {
+    configured({
+      ...record,
+      // Process identity is runtime-owned. Application fields cannot spoof the
+      // worker or runtime instance that actually emitted a record.
+      fields: { ...record.fields, instance, ...(role ? { role } : {}) },
+    })
+  }
+  const log = createLogger(sink)
   const storage = options.storage ?? memoryStorage()
 
   if (!options.storage) {
-    warn(
+    log.warn(
+      'storage.in-memory',
       'No storage: threads, projections and idempotency are in memory, so nothing survives a ' +
         'restart and nothing reaches a second process. Pass `storage` to createNoda.',
-      {},
     )
   }
   // The app's, unless this deployment overrides it — the same nesting host
@@ -312,10 +367,10 @@ export function createNoda(options: NodaOptions): Noda {
   // matters: it means every rule in the app is deciding about one identity.
   const resolvePrincipal = options.principal ?? options.app.principal
   if (!resolvePrincipal) {
-    warn(
+    log.warn(
+      'principal.absent',
       'No principal resolver: every caller is treated as orgId "default" with no user, so every ' +
         'authorization rule sees the same identity. Pass `principal` to defineApp.',
-      {},
     )
   }
 
@@ -333,11 +388,12 @@ export function createNoda(options: NodaOptions): Noda {
     ...spreadIf('transactions', storage.transactions),
     runners: options.app.runners,
     ...spreadIf('defaultRunner', options.app.defaultRunner),
-    ...spreadIf('onWarning', options.onWarning),
+    log: sink,
     ...spreadIf('middleware', options.middleware),
     ...spreadIf('topics', options.topics),
     ...spreadIf('projection', options.projection),
     ...spreadIf('newId', options.newId),
+    ...spreadIf('newTraceId', options.newTraceId),
     ...spreadIf('invocationLeaseMs', options.invocationLeaseMs),
   })
 
@@ -363,7 +419,6 @@ export function createNoda(options: NodaOptions): Noda {
   let closing = false
   let closed = false
   let startPromise: Promise<void> | undefined
-  let role: ProcessRole | undefined
   let storageStartPromise: Promise<void> | undefined
   let closePromise: Promise<void> | undefined
   let detachMountedSignals: (() => void) | undefined
@@ -490,7 +545,9 @@ export function createNoda(options: NodaOptions): Noda {
       try {
         // Framework ports first: a plugin's hook may use a store, and a store
         // that is not connected yet would fail it for no reason it can see.
-        storageStartPromise ??= Promise.resolve(storage.start?.(storageStartup.signal))
+        storageStartPromise ??= Promise.resolve(
+          storage.start?.({ signal: storageStartup.signal, log }),
+        )
         await storageStartPromise
         if (closing) throw new Error('Startup was stopped while storage was opening.')
 
@@ -515,22 +572,19 @@ export function createNoda(options: NodaOptions): Noda {
             ...(processRole === 'server' ? [] : consumerHooksFor(selectedRunners)),
           ],
           (error, name) =>
-            warn(
-              `Rolling back "${name}" failed: ${error instanceof Error ? error.message : String(error)}`,
-              {},
-            ),
+            log.error('lifecycle.rollback-failed', `Rolling back "${name}" failed.`, {
+              error,
+              resource: name,
+            }),
         )
       } catch (error) {
         // Queue workers and projection retries are owned by Noda rather than a
         // plugin hook. A failed boot is terminal and must release those too.
-        await noda
-          .close()
-          .catch((closeError) =>
-            warn(
-              `Cleanup after failed startup also failed: ${closeError instanceof Error ? closeError.message : String(closeError)}`,
-              {},
-            ),
-          )
+        await noda.close().catch((closeError) =>
+          log.error('lifecycle.cleanup-failed', 'Cleanup after a failed startup also failed.', {
+            error: closeError,
+          }),
+        )
         throw error
       }
     })()
@@ -623,6 +677,7 @@ export function createNoda(options: NodaOptions): Noda {
     routes,
     handler: routes.handler,
     principal: async (request) => principal(request),
+    log,
     async mount(host, mountOptions = {}) {
       const processHost = globalThis as {
         process?: {
@@ -633,10 +688,7 @@ export function createNoda(options: NodaOptions): Noda {
       const signals = processHost.process?.on ? (mountOptions.signals ?? DEFAULT_SIGNALS) : []
       const stop = () => {
         void noda.close().catch((error: unknown) => {
-          warn(
-            `Mounted runtime failed to close: ${error instanceof Error ? error.message : String(error)}`,
-            {},
-          )
+          log.error('shutdown.failed', 'A mounted runtime failed to close.', { error })
         })
       }
 
@@ -696,10 +748,10 @@ export function createNoda(options: NodaOptions): Noda {
         // Plugins release what they hold before the ports they hold it through
         // are closed, or a hook's last write goes to a connection already gone.
         await lifecycle.stop(runtime, (error, name) =>
-          warn(
-            `Stopping "${name}" failed: ${error instanceof Error ? error.message : String(error)}`,
-            {},
-          ),
+          log.error('lifecycle.stop-failed', `Stopping "${name}" failed.`, {
+            error,
+            resource: name,
+          }),
         )
 
         // Every owned resource gets its chance to close. A queue failure must
@@ -747,13 +799,21 @@ function cacheFor(): Map<string, Noda> {
  * `exactOptionalPropertyTypes`, and a driver that declares neither hook — a
  * plain `{ enqueue }` in a test — must not arrive as two undefined properties.
  */
+/**
+ * A short id for this process's runtime.
+ *
+ * Random rather than counter-based on purpose: the runtime's own `newId` seeds
+ * from a millisecond clock and a per-module counter, so two processes started
+ * in the same millisecond — which is exactly what restarting a killed worker
+ * looks like — would take the same id and make their lines indistinguishable.
+ */
+function newInstanceId(): string {
+  return `proc_${Math.random().toString(36).slice(2, 8)}`
+}
+
 function hooksOf(runner: Runner): LifecycleHooks {
   return {
     ...spreadIf('onStart', runner.onStart),
     ...spreadIf('onStop', runner.onStop),
   }
-}
-
-function defaultWarning(message: string): void {
-  console.warn(`[noda] ${message}`)
 }

@@ -172,15 +172,39 @@ export class Client<A extends App<any>> {
    * know to serve `actions['todos.create']` and `actions.todos.create` from the
    * same object.
    */
+  /**
+   * A fresh name for one intent.
+   *
+   * `crypto.randomUUID` where it exists — every browser this targets, and Node
+   * since 19 — with a random fallback so a constrained runtime degrades to a
+   * weaker key rather than sending none. A collision would look like a repeated
+   * intent and replay the wrong outcome, which is why this is random rather
+   * than a counter that resets when a tab reloads.
+   */
+  private newRequestKey(): string {
+    if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID()
+    return `req_${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`
+  }
+
   private actionProxy(prefix = ''): ActionCallers<A> {
     return new Proxy({} as ActionCallers<A>, {
       get: (_target, property: string) => {
         const id = prefix ? `${prefix}.${property}` : property
         if (!id.includes('.')) return this.actionProxy(id)
 
-        return async (input: unknown, callOptions?: { signal?: AbortSignal }) => {
+        return async (
+          input: unknown,
+          callOptions?: { signal?: AbortSignal; requestKey?: string },
+        ) => {
           try {
-            const response = await this.options.http.call(id, input, callOptions)
+            const response = await this.options.http.call(id, input, {
+              ...callOptions,
+              // One per call unless the caller names one. A generated key gives
+              // the invocation an attempt to be fenced by; a caller-supplied one
+              // additionally makes a retry safe, because it says "this is the
+              // same intent I sent before" — which only the caller can know.
+              requestKey: callOptions?.requestKey ?? this.newRequestKey(),
+            })
             this.applyChanges(response.changes)
             this.applyResources(response.resources)
             return response.data

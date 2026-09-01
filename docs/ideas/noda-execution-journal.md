@@ -22,13 +22,18 @@ something already stuck.
 
 ## What already exists
 
-**Leases and fencing are built.** `IdempotencyStore.begin` claims a key with a
-lease and returns a `token`; `complete` refuses a token that is no longer current
-(`packages/core/src/idempotency.ts`), so an attempt whose lease lapsed cannot
-complete over the attempt that took over. The completion is written _inside_ the
-invocation's transaction, not after it — closing the window where work committed
-and nothing remembered it had. That is points 1–3 of the proposal, already
-shipped.
+**Renewable leases and completion fencing are built for keyed invocations.**
+`IdempotencyStore.begin` claims a key with a lease and returns a `token`; the
+runtime renews that lease while the Action remains alive, and `complete` reports
+whether the token was still current (`packages/core/src/idempotency.ts`). A
+refused renewal aborts cooperative work, and a refused completion prevents the
+attempt from returning or recording projection intent.
+
+This does **not** make Redis and an application database transactional. The
+transaction handle is available to an idempotency store that can join the
+application transaction; the Redis adapter cannot. Closing the crash window
+between a domain commit and its accepted runtime outcome still requires the
+authoritative journal or application outbox described below.
 
 **The record and its transitions are already specified.**
 `noda-runners-and-background-execution.md` defines an `InvocationRecord`
@@ -109,14 +114,14 @@ sight.
 
 > **Withdrawn.** An Action does not wait for a human, and Noda will not grow a
 > state that says it does. `noda-runtime-boundary.md` reached the same place from
-> a survey of adjacent systems — *Actions end; durable continuation stays
-> outside them* — but the deciding argument is narrower and about product scope
+> a survey of adjacent systems — _Actions end; durable continuation stays
+> outside them_ — but the deciding argument is narrower and about product scope
 > rather than architecture:
 >
 > **Approval is not an Action concern. It is an AI concern.** A human approving
 > something is a property of a model being given the ability to act, not of an
 > invocation. It becomes a real design question when Actions are exposed to a
-> model *as tools*, and it should be answered there, once, with the tool
+> model _as tools_, and it should be answered there, once, with the tool
 > boundary in view — not smuggled into the invocation lifecycle in advance where
 > every Action pays for it.
 >
@@ -148,9 +153,12 @@ one direction and less in another.
 | The external effect happened exactly once          | Never. Noda cannot know, and should not pretend            |
 
 The middle row is the one the proposal understates. Noda does have a transaction
-boundary, and for a store that participates it can promise more than "the domain
-uses `attemptId` however it wants". For an HTTP call to a payment provider it
-cannot, and the plugin owns that with the attempt id it was given.
+boundary, and for a store that participates it can promise more than runtime
+fencing alone. For an HTTP call to a payment provider it cannot. The plugin owns
+that effect with `ctx.execution.idempotencyKey`, which is stable across retries
+and scoped to the principal, action and caller-supplied request key. `attemptId`
+changes on takeover and is diagnostic ownership evidence, not an external
+idempotency key.
 
 Stating all three is better than picking one, because the difference between rows
 two and three is exactly the thing an application author needs to know and
@@ -329,12 +337,141 @@ write this design exists to remove. Resource stores living in another database
 remain a separate consistency boundary; the journal makes attempts observable
 and fenced, not cross-database transactions possible.
 
+## Scenario 1, run
+
+> Numbered against the six below, not against the ad-hoc list this was discussed
+> under. `crash-lease.ts` kills a worker before it records an outcome, which is
+> scenario 1; `crash-fence.ts` is scenario 2.
+
+`apps/todo-start/crash-lease.ts` runs it: two real processes, one Redis for both
+the durable ports and the BullMQ queue, the real claim and lease, and the first
+worker ended with SIGKILL so nothing unwinds and no lease is released. Only the
+work is faked — an action that sleeps and counts — because a model call would
+cost money and prove nothing extra.
+
+    A │ crash.began    run #1  invocationId=inv_mtgyc8dk1  attemptId=att_…4343_1  instance=proc_qp53cz
+      │ SIGKILL, group confirmed dead
+    B │ crash.job-stalled
+    B │ crash.began    run #2  invocationId=inv_mtgycfut1  attemptId=att_…4037_1  instance=proc_eu7gta
+    B │ crash.finished run #2
+      │ body ran 2 times · job completed · one accepted outcome
+
+Four things it settles.
+
+**Recovery works unattended.** The queue notices the stall, redelivers, and a
+replacement worker runs the invocation to completion. Nothing had ever tested
+that against a process that stopped existing rather than shutting down.
+
+**The body ran twice, and the promise held anyway.** Attempt 1 executed three of
+its twenty seconds before dying; attempt 2 ran fully. One accepted outcome, one
+completed job. This is exactly what "runtime advancement exactly once, not effect
+exactly once" means, now measured rather than asserted — and it is the reason
+the promise has to be stated at that level.
+
+**The lease is what let the replacement in.** Attempt 1's claim lapsed and was
+never released, because a killed process releases nothing. Attempt 2's `begin`
+found no live claim and took a fresh one, which is the intended path and the
+reason the lease exists at all.
+
+**The attempts are now distinguishable.** Same `requestKey` and `traceId`,
+different `invocationId`, `attemptId` and `instance`. Before the logging work
+these were two interleaved streams of prose with no way to tell which process
+wrote which line — the question this test asks could not have been answered from
+the evidence.
+
+What it does **not** test is the fence: attempt 1 is dead, so it never returns to
+complete over attempt 2. Scenario 2 below — a slow attempt whose lease lapses
+while it is still alive — needs two runtimes racing one key rather than a kill,
+and is still unrun.
+
+## Scenario 2, run — it found a defect, then verified the fix
+
+`apps/todo-start/crash-fence.ts` runs the scenario 1 could not reach: attempt 1
+stays alive and outlives its own lease. Two runtimes, one
+Redis, a 1.5s lease and an 8s action.
+
+    attempt-1  returned  { ranBy: 'attempt-1', run: 1 }
+    attempt-2  returned  { ranBy: 'attempt-2', run: 2 }
+    body ran             3 times
+    replayed outcome     { ranBy: 'attempt-2', run: 3 }
+
+Three runs for one request key, and the replay ran the work a third time instead
+of returning a stored outcome. The control isolates the cause: the same script
+with the action safely inside its lease runs the body **once**, hands attempt 2
+attempt 1's stored result, and replays it. The only variable is whether the
+action outlives `invocationLeaseMs`.
+
+### The lease is a TTL on the claim, and nothing renews it
+
+`PEXPIRE KEYS[1] leaseMs` in `begin` puts the lease on the claim record itself —
+which is elegant, because the key's remaining life answers "is somebody still
+running this" without a stored timestamp. But when it lapses the record does not
+become stale, it **disappears**. So `complete` does `HGET` on a key that no
+longer exists, finds no token, and silently records nothing.
+
+> **An Action slower than `invocationLeaseMs` cannot record its outcome.**
+> Idempotency does not degrade for it; it stops entirely, and says nothing.
+> Every redelivery re-executes, forever.
+
+`todos.execute` measured 24.5 seconds against a 60-second default, so the
+reference app is inside it — with a 2.4× margin, and a three-step Todo runs its
+steps sequentially and is not.
+
+### A superseded attempt is not told, and is not stopped
+
+The second half is the requirement scenario 2 states: _it must be rejected by
+epoch, and the client must never see its outcome._ The rejection happens —
+`complete` returns 0 for a stale token — but nothing acts on it. `complete` is
+typed `Promise<void>`, so the runtime cannot tell, and the superseded attempt
+returns its result to its caller and publishes its projections exactly as if it
+had been accepted. Above, attempt 1 handed back `ranBy: 'attempt-1'` for an
+outcome the runtime never accepted.
+
+### What this says about the fix
+
+The turn lease already solves the first half and is the precedent: it is renewed
+on a timer, and _a holder that finds its own renewal refused has been taken over
+and must abort_. An invocation claim should do the same — renewed while the
+attempt is alive, so a long Action keeps its claim and a dead one still loses it.
+
+The two halves have to land together. Making a superseded attempt fail without
+renewal would turn every Action slower than its lease from silently
+non-idempotent into loudly broken, which is worse. With renewal, the failure is
+correct: an attempt that lost its claim genuinely should not report success.
+
+That required a change to `IdempotencyStore`: conditional `renew`, and
+`complete` returning whether the fence accepted the outcome, across core and
+`@noda/redis`. Both landed together.
+
+The same real-Redis harness now produces:
+
+    attempt-1  returned  { ranBy: 'attempt-1', run: 1 }
+    attempt-2  threw     Request is already in flight
+    body ran             1 time
+    replayed outcome     { ranBy: 'attempt-1', run: 1 }
+
+The 8-second Action renewed its 1.5-second lease until completion. The second
+runtime could not take it over merely because the original TTL interval had
+elapsed, and replay returned the accepted result without a second execution.
+
+Unit tests separately force the path elapsed time no longer reaches: renewal or
+completion refusal. In both cases the old attempt is marked superseded, cannot
+return success, and records no projection intent. That separation matters:
+renewal handles healthy slow work; the completion verdict remains the final
+authority when a process stalls, loses Redis, or resumes after takeover.
+
+The boundary remains precise. This fence protects Noda's accepted outcome and
+projections. It cannot retract an email, payment, or arbitrary database write an
+Action performed before losing ownership. Those effects need their own
+idempotency key or a downstream store that checks a fencing token.
+
 ## The six, answered
 
 The note said: if the design answers all six in prose, it is ready to build.
 
 **1. Attempt 1 executes the domain effect, then dies before recording an
-outcome. Attempt 2 takes over.** The invocation advances once, because
+outcome. Attempt 2 takes over.** _(Run — see "Scenario 1, run" above. The
+prose held.)_ The invocation advances once, because
 advancement is `attempt.completed` accepted at the current epoch and only one
 attempt holds it. The domain effect happened twice, and Noda does not pretend
 otherwise — this is the third row of the promise table. What the plugin gets is
@@ -344,12 +481,13 @@ and a first-attempt-only branch is expressible. The runtime's job is to make the
 retry _visible_, not to prevent it.
 
 **2. Attempt 1 is slow, its lease lapses, attempt 2 completes, attempt 1
-returns.** Attempt 1's `attempt.completed` names epoch 7; the invocation is at 8.
-The append is rejected, nothing is published, and attempt 1 learns it was
-superseded rather than failing obscurely. This is the fence that already works
-for keyed invocations, moved from the key to the invocation. The client never
-sees attempt 1's outcome because publication is downstream of an accepted
-append, not of a returning function.
+returns.** _(Run twice — see "Scenario 2, run" above. The first run falsified the
+design; the second verified the repair.)_ A healthy attempt renews before its
+lease lapses, so elapsed time alone cannot produce attempt 2. If ownership is
+actually lost, conditional renewal aborts the Action and conditional completion
+is the final fence. Projection intent is downstream of that accepted completion,
+so the stale attempt neither returns success nor publishes. The future journal
+moves the same rule from a keyed token to a monotonic invocation epoch.
 
 **3. An invocation pauses for approval, the app deploys, the input schema
 changes.** Fail loudly, and pin nothing. The journal records the action version
@@ -363,19 +501,12 @@ approvals are exactly the thing that sits for days.
 
 **4. An invocation is cancelled while paused.** No longer a scenario for this
 design: an invocation is never paused. What remains is cancelling one that is
-*running*, which is `cancelled(epoch)` — valid from `running`, terminal, and
+_running_, which is `cancelled(epoch)` — valid from `running`, terminal, and
 authorized against the principal the invocation runs as rather than against
 whoever holds the id. A cancel racing a completion is settled by the epoch: one
 appends, the other is refused and told why. A wait that a developer built out of
 several invocations is cancelled by whatever coordinates them, which is the
 same place the wait lives.
- Yes, a transition:
-`cancelled(epoch)`, valid from `paused` and from `running`, terminal. Who may
-make it is the same question `canObserve` already answers for threads — the
-invocation carries the principal it runs as, and cancellation is authorized
-against that principal and the action's policy, not against whoever holds the
-id. A cancel racing a resume is settled by the epoch: one appends, the other is
-refused and told why.
 
 **5. A journal write succeeds and its publication fails.** The next reader sees
 the same execution state because it reduces the log rather than reading a cache
@@ -396,6 +527,28 @@ Scenario 1 was called the one that decides whether the promise is stated
 correctly. It does, and the answer is that the promise must name the _runtime's_
 advancement rather than the domain's effect — which is the sentence at the top of
 this note, and the reason it is worth building.
+
+## Research behind the lease rule
+
+The implementation follows three independently useful precedents:
+
+- [Redis distributed locks](https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/)
+  requires extension to compare the holder's unique token and explicitly warns
+  that long-running work also needs fencing. Renewal supplies liveness for a
+  healthy Action; the conditional completion verdict is Noda's runtime fence.
+- [BullMQ's delivery notes](https://docs.bullmq.io/bull/important-notes) describe
+  at-least-once processing, periodic lock renewal, stalled recovery, and the
+  possibility of double execution. That is why the crash test counts body runs
+  separately from accepted outcomes.
+- [Restate's architecture](https://docs.restate.dev/references/architecture)
+  rejects late work from stale epochs and only returns a result after its result
+  event is committed. Noda borrows that ownership rule without importing
+  durable continuation into an Action.
+
+These sources support the mechanics, not a stronger promise. A random ownership
+token can fence Noda's own idempotency transition; it is not automatically a
+monotonic fencing token understood by a database, payment provider, or mail
+service.
 
 ## What this note does not decide
 

@@ -50,6 +50,15 @@ export interface IdempotencyStore {
   /** Claim a key, or report what happened to it. */
   begin(key: string, options: BeginOptions): Promise<IdempotencyOutcome>
   /**
+   * Keep a live attempt's claim from expiring while useful work continues.
+   *
+   * The extension is conditional on `token`. `false` means ownership was lost
+   * or the lease already expired; the caller must stop and must not publish an
+   * outcome. Extending a lease without comparing its token can revive another
+   * process's claim and defeats the fence.
+   */
+  renew(key: string, token: string, leaseMs: number): Promise<boolean>
+  /**
    * Record the result so a repeat returns it rather than re-executing.
    *
    * `token` is checked: an attempt whose lease expired and was taken over by
@@ -57,7 +66,7 @@ export interface IdempotencyStore {
    * invocation's transaction where the store can join it, which is what closes
    * the window between committing the work and remembering that it happened.
    */
-  complete(key: string, options: { token: string; result: unknown; tx?: unknown }): Promise<void>
+  complete(key: string, options: { token: string; result: unknown; tx?: unknown }): Promise<boolean>
   /** Release a claim so a genuine retry can proceed after a failure. */
   release(key: string, token: string): Promise<void>
 }
@@ -134,10 +143,27 @@ export function createMemoryIdempotencyStore(
       const existing = claims.get(key)
       // A zombie completing over a live attempt would publish an outcome the
       // current one never produced.
-      if (existing && existing.token !== token) return
-      if (!existing) return
+      if (!existing || existing.token !== token) {
+        return false
+      }
+      // The acknowledgement may have been lost after the outcome was stored.
+      // The same owner completing again is accepted without replacing the
+      // first result; completion itself must be idempotent too.
+      if (existing.done) return true
+      if (existing.leaseUntil <= now()) return false
 
       claims.set(key, { ...existing, result, done: true, at: now() })
+      return true
+    },
+
+    async renew(key, token, leaseMs) {
+      const existing = claims.get(key)
+      if (!existing || existing.done || existing.token !== token || existing.leaseUntil <= now()) {
+        return false
+      }
+
+      existing.leaseUntil = now() + leaseMs
+      return true
     },
 
     async release(key, token) {

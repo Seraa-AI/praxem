@@ -2,7 +2,7 @@ import type { Action, ActionFactory, ActionRecord } from './action'
 import { createActionFactory } from './action'
 import type { Part, PartRecord } from './part'
 import { setPartName } from './part'
-import type { Principal, PrincipalResolver } from './context'
+import type { ExecutionMeta, Principal, PrincipalResolver } from './context'
 import type { TransactionHandle, TransactionRunner } from './transaction'
 import type { Resource, ResourceFactory } from './resource'
 import { createResourceFactory } from './resource'
@@ -12,6 +12,7 @@ import { scopedPlugins } from './middleware'
 import type { TopicBuilder, TopicRecord } from './topics'
 import type { LifecycleHooks } from './lifecycle'
 import type { AnyService, ServiceRecord } from './service'
+import type { LogSink } from './logger'
 import type { Runner } from './jobs'
 import { defineThread } from './thread-definition'
 import type { ThreadDefinition, ThreadFactory, ThreadRecord } from './thread-definition'
@@ -21,6 +22,12 @@ export type ResourceRecord = Record<string, Resource<any, any, any>>
 /** Built per request/invocation so stores can close over the principal. */
 export type StoreFactory<Stores extends StoreRecord> = (env: {
   principal: Principal
+  /**
+   * Stable intent and attempt metadata for this invocation. A database adapter
+   * can use `idempotencyKey` under a unique constraint in the same transaction
+   * as its domain write. `attemptId` is diagnostic and must not replace it.
+   */
+  execution: ExecutionMeta
   /**
    * The current invocation's transaction, when the app supplied a runner.
    * Opaque to Noda — pass it to whatever the data layer wants so this
@@ -295,6 +302,19 @@ export interface AppDefinition<
    */
   principal?: PrincipalResolver
   /**
+   * Where this application's log records go.
+   *
+   * On the app because this is where a developer composes what their
+   * application *is*, and its level policy travels with it — the same reason
+   * `principal` is here. `createNoda({ log })` still wins, because which
+   * collector a given deployment ships to is the deployment's business: the
+   * app decides it wants structured logs, the environment decides where they
+   * land.
+   *
+   * With neither, a formatted console at `info`.
+   */
+  log?: LogSink
+  /**
    * Where scheduled work goes, keyed by execution class.
    *
    * ```ts
@@ -444,6 +464,8 @@ export interface App<
   readonly services: Services
   /** Undefined when the deployment is expected to supply one. */
   readonly principal: PrincipalResolver | undefined
+  /** Undefined when the deployment is expected to supply one. */
+  readonly log: LogSink | undefined
   /** Empty when this app schedules nothing. */
   readonly runners: Record<string, Runner>
   /** Resolved at construction: the sole runner, or the declared default. */
@@ -579,6 +601,7 @@ export function defineApp<
     plugins: definition.plugins,
     services: definition.services ?? {},
     principal: definition.principal,
+    log: definition.log,
     runners: definition.runners ?? {},
     defaultRunner: defaultRunnerOf(definition.runners, definition.defaultRunner),
     actions,
