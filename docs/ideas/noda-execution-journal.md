@@ -518,7 +518,10 @@ so the stale attempt neither returns success nor publishes. The future journal
 moves the same rule from a keyed token to a monotonic invocation epoch.
 
 **3. An invocation pauses for approval, the app deploys, the input schema
-changes.** Fail loudly, and pin nothing. The journal records the action version
+changes.** *(The pause is withdrawn, so this is now "a queued invocation crosses
+a deploy". Run — the Action is validated against the installed schema rather
+than the accepted one, and the work is dead-lettered. Loud, and wrong.
+→ `noda-contract-restoration.md`)* Fail loudly, and pin nothing. The journal records the action version
 at `attempt.started`; on resume the runtime compares it to the installed version
 and, if they differ, appends `resume.refused` with both versions rather than
 guessing. Migration is a per-action opt-in (`since` / `migrate` from the plugin

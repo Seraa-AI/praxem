@@ -45,8 +45,13 @@ shape as the thread answer, so it is filling in a branch rather than designing
 one. This is the one that costs a client rather than a rebuild.
 → `docs/ideas/auth-ideas.md`, `noda-architecture-notes.md` §7
 
-**Schema versioning.** A suspended thread plus a deploy produces a log whose parts
-no longer validate — failing during replay, in a worker, possibly after an
+**Schema versioning.** Measured for queued invocations: a job accepted under one
+input schema is validated against whatever is installed when it runs, so a
+deploy can retroactively invalidate accepted work. Loud, dead-lettered, and
+unrecoverable in place. → `docs/ideas/noda-contract-restoration.md`
+
+The same gap on the other durable surface: a suspended thread plus a deploy
+produces a log whose parts no longer validate — failing during replay, in a worker, possibly after an
 irreversible effect. Plugins need a version, parts need `since`/`migrate`, and
 the replay path needs a documented answer per case.
 → `docs/ideas/noda-plugin-registry-and-versioning.md` §4
@@ -141,9 +146,14 @@ now fixed and re-verified. Scenario 5, a process dying between an accepted
 outcome and its publication: the replacement drains the stranded projection
 unattended.
 
-Two remain: a crash *before* the Action begins, and replay after a deploy
-changes an input schema. The second is the one the note says is most likely to
-be discovered in production instead.
+Scenario 3, a queued invocation crossing a deploy, is also run. It fails loudly
+— nothing half-executes, the job is dead-lettered, and the log names the action
+and the missing field — and it is still wrong: the invocation is validated
+against the installed contract rather than the one it was accepted under, so a
+deploy retroactively invalidates work the runtime had already taken
+responsibility for. → `docs/ideas/noda-contract-restoration.md`
+
+One remains: a crash *before* the Action begins.
 → `docs/ideas/noda-execution-journal.md`
 
 **Runner options are one global type for every driver.** `JobOptions` is widened
