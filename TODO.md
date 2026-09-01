@@ -134,8 +134,17 @@ a timer and aborts a holder whose renewal is refused. This changes
 replaces anyway.
 → `docs/ideas/noda-execution-journal.md`
 
-Scenario 1 (kill a worker mid-run) is run and recorded: redelivery works, the
-body executes twice, exactly one outcome is accepted.
+Three of the crash scenarios are run and recorded. Scenario 1, a worker killed
+mid-run: redelivery works, the body executes twice, exactly one outcome is
+accepted. Scenario 2, an attempt outliving its lease: found the defect above,
+now fixed and re-verified. Scenario 5, a process dying between an accepted
+outcome and its publication: the replacement drains the stranded projection
+unattended.
+
+Two remain: a crash *before* the Action begins, and replay after a deploy
+changes an input schema. The second is the one the note says is most likely to
+be discovered in production instead.
+→ `docs/ideas/noda-execution-journal.md`
 
 **Runner options are one global type for every driver.** `JobOptions` is widened
 by declaration merging, so an app that declares BullMQ's `priority` and

@@ -465,6 +465,34 @@ projections. It cannot retract an email, payment, or arbitrary database write an
 Action performed before losing ownership. Those effects need their own
 idempotency key or a downstream store that checks a fencing token.
 
+## Scenario 5, run — the outbox is a real recovery mechanism
+
+`apps/todo-start/crash-projection.ts` runs it. Worker A's backplane accepts
+`publish` and never answers — which is what an unresponsive Redis looks like
+from inside a process — so the store write commits, the projection intent is
+appended, and delivery is still in flight when A is SIGKILLed. A second process
+shares the outbox. The watcher subscribes through its own connection, so
+"was it published" is observed from outside both workers rather than inferred
+from a queue being empty.
+
+    outcome committed by A          true
+    pending after A was killed      2
+    published before A was killed   0
+    published after B started       1
+    pending at the end              0
+
+The prose held. A projection stranded by a dead process is delivered by its
+replacement, unattended, because the outbox is a shared index rather than
+per-process state and any runtime with projection retries running will drain it.
+Reverting worker B's retry interval leaves both records pending forever, which
+is the check that the pass means something.
+
+Worth naming what this does **not** show. The gap between committing the domain
+write and appending the intent is still open — A died after both, not between
+them. That window is the dual write this note has already said an authoritative
+journal or an application outbox has to close, and no amount of retrying the
+outbox addresses it.
+
 ## The six, answered
 
 The note said: if the design answers all six in prose, it is ready to build.
@@ -508,7 +536,8 @@ appends, the other is refused and told why. A wait that a developer built out of
 several invocations is cancelled by whatever coordinates them, which is the
 same place the wait lives.
 
-**5. A journal write succeeds and its publication fails.** The next reader sees
+**5. A journal write succeeds and its publication fails.** *(Run — see
+"Scenario 5, run" above. The prose held.)* The next reader sees
 the same execution state because it reduces the log rather than reading a cache
 the publisher was supposed to update. Live delivery is recoverable only if the
 publisher tails the journal from a durable cursor, or if projection intent was
