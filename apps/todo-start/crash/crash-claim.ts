@@ -22,11 +22,12 @@
  * configured well".
  *
  *     pnpm --filter docker dev
- *     pnpm --filter todo-start exec tsx crash/crash-claim.ts
+ *     pnpm --filter todo-start crash:claim
  */
 import '../src/server/env'
 import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { keyspace } from '@noda/redis'
 import { Queue } from 'bullmq'
 import Redis from 'ioredis'
 
@@ -40,9 +41,16 @@ const BACKOFF_MS = 2_000
 /** Long enough for the stall, all the retries, and the outcome to settle. */
 const SETTLE_MS = 30_000
 
-/** `PTTL` answers -2 for a key that is gone and -1 for one with no expiry. */
-function lease(ttlMs: number): string {
-  return ttlMs > 0 ? `${ttlMs}ms of lease remaining` : 'nothing — the lease had lapsed'
+/**
+ * `PTTL` answers -2 for a key that is gone and -1 for one with no expiry, and
+ * those are different facts: no claim was ever taken, versus a claim that can
+ * never lapse. Collapsing them into "the lease had lapsed" would report the
+ * harness reading the wrong key as a successful measurement.
+ */
+function describeLease(ttlMs: number): string {
+  if (ttlMs > 0) return `${ttlMs}ms of lease remaining`
+  if (ttlMs === -1) return 'held with no expiry — the store set no lease'
+  return 'no claim key at all'
 }
 
 function connection() {
@@ -66,6 +74,7 @@ interface Run {
   state: string | undefined
   attemptsMade: number | undefined
   failedReason: string
+  claimedBeforeKill: number
   claimTtlAfterKill: number
   claimTtlMs: number
   recorded: boolean
@@ -75,6 +84,7 @@ async function crash({ label, leaseMs }: { label: string; leaseMs: number }): Pr
   const stamp = `${Date.now()}`
   const queueName = `crash-claim-${stamp}`
   const runsKey = `crash-claim:runs:${stamp}`
+  const claimedKey = `crash-claim:claimed:${stamp}`
   const namespace = queueName
   const jobId = `crash-claim-job-${stamp}`
 
@@ -90,6 +100,7 @@ async function crash({ label, leaseMs }: { label: string; leaseMs: number }): Pr
         REDIS_URL,
         CRASH_QUEUE: queueName,
         CRASH_RUNS_KEY: runsKey,
+        CRASH_CLAIMED_KEY: claimedKey,
         CRASH_NAMESPACE: namespace,
         CRASH_LEASE_MS: String(leaseMs),
         CRASH_LOCK_MS: String(LOCK_MS),
@@ -142,20 +153,33 @@ async function crash({ label, leaseMs }: { label: string; leaseMs: number }): Pr
   } catch {
     alive = false
   }
-  console.log(`\n   worker A group alive: ${alive}`)
-  // The runtime process is already gone; this only reaps the `tsx` wrapper
-  // leading its group, and releases nothing.
+  // Expected to be true, unlike the identical probe in `crash-lease.ts` where a
+  // live group means the test proved nothing. The worker kills *itself* here,
+  // so what survives is the `tsx` wrapper leading the group, not the runtime.
+  // The claim counter below is what actually proves the crash landed.
+  console.log(`\n   tsx wrapper still alive: ${alive} (expected)`)
+  // Reaps that wrapper. The runtime process is already gone, so this releases
+  // nothing.
   kill(a, 'SIGKILL')
 
-  // What proves the crash landed in the window: the claim was taken and the
-  // body was not reached. The lease left on the claim is reported rather than
-  // asserted, because the short-lease run is meant to have none left by now —
-  // that is the variable being changed.
-  const claimKey = `noda:${namespace}:idem:o:u:crash.work:${jobId}`
+  // What proves the crash landed in the window: the claim was taken *and* the
+  // body was not reached. Both halves are asserted below. The lease left on the
+  // claim is only reported, because the short-lease run is meant to have none
+  // left by now — that is the variable being changed.
+  //
+  // The key is derived rather than written out. Reassembling `noda:<ns>:idem:`
+  // plus core's `orgId:subject:actionId:requestKey` by hand reads a key nobody
+  // maintains: `runtime.ts` calls that composition the *legacy* identity kept
+  // for rolling deploys, so the day it moves to the hashed one every read here
+  // answers -2 and the harness reports a lease that lapsed rather than a key it
+  // could not find.
+  const claimKey = keyspace(namespace)('idem', `o:u:crash.work:${jobId}`)
   const claimTtlAfterKill = await redis.pttl(claimKey)
   const ranBeforeKill = Number((await redis.get(runsKey)) ?? 0)
+  const claimedBeforeKill = Number((await redis.get(claimedKey)) ?? 0)
+  console.log(`   the claim was taken: ${claimedBeforeKill} time(s)`)
   console.log(`   the Action body ran: ${ranBeforeKill} time(s) before A died`)
-  console.log(`   claim left behind:   ${lease(claimTtlAfterKill)}\n`)
+  console.log(`   claim left behind:   ${describeLease(claimTtlAfterKill)}\n`)
 
   console.log('→ starting worker B, which is healthy and shares the queue\n')
   const b = worker('B', 'normal')
@@ -172,9 +196,19 @@ async function crash({ label, leaseMs }: { label: string; leaseMs: number }): Pr
 
   kill(b, 'SIGTERM')
   await sleep(1_000)
+  await queue.obliterate({ force: true }).catch(() => {})
+  // Each run mints its own stamped queue, namespace and counters, so without
+  // this a suite meant to be run repeatedly grows dev Redis without bound.
+  await redis.del(runsKey, claimedKey, claimKey)
   await queue.close()
   await redis.quit()
 
+  if (claimedBeforeKill !== 1) {
+    throw new Error(
+      `${label}: worker A took ${claimedBeforeKill} claims, not 1 — it died outside the window, ` +
+        'so nothing this run measured is about the scenario',
+    )
+  }
   if (ranBeforeKill !== 0) {
     throw new Error(`${label}: worker A reached the Action body, so the crash missed the window`)
   }
@@ -186,6 +220,7 @@ async function crash({ label, leaseMs }: { label: string; leaseMs: number }): Pr
     state,
     attemptsMade: job?.attemptsMade,
     failedReason: job?.failedReason ?? 'none',
+    claimedBeforeKill,
     claimTtlAfterKill,
     claimTtlMs,
     recorded,
@@ -203,22 +238,34 @@ console.log('\n─────────────────────�
 for (const run of [stranded, recovered]) {
   console.log(`${run.label}`)
   console.log(`  invocationLeaseMs        ${run.leaseMs}`)
-  console.log(`  claim left by the crash  ${lease(run.claimTtlAfterKill)}`)
+  console.log(`  claim left by the crash  ${describeLease(run.claimTtlAfterKill)}`)
   console.log(`  the Action body ran      ${run.runs} time(s)`)
   console.log(`  job state                ${run.state}`)
   console.log(`  job attempts made        ${run.attemptsMade}`)
   console.log(`  job failure              ${run.failedReason}`)
   console.log(`  outcome recorded         ${run.recorded}`)
   console.log(
-    `  at the end               ${run.recorded ? 'the stored outcome' : lease(run.claimTtlMs)}`,
+    `  at the end               ${run.recorded ? 'the stored outcome' : describeLease(run.claimTtlMs)}`,
   )
 }
 console.log('─────────────────────────────────────────────')
 
-if (recovered.runs !== 1 || recovered.state !== 'completed') {
+if (recovered.runs !== 1 || recovered.state !== 'completed' || !recovered.recorded) {
   throw new Error('A claim whose lease lapsed before the retries ran out was not recovered')
 }
-if (stranded.runs !== 0 || stranded.state !== 'failed') {
+
+// Every clause of the conclusion printed below, asserted. Checking only "the
+// body never ran" and "the job failed" would also pass if BullMQ had failed the
+// job on its own — exceeding `maxStalledCount`, say — without the runtime ever
+// being invoked, and the harness would then report an `in_flight` refusal that
+// never happened.
+if (
+  stranded.runs !== 0 ||
+  stranded.state !== 'failed' ||
+  !stranded.failedReason.includes('already in flight') ||
+  stranded.recorded ||
+  stranded.claimTtlMs <= 0
+) {
   throw new Error('The stranded claim did not behave as measured; the finding needs re-reading')
 }
 

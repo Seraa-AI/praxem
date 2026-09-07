@@ -20,12 +20,12 @@
  * rather than inferred from a queue being empty.
  *
  *     pnpm --filter docker dev
- *     pnpm --filter todo-start exec tsx crash/crash-projection.ts
+ *     pnpm --filter todo-start crash:projection
  */
 import '../src/server/env'
 import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { createRedisBackplane, keyspace } from '@noda/redis'
+import { createRedisBackplane, keyspace, type RedisClient } from '@noda/redis'
 import Redis from 'ioredis'
 
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://127.0.0.1:6381'
@@ -60,9 +60,17 @@ const primary = new Redis(REDIS_URL, { maxRetriesPerRequest: null })
 const subscriber = new Redis(REDIS_URL, { maxRetriesPerRequest: null })
 const seen: unknown[] = []
 const key = keyspace(NAMESPACE)
-// `ioredis`'s exported type is narrower than the structural client the adapter
-// wants; the shape is the same.
-const backplane = createRedisBackplane(primary as never, subscriber as never, { key })
+// Two ioredis majors are installed: this app asks for ^6 and `@noda/redis`
+// asks for ^5, and `Redis` is a class with private members, so the two copies
+// are nominally incompatible however identical the shape. `as unknown as
+// RedisClient` rather than `as never` because `never` satisfies any parameter
+// at all — it would keep compiling if the adapter's signature changed, and
+// fail at runtime instead.
+const backplane = createRedisBackplane(
+  primary as unknown as RedisClient,
+  subscriber as unknown as RedisClient,
+  { key },
+)
 await backplane.subscribe(TOPIC, (message) => {
   seen.push(message)
   console.log(`  watcher │ received a projection on ${TOPIC}`)
@@ -99,6 +107,11 @@ console.log('──────────────────────�
 
 kill(b, 'SIGTERM')
 await sleep(1_000)
+// The namespace is stamped per run, so without this a suite meant to be run
+// repeatedly grows dev Redis without bound.
+const leftovers = await primary.keys(key('*'))
+if (leftovers.length) await primary.del(...leftovers)
+await primary.del(`${NAMESPACE}:committed`)
 await primary.quit()
 await subscriber.quit()
 

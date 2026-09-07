@@ -3,10 +3,12 @@
  *
  * `CRASH_MODE=at-claim` makes this process die inside app middleware — after
  * `invoke` has taken the idempotency claim and before the Action body runs.
- * Middleware is the only place that window is addressable from outside core:
- * the chain is composed after `store.begin` returns `fresh` and called before
- * `action.execute`, so a SIGKILL there is precisely "crash before the Action
- * begins" and nothing else.
+ * Middleware is the cleanest place that window is addressable from outside
+ * core: the chain is composed after `store.begin` returns `fresh` and called
+ * before `action.execute`, so a SIGKILL there is precisely "crash before the
+ * Action begins" and nothing else. `action.context` runs in the same window and
+ * would work, but it exists to build facilities — staging a crash inside it
+ * would read as a broken factory rather than as the experiment it is.
  */
 import '../src/server/env'
 import { consoleSink, createNoda, defineApp, defineRunner, definePlugin } from '@noda/core'
@@ -20,6 +22,7 @@ const REDIS_URL = process.env.REDIS_URL!
 const queueName = process.env.CRASH_QUEUE!
 const runsKey = process.env.CRASH_RUNS_KEY!
 const namespace = process.env.CRASH_NAMESPACE!
+const claimedKey = process.env.CRASH_CLAIMED_KEY!
 const url = new URL(REDIS_URL)
 const connection = {
   host: url.hostname,
@@ -35,12 +38,17 @@ const counter = new Redis(REDIS_URL, { maxRetriesPerRequest: null })
  * which is the state the scenario is about.
  */
 const dieAtClaim: Middleware = async (ctx) => {
+  // Incremented from strictly inside the window, which is the only direct
+  // evidence that the claim was taken and the body was not reached. Without it
+  // a worker that died before claiming — a slow boot, a Redis that refused the
+  // connection — is indistinguishable from the scenario, and the harness reads
+  // its own staging failure as a result.
+  await counter.incr(claimedKey)
   ctx.log.info('crash.claimed', 'the claim is taken; dying before the Action body runs')
   // Give the sink a tick to reach stdout. SIGKILL takes the process out with no
   // unwind after that, so nothing releases the claim.
   await new Promise((resolve) => setTimeout(resolve, 100))
   process.kill(process.pid, 'SIGKILL')
-  throw new Error('unreachable')
 }
 
 const plugin = definePlugin({

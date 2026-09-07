@@ -14,7 +14,7 @@
  * or does the job quietly die with the work lost?
  *
  *     pnpm --filter docker dev
- *     pnpm --filter todo-start exec tsx crash/crash-schema.ts
+ *     pnpm --filter todo-start crash:schema
  */
 import '../src/server/env'
 import { spawn } from 'node:child_process'
@@ -83,18 +83,40 @@ await sleep(12_000)
 const job = await queue.getJob(JOB_ID)
 const state = await job?.getState()
 const runs = Number((await redis.get(RUNS_KEY)) ?? 0)
+const saidValidation = lines.some((l) => /validation/i.test(l))
+const namedAction = lines.some((l) => /notes\.create/.test(l))
+const namedField = lines.some((l) => /priority/i.test(l))
 
 console.log('\n─────────────────────────────────────────────')
 console.log(`the Action body ran            ${runs} time(s)`)
 console.log(`job state                      ${state}`)
 console.log(`job failure                    ${job?.failedReason ?? 'none'}`)
-console.log(`worker said "validation"       ${lines.some((l) => /validation/i.test(l))}`)
-console.log(`worker named the action        ${lines.some((l) => /notes\.create/.test(l))}`)
-console.log(`worker named the missing field ${lines.some((l) => /priority/i.test(l))}`)
+console.log(`worker said "validation"       ${saidValidation}`)
+console.log(`worker named the action        ${namedAction}`)
+console.log(`worker named the missing field ${namedField}`)
 console.log('─────────────────────────────────────────────')
 
 kill(w, 'SIGTERM')
 await sleep(1_000)
+await queue.obliterate({ force: true }).catch(() => {})
+await redis.del(RUNS_KEY)
 await queue.close()
 await redis.quit()
+
+// Loudness is the property this scenario measures, so it is the property to
+// assert — not the behaviour, which the note argues is wrong and which a fix
+// is expected to change. Printing these and exiting 0 meant the one harness
+// asking "does an operator learn about this" could not itself fail, while
+// `noda-contract-restoration.md` quoted the table as its only evidence.
+//
+// A worker that never booted produces the same six lines as a regression: runs
+// 0, no state, three falses. Both must fail here.
+if (runs !== 0 || state !== 'failed' || !saidValidation || !namedAction || !namedField) {
+  throw new Error(
+    'A queued invocation crossing a deploy no longer fails loudly: expected the body not to ' +
+      'run, the job to be dead-lettered, and the log to name validation, the action and the ' +
+      'missing field.',
+  )
+}
+
 process.exit(0)

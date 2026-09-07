@@ -17,7 +17,7 @@
  * add nothing but wall-clock.
  *
  *     pnpm --filter docker dev
- *     pnpm --filter todo-start exec tsx crash/crash-fence.ts
+ *     pnpm --filter todo-start crash:fence
  */
 import '../src/server/env'
 import { consoleSink, createNoda, defineApp, definePlugin } from '@noda/core'
