@@ -20,9 +20,9 @@
  * rather than inferred from a queue being empty.
  *
  *     pnpm --filter docker dev
- *     pnpm --filter todo-start exec tsx crash-projection.ts
+ *     pnpm --filter todo-start exec tsx crash/crash-projection.ts
  */
-import './src/server/env'
+import '../src/server/env'
 import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createRedisBackplane, keyspace } from '@noda/redis'
@@ -42,7 +42,7 @@ function kill(child: ReturnType<typeof spawn>, signal: NodeJS.Signals): void {
 }
 
 function worker(name: string, mode: 'deaf' | 'normal') {
-  const child = spawn('./node_modules/.bin/tsx', ['crash-projection-worker.ts'], {
+  const child = spawn('./node_modules/.bin/tsx', ['crash/crash-projection-worker.ts'], {
     detached: true,
     env: { ...process.env, WORKER_NAME: name, WORKER_MODE: mode, REDIS_URL, NAMESPACE, NOTE_ID },
     stdio: ['ignore', 'pipe', 'pipe'],

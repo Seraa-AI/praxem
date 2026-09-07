@@ -16,7 +16,7 @@ way round.
 
 ## The measurement
 
-`apps/todo-start/crash-schema.ts` enqueues a job carrying `{ title }` — what the
+`apps/todo-start/crash/crash-schema.ts` enqueues a job carrying `{ title }` — what the
 installed Action accepted at the time — then deploys an Action requiring
 `{ title, priority }` and lets a worker running that version consume it.
 

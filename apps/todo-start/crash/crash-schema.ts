@@ -14,9 +14,9 @@
  * or does the job quietly die with the work lost?
  *
  *     pnpm --filter docker dev
- *     pnpm --filter todo-start exec tsx crash-schema.ts
+ *     pnpm --filter todo-start exec tsx crash/crash-schema.ts
  */
-import './src/server/env'
+import '../src/server/env'
 import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Queue } from 'bullmq'
@@ -42,7 +42,7 @@ function kill(child: ReturnType<typeof spawn>, signal: NodeJS.Signals): void {
 
 const lines: string[] = []
 function worker() {
-  const child = spawn('./node_modules/.bin/tsx', ['crash-schema-worker.ts'], {
+  const child = spawn('./node_modules/.bin/tsx', ['crash/crash-schema-worker.ts'], {
     detached: true,
     env: { ...process.env, REDIS_URL, SCHEMA_QUEUE: QUEUE, SCHEMA_RUNS_KEY: RUNS_KEY },
     stdio: ['ignore', 'pipe', 'pipe'],

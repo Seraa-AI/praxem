@@ -51,9 +51,9 @@ deploy can retroactively invalidate accepted work. Loud, dead-lettered, and
 unrecoverable in place. → `docs/ideas/noda-contract-restoration.md`
 
 The same gap on the other durable surface: a suspended thread plus a deploy
-produces a log whose parts no longer validate — failing during replay, in a worker, possibly after an
-irreversible effect. Plugins need a version, parts need `since`/`migrate`, and
-the replay path needs a documented answer per case.
+produces a log whose parts no longer validate — failing during replay, in a
+worker, possibly after an irreversible effect. Plugins need a version, parts
+need `since`/`migrate`, and the replay path needs a documented answer per case.
 → `docs/ideas/noda-plugin-registry-and-versioning.md` §4
 
 ---
@@ -117,29 +117,26 @@ by an outbox append retains the same crash window. Retiring the durable port
 touches core and `@noda/redis` together.
 → `docs/ideas/noda-execution-journal.md`, item 6 of `noda-api-shape.md`
 
-**An Action slower than its lease is silently not idempotent.** Found by
-`crash-fence.ts`, and the sharpest thing the crash tests have turned up.
+**~~An Action slower than its lease is silently not idempotent.~~ Fixed.** Kept
+because it is the sharpest thing the crash tests have turned up and because two
+items below now rest on it.
 
-The invocation lease is a TTL on the claim record itself, and nothing renews it.
-When it lapses the record does not go stale, it disappears — so `complete` finds
-no token and stores nothing, and every redelivery of that request key executes
-the work again. Measured: three runs for one key, where the same script with the
-action inside its lease runs it once.
+The lease was a TTL on the claim record itself and nothing renewed it. When it
+lapsed the record did not go stale, it disappeared — so `complete` found no
+token and stored nothing, and every redelivery of that request key executed the
+work again. Measured by `crash-fence.ts`: three runs for one key, where the same
+script with the action inside its lease ran it once. Second half of the same
+defect: `complete` was typed `Promise<void>`, so a superseded attempt was never
+told, and it returned its result and published its projections as though it had
+been accepted.
 
-Second half of the same defect: `complete` is typed `Promise<void>`, so a
-superseded attempt is never told. It returns its result to its caller and
-publishes its projections as though it had been accepted, which is exactly what
-`noda-execution-journal.md` scenario 2 says must not happen.
-
-The fix is renewal plus a completion that reports acceptance, and the two must
-land together — refusing without renewing turns every slow Action from quietly
-non-idempotent into loudly broken. The turn lease is the precedent; it renews on
-a timer and aborts a holder whose renewal is refused. This changes
-`IdempotencyStore` across core and `@noda/redis`, which is the port item 6
-replaces anyway.
+Both halves landed together in `2739165`, because refusing without renewing
+would have turned every slow Action from quietly non-idempotent into loudly
+broken. `maintainClaimLease` renews on a timer and aborts a holder whose renewal
+is refused; `complete` now reports whether the fence accepted the outcome.
 → `docs/ideas/noda-execution-journal.md`
 
-Three of the crash scenarios are run and recorded. Scenario 1, a worker killed
+All five of the crash scenarios are run and recorded. Scenario 1, a worker killed
 mid-run: redelivery works, the body executes twice, exactly one outcome is
 accepted. Scenario 2, an attempt outliving its lease: found the defect above,
 now fixed and re-verified. Scenario 5, a process dying between an accepted
@@ -153,7 +150,24 @@ against the installed contract rather than the one it was accepted under, so a
 deploy retroactively invalidates work the runtime had already taken
 responsibility for. → `docs/ideas/noda-contract-restoration.md`
 
-One remains: a crash *before* the Action begins.
+The last one, a crash _before_ the Action begins, is run and closes the set.
+`invoke` writes the claim and then calls the Action, and a process killed in
+between releases nothing — so the claim stands for the whole of
+`invocationLeaseMs` and every redelivery is refused `in_flight`. Whether the
+work ever runs is decided by a race between two numbers nobody sets together:
+the lease, chosen for how long an Action may run, and the queue's retry budget,
+chosen for how many times a failure is worth repeating. At the default 60s
+lease the job is dead-lettered with the body never having run and 26s still on
+the claim; changing only the lease, the same crash recovers on the first
+redelivery.
+
+Two things fall out. `in_flight` is a _retryable_ refusal reported as the same
+`conflict` a validation failure raises, which is the mirror of the scenario 3
+finding — a refusal never says whether repeating it can help, so the budget is
+spent by guesswork in both directions. And the lease is doing two jobs that
+renewal already separated: a healthy slow Action extends its own claim now, so
+what a generous default still buys is recovery latency after a crash and
+nothing else. Shortening it is the cheap fix.
 → `docs/ideas/noda-execution-journal.md`
 
 **Runner options are one global type for every driver.** `JobOptions` is widened
@@ -221,7 +235,7 @@ adapter — even a bad one — proves the message model isn't shaped by the firs
 and nothing uses it.
 
 Deliberately unanswered, and deliberately not answered in the invocation
-lifecycle. Approval is a property of giving a *model* the ability to act, not of
+lifecycle. Approval is a property of giving a _model_ the ability to act, not of
 an Action — an Action runs and ends. The question becomes real when Actions are
 exposed to a model as tools, and belongs there, once, with the tool boundary in
 view. Building a waiting state into the runtime first would make every Action

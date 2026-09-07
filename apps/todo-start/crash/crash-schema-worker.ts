@@ -2,7 +2,7 @@
  * The deployed worker for `crash-schema.ts`: the Action after its input got
  * stricter. `priority` is required and the queued job does not have one.
  */
-import './src/server/env'
+import '../src/server/env'
 import { consoleSink, createNoda, defineApp, defineRunner, definePlugin } from '@noda/core'
 import type { Job } from '@noda/core'
 import { redis as redisStorage } from '@noda/redis'

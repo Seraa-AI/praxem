@@ -6,7 +6,7 @@
  * appended — and delivery is still in flight, which is exactly the window the
  * scenario is about. Everything else is the real thing.
  */
-import './src/server/env'
+import '../src/server/env'
 import { consoleSink, createNoda, defineApp, definePlugin, resourceStore } from '@noda/core'
 import type { Backplane, ResourceStore, StoreFactory } from '@noda/core'
 import { redis as redisStorage } from '@noda/redis'
