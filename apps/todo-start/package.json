@@ -15,7 +15,13 @@
     "worker:dev": "tsx src/server/worker.ts",
     "db:push": "prisma db push",
     "postinstall": "prisma generate",
-    "prove:split": "tsx prove-split.ts"
+    "prove:split": "tsx prove-split.ts",
+    "crash": "pnpm crash:lease && pnpm crash:fence && pnpm crash:schema && pnpm crash:projection && pnpm crash:claim",
+    "crash:lease": "tsx crash/crash-lease.ts",
+    "crash:fence": "tsx crash/crash-fence.ts",
+    "crash:schema": "tsx crash/crash-schema.ts",
+    "crash:projection": "tsx crash/crash-projection.ts",
+    "crash:claim": "tsx crash/crash-claim.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.41",

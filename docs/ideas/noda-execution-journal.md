@@ -343,7 +343,7 @@ and fenced, not cross-database transactions possible.
 > under. `crash-lease.ts` kills a worker before it records an outcome, which is
 > scenario 1; `crash-fence.ts` is scenario 2.
 
-`apps/todo-start/crash-lease.ts` runs it: two real processes, one Redis for both
+`apps/todo-start/crash/crash-lease.ts` runs it: two real processes, one Redis for both
 the durable ports and the BullMQ queue, the real claim and lease, and the first
 worker ended with SIGKILL so nothing unwinds and no lease is released. Only the
 work is faked — an action that sleeps and counts — because a model call would
@@ -386,7 +386,7 @@ and is still unrun.
 
 ## Scenario 2, run — it found a defect, then verified the fix
 
-`apps/todo-start/crash-fence.ts` runs the scenario 1 could not reach: attempt 1
+`apps/todo-start/crash/crash-fence.ts` runs the scenario 1 could not reach: attempt 1
 stays alive and outlives its own lease. Two runtimes, one
 Redis, a 1.5s lease and an 8s action.
 
@@ -465,6 +465,102 @@ projections. It cannot retract an email, payment, or arbitrary database write an
 Action performed before losing ownership. Those effects need their own
 idempotency key or a downstream store that checks a fencing token.
 
+## Scenario 5, run — the outbox is a real recovery mechanism
+
+`apps/todo-start/crash/crash-projection.ts` runs it. Worker A's backplane accepts
+`publish` and never answers — which is what an unresponsive Redis looks like
+from inside a process — so the store write commits, the projection intent is
+appended, and delivery is still in flight when A is SIGKILLed. A second process
+shares the outbox. The watcher subscribes through its own connection, so
+"was it published" is observed from outside both workers rather than inferred
+from a queue being empty.
+
+    outcome committed by A          true
+    pending after A was killed      2
+    published before A was killed   0
+    published after B started       1
+    pending at the end              0
+
+The prose held. A projection stranded by a dead process is delivered by its
+replacement, unattended, because the outbox is a shared index rather than
+per-process state and any runtime with projection retries running will drain it.
+Reverting worker B's retry interval leaves both records pending forever, which
+is the check that the pass means something.
+
+Worth naming what this does **not** show. The gap between committing the domain
+write and appending the intent is still open — A died after both, not between
+them. That window is the dual write this note has already said an authoritative
+journal or an application outbox has to close, and no amount of retrying the
+outbox addresses it.
+
+## Crash before the Action begins, run — the claim outlives the process
+
+`apps/todo-start/crash/crash-claim.ts` runs the one case in
+`noda-runtime-boundary.md`'s crash model that none of the others reach. It is
+not one of the six above, and that is the point: four of the six are about an
+attempt that reached the body, and the two that are not — the double claim, and
+the deploy as this branch re-ran it — still leave this one unasked.
+
+The window is narrow and entirely real. `invoke` calls `store.begin`, which
+writes a claim with a lease, and only then composes middleware and calls the
+Action. A process that dies in between releases nothing — a killed process runs
+no `finally` — so the claim stands for the whole of `invocationLeaseMs` with
+nothing alive to renew, complete, or release it. Every redelivery in the
+meantime is told `in_flight` and refused.
+
+Worker A dies inside app middleware, which is the cleanest place that window is
+addressable from outside core: the chain is composed after `begin` returns
+`fresh` and called before `action.execute`. (`action.context` at
+`runtime.ts:727` sits in the same window and would serve; middleware is
+app-level and reads as a policy layer, which is what makes it the honest place
+to stage a crash rather than a facility that pretends to build something.) The same crash runs twice, varying
+only the lease, because one run cannot distinguish "the runtime recovers" from
+"the runtime happened to be configured well".
+
+                                lease 60000ms   lease 2000ms
+    claim left by the crash        56000ms         none
+    the Action body ran               0             1
+    job state                      failed        completed
+    job attempts made                 3             1
+    at the end               25988ms of lease   stored outcome
+
+The left-hand column is the default `invocationLeaseMs`, which is what an
+application that has never thought about this is running. The work was
+accepted, claimed, never executed, and the queue gave up — while the claim that
+refused it still had twenty-six seconds to live. Nothing is corrupt and nothing
+ran twice; the invocation simply did not happen, and the only trace is a
+dead-lettered job whose failure reads `is already in flight`.
+
+**Whether the work ever runs is a race between two numbers nobody sets
+together.** `invocationLeaseMs` is chosen for how long an Action may run. The
+queue's retry budget is chosen for how many times a failure is worth repeating.
+They are configured in different files by different reasoning, and their
+relationship decides whether a crash in this window costs a few seconds or the
+invocation. The right-hand column changes only the lease and the same crash
+recovers on the first redelivery.
+
+**The runtime knows this refusal is retryable and has no way to say so.** It
+arrives as `RuntimeError('conflict')` (`runtime.ts:604`) and a schema mismatch
+as `RuntimeError('validation_failed')` (`runtime.ts:1534`) — two distinct codes,
+for two opposite situations. Waiting fixes `in_flight` and cannot fix a
+mismatch. But `runJob` rethrows whatever it gets and no runner reads
+`error.code`, so both reach the queue as one undifferentiated failure: the
+budget is spent on the refusal where patience was the whole answer, and spent
+identically on the one where patience is guaranteed to fail. The distinction
+already exists in the runtime and dies at the boundary, which is a smaller and
+more fixable thing than the missing distinction it looked like. It is the same
+gap `noda-contract-restoration.md` reaches from the other direction.
+
+**The lease is doing two jobs, and renewal already separated them.** It bounds
+how long an attempt may hold the key, and it bounds how long a crashed intent
+stays blocked. Before renewal landed those had to be one number, and it had to
+be generous enough for the slowest Action — which is where a 60-second default
+comes from. Renewal removed that constraint: `crash-fence.ts` runs an
+eight-second Action under a 1.5-second lease and it completes, because a healthy
+attempt extends its own claim. What the default still buys, then, is recovery
+latency after a crash and nothing else. Shortening it is the cheap honest fix,
+and it is available now only because scenario 2's repair landed first.
+
 ## The six, answered
 
 The note said: if the design answers all six in prose, it is ready to build.
@@ -490,7 +586,10 @@ so the stale attempt neither returns success nor publishes. The future journal
 moves the same rule from a keyed token to a monotonic invocation epoch.
 
 **3. An invocation pauses for approval, the app deploys, the input schema
-changes.** Fail loudly, and pin nothing. The journal records the action version
+changes.** _(The pause is withdrawn, so this is now "a queued invocation crosses
+a deploy". Run — the Action is validated against the installed schema rather
+than the accepted one, and the work is dead-lettered. Loud, and wrong.
+→ `noda-contract-restoration.md`)_ Fail loudly, and pin nothing. The journal records the action version
 at `attempt.started`; on resume the runtime compares it to the installed version
 and, if they differ, appends `resume.refused` with both versions rather than
 guessing. Migration is a per-action opt-in (`since` / `migrate` from the plugin
@@ -508,7 +607,8 @@ appends, the other is refused and told why. A wait that a developer built out of
 several invocations is cancelled by whatever coordinates them, which is the
 same place the wait lives.
 
-**5. A journal write succeeds and its publication fails.** The next reader sees
+**5. A journal write succeeds and its publication fails.** _(Run — see
+"Scenario 5, run" above. The prose held.)_ The next reader sees
 the same execution state because it reduces the log rather than reading a cache
 the publisher was supposed to update. Live delivery is recoverable only if the
 publisher tails the journal from a durable cursor, or if projection intent was

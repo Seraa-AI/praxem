@@ -20,7 +20,7 @@ Context    the facilities available while an action executes
 Plugin     a unit of domain capability
 ```
 
-A plugin also declares the *kinds* of thread it hosts — what parts they carry,
+A plugin also declares the _kinds_ of thread it hosts — what parts they carry,
 who may take part, and which action answers a message written in words. A thread
 definition is a kind of interactive work; a thread is one durable instance of
 it, so a resource does not own a thread merely because work can happen on it.
@@ -92,12 +92,30 @@ pnpm --filter todo-start prove:split         # checks the claim
 ```
 
 Same app graph, same storage, same runtime; one verb of difference at the entry
-point. `prove:split` is a client of the *web* process that schedules work and
+point. `prove:split` is a client of the _web_ process that schedules work and
 waits for the projection — so a transition it observes has crossed a process
 boundary through the Redis backplane. The last run: the web process logged
 `todos.create` and `todos.schedule` and no job executions at all, the worker
 logged a 24.5-second `todos.execute`, and the client saw
 `pending -> running -> completed`.
+
+## What survives a crash
+
+The same app, used as a rig. Each harness stages one crash from the model in
+`docs/ideas/noda-runtime-boundary.md` against a real Redis, a real queue and
+real processes ended with `SIGKILL`, and asserts what the runtime promised.
+
+```bash
+pnpm --filter todo-start crash               # all five, in scenario order
+pnpm --filter todo-start crash:lease         # a worker killed mid-invocation
+pnpm --filter todo-start crash:fence         # an attempt outliving its lease
+pnpm --filter todo-start crash:schema        # a queued job crossing a deploy
+pnpm --filter todo-start crash:projection    # a death between outcome and publish
+pnpm --filter todo-start crash:claim         # a death after the claim, before the body
+```
+
+They need `pnpm --filter docker dev` running. What each one measured, and what
+it changed, is written up in `docs/ideas/noda-execution-journal.md`.
 
 ## What a plugin looks like
 

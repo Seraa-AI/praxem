@@ -6,7 +6,7 @@
  * fact rather than an inference from log lines that may not have been flushed
  * when the process was killed.
  */
-import './src/server/env'
+import '../src/server/env'
 import { consoleSink, createNoda, defineApp, defineRunner, definePlugin } from '@noda/core'
 import type { Job } from '@noda/core'
 import { redis as redisStorage } from '@noda/redis'
@@ -66,7 +66,9 @@ const runner = defineRunner({
         attemptsMade: job?.attemptsMade,
       }),
     )
-    worker.on('stalled', (jobId) => log.warn('crash.job-stalled', 'BullMQ saw a stalled job.', { jobId }))
+    worker.on('stalled', (jobId) =>
+      log.warn('crash.job-stalled', 'BullMQ saw a stalled job.', { jobId }),
+    )
     return { close: () => worker.close(true) }
   },
   stop: ({ queue }) => queue.close(),

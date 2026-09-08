@@ -19,9 +19,9 @@
  * seconds or minutes is not the interesting part.
  *
  *     pnpm --filter docker dev
- *     pnpm --filter todo-start exec tsx crash-lease.ts
+ *     pnpm --filter todo-start crash:lease
  */
-import './src/server/env'
+import '../src/server/env'
 import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Queue } from 'bullmq'
@@ -61,7 +61,7 @@ function worker(name: string) {
   // report a clean pass while measuring a worker that was still alive: `npx`
   // spawns `tsx`, and `tsx` spawns `node`. Signalling either wrapper leaves the
   // process doing the work untouched.
-  const child = spawn('./node_modules/.bin/tsx', ['crash-worker.ts'], {
+  const child = spawn('./node_modules/.bin/tsx', ['crash/crash-lease-worker.ts'], {
     detached: true,
     env: {
       ...process.env,
