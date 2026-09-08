@@ -1,0 +1,74 @@
+# The gate for a pull request: does it typecheck, and do the tests pass.
+#
+# Deliberately not the crash suite. Those harnesses under `apps/todo-start/crash`
+# take about four minutes of mostly wall-clock, and every assertion in them
+# rides on a timing relationship — a lease against a stall interval against a
+# retry backoff — that a loaded shared runner will stretch. They guard the fence
+# and lease protocol, which changes rarely, so they earn a schedule rather than
+# a gate. That workflow can be added when it is wanted; putting it here is how
+# this one becomes flaky and stops being read.
+name: PR
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# A second push to the same branch makes the first run's answer irrelevant.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+
+    env:
+      # `apps/todo-start` runs `prisma generate` on postinstall, and
+      # `prisma.config.ts` resolves `env('DATABASE_URL')` when the config loads
+      # — before, and regardless of, any connection. Locally that comes from a
+      # `.env` nobody commits, so a fresh clone could not install at all; this
+      # workflow's first run is what proved it. Generate reads the schema and
+      # emits a client, so the value only has to parse.
+      DATABASE_URL: postgresql://noda:noda@127.0.0.1:5432/noda_unused
+
+    services:
+      # The redis suites default to `redis://127.0.0.1:6379` and turbo's
+      # `globalEnv` does not pass `NODA_TEST_REDIS_URL` through, so the port has
+      # to be right rather than configured. 7-alpine matches `apps/docker`.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Version comes from `packageManager` in the root package.json, so this
+      # cannot drift from what a developer runs locally.
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      # `--frozen-lockfile` fails rather than resolving differently from the
+      # lockfile, which is the only way a green CI run says anything about the
+      # tree a reviewer read.
+      - run: pnpm install --frozen-lockfile
+
+      # Both turbo tasks declare `dependsOn: ["^build"]`, so the packages are
+      # built on the way in and a build failure surfaces here too.
+      - run: pnpm typecheck
+
+      - run: pnpm test
