@@ -27,6 +27,15 @@ jobs:
   check:
     runs-on: ubuntu-latest
 
+    env:
+      # `apps/todo-start` runs `prisma generate` on postinstall, and
+      # `prisma.config.ts` resolves `env('DATABASE_URL')` when the config loads
+      # — before, and regardless of, any connection. Locally that comes from a
+      # `.env` nobody commits, so a fresh clone could not install at all; this
+      # workflow's first run is what proved it. Generate reads the schema and
+      # emits a client, so the value only has to parse.
+      DATABASE_URL: postgresql://noda:noda@127.0.0.1:5432/noda_unused
+
     services:
       # The redis suites default to `redis://127.0.0.1:6379` and turbo's
       # `globalEnv` does not pass `NODA_TEST_REDIS_URL` through, so the port has
