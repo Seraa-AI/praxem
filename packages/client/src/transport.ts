@@ -61,9 +61,20 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
         data?: unknown
         changes?: WireChange[]
         resources?: ResourceEnvelope[]
-        error?: { code: string; message: string; invalidate?: WireError['invalidate'] }
+        error?: {
+          code: string
+          message: string
+          invalidate?: WireError['invalidate']
+          retryable?: boolean
+          retryAfterMs?: number
+        }
       }
-      if (body.error) throw new ActionCallError(body.error.code, body.error.message)
+      if (body.error) {
+        throw new ActionCallError(body.error.code, body.error.message, body.error.invalidate, {
+          ...spreadIf('retryable', body.error.retryable),
+          ...spreadIf('retryAfterMs', body.error.retryAfterMs),
+        })
+      }
       if (!response.ok) throw new ActionCallError('internal', `Request failed (${response.status})`)
       return {
         data: body.data,
@@ -83,10 +94,24 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
         },
       )
       const result = (await response.json()) as DiscoveryResponse & {
-        error?: { code: string; message: string; invalidate?: WireError['invalidate'] }
+        error?: {
+          code: string
+          message: string
+          invalidate?: WireError['invalidate']
+          retryable?: boolean
+          retryAfterMs?: number
+        }
       }
       if (result.error) {
-        throw new ActionCallError(result.error.code, result.error.message, result.error.invalidate)
+        throw new ActionCallError(
+          result.error.code,
+          result.error.message,
+          result.error.invalidate,
+          {
+            ...spreadIf('retryable', result.error.retryable),
+            ...spreadIf('retryAfterMs', result.error.retryAfterMs),
+          },
+        )
       }
       return result
     },
@@ -104,14 +129,36 @@ export class ActionCallError extends Error {
    */
   readonly invalidate?: WireError['invalidate']
 
+  /**
+   * Whether calling the same thing again could go differently.
+   *
+   * `false` is the server saying the request itself is the problem, so a caller
+   * with a retry loop should stop rather than spend it. `undefined` means the
+   * server did not say, which is the only honest answer for a domain failure —
+   * and the case where the caller's own judgement is still the best available.
+   */
+  readonly retryable?: boolean
+
+  /**
+   * How long to wait before trying the same call again, when the server said.
+   *
+   * Present only with `retryable: true`, and an upper bound rather than a
+   * promise. A caller with a backoff loop should prefer it to its own schedule:
+   * the server knows why it refused and this one does not.
+   */
+  readonly retryAfterMs?: number
+
   constructor(
     readonly code: string,
     message: string,
     invalidate?: WireError['invalidate'],
+    options: { retryable?: boolean; retryAfterMs?: number } = {},
   ) {
     super(message)
     this.name = 'ActionCallError'
     if (invalidate) this.invalidate = invalidate
+    if (options.retryable !== undefined) this.retryable = options.retryable
+    if (options.retryAfterMs !== undefined) this.retryAfterMs = options.retryAfterMs
   }
 }
 

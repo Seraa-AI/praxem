@@ -167,6 +167,38 @@ export interface WireError {
     resources: ResourceRefWire[]
     collections: string[]
   }
+  /**
+   * Whether making the same request again could succeed.
+   *
+   * Three-valued on purpose. `false` means the request itself is the problem —
+   * a malformed input, a key already used for something else — and repeating it
+   * will be refused identically, so a queue should stop rather than spend its
+   * budget learning that. `true` means nothing about the request was wrong and
+   * only the moment was, which is the one case where retrying is the correct
+   * response rather than a guess. Absent means the runtime does not know, and
+   * the caller's own policy stands — the domain threw, or something broke, and
+   * neither says anything about a second attempt.
+   *
+   * Without this a refusal is just a refusal, and every caller decides by
+   * guesswork in both directions: retrying what can never succeed, and giving
+   * up on what only needed a moment.
+   */
+  retryable?: boolean
+  /**
+   * How long to wait before repeating it, when the refusal has a known expiry.
+   *
+   * Only ever an upper bound, and only present alongside `retryable: true`. A
+   * request key held by a live attempt is the case this exists for: the claim on
+   * it is leased, so the refusal cannot outlast the lease without the holder
+   * renewing — and if the holder is renewing, the work is happening and waiting
+   * again is the right answer rather than a wasted attempt.
+   *
+   * The distinction from `retryable` alone is what a queue needs. "You may retry"
+   * still spends an attempt to discover the answer; "you may retry, not before
+   * `n`" lets the caller defer instead of spending one, which is the difference
+   * between waiting out a claim and exhausting a budget against it.
+   */
+  retryAfterMs?: number
 }
 
 export type ErrorCode =
@@ -200,5 +232,40 @@ export function statusForCode(code: ErrorCode): number {
     case 'action_failed':
     case 'internal':
       return 500
+  }
+}
+
+/**
+ * Whether repeating a request refused with this code could ever help — the
+ * default for a code, before a throw site that knows better overrides it.
+ *
+ * Kept next to the codes for the same reason `statusForCode` is: a code's
+ * meaning includes what a caller should do about it, and the two drifting apart
+ * is how a queue ends up retrying a validation failure thirty times.
+ */
+export function retryableForCode(code: ErrorCode): boolean | undefined {
+  switch (code) {
+    // Faults in the request or in the caller's standing. The same request will
+    // be refused the same way for as long as it stays the same request.
+    case 'bad_request':
+    case 'unauthorized':
+    case 'forbidden':
+    case 'not_found':
+    case 'validation_failed':
+      return false
+    // The caller withdrew. Nobody is waiting for a second attempt.
+    case 'aborted':
+      return false
+    // Genuinely both: a request key reused for different arguments can never
+    // succeed, and a key held by a live attempt succeeds as soon as it is
+    // released. Neither answer is safe as a default, so the throw site says.
+    case 'conflict':
+      return undefined
+    // The domain threw, or something the runtime does not understand broke.
+    // Either may be transient; nothing here can tell, and pretending otherwise
+    // would either strand recoverable work or retry a deterministic bug.
+    case 'action_failed':
+    case 'internal':
+      return undefined
   }
 }

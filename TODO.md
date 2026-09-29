@@ -161,13 +161,27 @@ lease the job is dead-lettered with the body never having run and 26s still on
 the claim; changing only the lease, the same crash recovers on the first
 redelivery.
 
-Two things fall out. `in_flight` is a _retryable_ refusal reported as the same
-`conflict` a validation failure raises, which is the mirror of the scenario 3
-finding — a refusal never says whether repeating it can help, so the budget is
-spent by guesswork in both directions. And the lease is doing two jobs that
-renewal already separated: a healthy slow Action extends its own claim now, so
-what a generous default still buys is recovery latency after a crash and
-nothing else. Shortening it is the cheap fix.
+**~~Both things that fell out of it.~~ Fixed.** A refusal now says whether
+repeating it can help — `retryable` on `RuntimeError`, defaulted per code by
+`retryableForCode` and overridden at the two `conflict` sites that need it: a
+reused request key is terminal, a contended one is not. It also says _when_, via
+`retryAfterMs`, because the claim is leased and so the refusal has a bound.
+
+Three-valued, and the third value is why nothing regressed: `undefined` on every
+`action_failed` and `internal` is the runtime declining to guess, so a driver's
+existing policy stands. `deliver` maps the three onto `UnrecoverableError`,
+`moveToDelayed` and a plain rethrow — and `moveToDelayed` does not spend an
+attempt, which is the actual repair. Work refused by a dead process's claim waits
+it out instead of racing the retry budget.
+
+Shortening the lease was the cheap fix and was not the one that mattered. The
+default is ten seconds now, but the harness's own budget is exhausted at about
+five, so the race was never winnable by tuning — re-measured at the _unchanged_
+60s lease, `failed` became `delayed` and three attempts of three became zero.
+Kept in the file because the two findings were the sharpest thing scenario 4
+turned up, and because the deferral is bounded rather than solved: it waits the
+configured lease rather than what is left of the holder's, since `begin` says a
+claim is live without saying when it expires.
 → `docs/ideas/noda-execution-journal.md`
 
 **Runner options are one global type for every driver.** `JobOptions` is widened
@@ -194,9 +208,12 @@ under a topic nobody is subscribed to. Catching it at boot means instantiating
 every store with a synthetic principal, which is its own hazard — so it needs a
 real answer rather than an obvious one.
 
-**Plugin ids are never checked for uniqueness.** One `Set` in `defineApp`. Latent
-today; a real last-write-wins bug the moment anything is keyed by plugin id,
-which schema versioning introduces.
+**~~Plugin ids are never checked for uniqueness.~~ Fixed.** One `Set` in
+`defineApp`, reusing the one the middleware scope check already built. It also
+made three guards below it unreachable through the public API — duplicate action,
+part and thread ids are all `${pluginId}.${key}`, so unique plugin ids are what
+makes them unique. They are kept as defence rather than deleted, and the test
+that used to reach the thread one now asserts that the plugin id is caught first.
 → `docs/ideas/noda-plugin-registry-and-versioning.md` §1
 
 **Custom topics can shadow identity topics.** The naming rule (identity and

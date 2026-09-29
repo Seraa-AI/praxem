@@ -12,7 +12,8 @@
  */
 import '../src/server/env'
 import { consoleSink, createNoda, defineApp, defineRunner, definePlugin } from '@noda/core'
-import type { Job, Middleware } from '@noda/core'
+import type { Middleware } from '@noda/core'
+import { deliver, type Queued } from '../src/server/jobs'
 import { redis as redisStorage } from '@noda/redis'
 import { Queue, Worker } from 'bullmq'
 import Redis from 'ioredis'
@@ -70,7 +71,11 @@ const runner = defineRunner({
   start: ({ log }) => ({ queue: new Queue(queueName, { connection }), log }),
   enqueue: async ({ queue }, job) => String((await queue.add(job.actionId, job)).id),
   consume: ({ log }, run) => {
-    const worker = new Worker(queueName, (job) => run(job.data as Job, String(job.id)), {
+    // The app's own delivery, not a copy of it. The scenario is about what
+    // happens to a job refused by a claim nothing is executing, and that answer
+    // lives in the driver — measuring a second implementation here would prove
+    // something about the harness rather than about the app.
+    const worker = new Worker<Queued>(queueName, (job, token) => deliver(run, job, token), {
       connection,
       concurrency: 1,
       // Short, so the killed worker's job is noticed as stalled quickly.

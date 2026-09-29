@@ -1,4 +1,4 @@
-export { PROTOCOL_VERSION, statusForCode } from './frames'
+export { PROTOCOL_VERSION, retryableForCode, statusForCode } from './frames'
 export { compareCursors, cursorAfter, cursorAtOrBefore } from './cursor'
 export type {
   ClientFrame,

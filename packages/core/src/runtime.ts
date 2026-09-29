@@ -1,3 +1,4 @@
+import { retryableForCode } from '@noda/protocol'
 import type { ErrorCode, ServerFrame, ThreadEvent, Topic } from '@noda/protocol'
 import { spreadIf } from './optional'
 import type { Action, ActionEffect } from './action'
@@ -44,13 +45,63 @@ export class RuntimeError extends Error {
    */
   invalidate?: { resources: Array<{ type: string; id: string }>; collections: string[] }
 
+  /**
+   * Whether making the same request again could succeed.
+   *
+   * Defaulted from the code, because most codes answer this on their own, and
+   * overridden where the code cannot — `conflict` is raised both by a request
+   * key reused for different arguments, which will be refused forever, and by
+   * one held by a live attempt, which is free the moment that attempt ends.
+   *
+   * `undefined` is a real answer and not a missing one: the runtime does not
+   * know, so whatever policy the caller already has is the best available.
+   */
+  readonly retryable: boolean | undefined
+
+  /**
+   * How long to wait before repeating it, when the refusal has a known expiry.
+   *
+   * An upper bound, and only meaningful with `retryable: true`. Its value to a
+   * caller is that it can *defer* rather than attempt: a refusal with no expiry
+   * can only be retried blindly, and each blind retry costs one of the few the
+   * caller has.
+   */
+  readonly retryAfterMs: number | undefined
+
   constructor(
     readonly code: ErrorCode,
     message: string,
+    options: { retryable?: boolean; retryAfterMs?: number } = {},
   ) {
     super(message)
     this.name = 'RuntimeError'
+    this.retryable = options.retryable ?? retryableForCode(code)
+    this.retryAfterMs = options.retryAfterMs
   }
+}
+
+/**
+ * Whether a failure says, on its own authority, that repeating it is pointless.
+ *
+ * For the edge of the system that has a retry budget to spend — a queue driver,
+ * a scheduler, an HTTP client with a backoff loop. Only `false` means stop:
+ * `undefined` is the runtime declining to guess, and treating that as terminal
+ * would dead-letter every transient failure the driver used to survive.
+ */
+export function isTerminal(error: unknown): boolean {
+  return error instanceof RuntimeError && error.retryable === false
+}
+
+/**
+ * How long to wait before repeating a failure, when the runtime said.
+ *
+ * `undefined` for every failure that has no known expiry, which is most of
+ * them — the caller's own backoff is the answer there. A number means the
+ * refusal is temporary *and* bounded, so a driver can defer the work instead of
+ * spending an attempt to find out whether the moment has passed.
+ */
+export function retryAfterOf(error: unknown): number | undefined {
+  return error instanceof RuntimeError ? error.retryAfterMs : undefined
 }
 
 /** A stale attempt is control flow, not an Action failure to repair or publish. */
@@ -85,6 +136,35 @@ export const errors = {
   /** The current state refuses this — a version clash, a duplicate in flight. */
   conflict: (message: string) => new RuntimeError('conflict', message),
 } as const
+
+/**
+ * How long an attempt may hold a request key without renewing it.
+ *
+ * Was a minute, chosen when nothing renewed the claim and the lease had to
+ * cover the whole of the slowest imaginable Action — the reference app's own
+ * `todos.execute` measured 24.5 seconds, so a minute was not generous.
+ *
+ * `maintainClaimLease` renews on a timer now, so a healthy slow Action extends
+ * its own claim and the lease no longer bounds how long work may take. What it
+ * still bounds is the only thing left: how long a claim taken by a process that
+ * then died keeps refusing the redeliveries of work nobody is executing. That
+ * is latency to recovery, and a minute of it is a minute of nothing happening.
+ *
+ * Ten seconds, which is a latency choice and deliberately not a correctness one.
+ * Renewal runs at a third of the lease, so two renewals may be missed before a
+ * claim is presumed dead — this tolerates ~6.6s of a blocked event loop, which is
+ * already pathological, while cutting recovery from a minute of nothing happening
+ * to ten seconds of it.
+ *
+ * What it is *not* is the fix for a crash in the claim window. `crash-claim.ts`
+ * measured that: the harness's retry budget is exhausted at about five seconds, so
+ * no lease short enough to lapse first is long enough for an Action to start under.
+ * Tuning this against a queue's budget was the defect, not the remedy. Work refused
+ * by a dead claim recovers because the refusal says it is retryable and says when,
+ * so a driver defers instead of spending an attempt. This number only decides how
+ * long that wait is.
+ */
+export const DEFAULT_INVOCATION_LEASE_MS = 10_000
 
 export interface RuntimeOptions {
   app: App<any>
@@ -143,9 +223,9 @@ export interface RuntimeOptions {
   /**
    * How long an attempt may hold a request key before another may take it over.
    *
-   * Long enough that a slow invocation is not overtaken, short enough that a
-   * process dying mid-invocation does not block the intent for the rest of the
-   * day. Defaults to a minute.
+   * Renewed while the attempt is alive, so this is not a budget for how long an
+   * Action may run — it is how long a dead one's claim is believed. Defaults to
+   * `DEFAULT_INVOCATION_LEASE_MS`, which explains the number.
    */
   invocationLeaseMs?: number
   /**
@@ -551,7 +631,12 @@ export class Runtime {
         messageId,
         error:
           error instanceof RuntimeError
-            ? { code: error.code, message: error.message }
+            ? {
+                code: error.code,
+                message: error.message,
+                ...spreadIf('retryable', error.retryable),
+                ...spreadIf('retryAfterMs', error.retryAfterMs),
+              }
             : { code: 'internal', message: error instanceof Error ? error.message : String(error) },
       })
       throw error
@@ -588,7 +673,7 @@ export class Runtime {
     const key = request.claimKey
     const claim = await store.begin(key, {
       fingerprint: fingerprintOf(input),
-      leaseMs: this.options.invocationLeaseMs ?? 60_000,
+      leaseMs: this.options.invocationLeaseMs ?? DEFAULT_INVOCATION_LEASE_MS,
     })
 
     if (claim.status === 'mismatch') {
@@ -597,14 +682,27 @@ export class Runtime {
         `Request key "${options.requestKey}" was already used for a different ${actionId} call. ` +
           'A key names one intent, so reusing it with different arguments would either return ' +
           'the wrong result or run something the caller thinks was deduplicated.',
+        // The arguments are what the key disagrees with, and a redelivery carries
+        // the same ones. Retrying is the one thing that cannot resolve this.
+        { retryable: false },
       )
     }
     if (claim.status === 'done') return claim.result as InvokeResult<T>
     if (claim.status === 'in_flight') {
-      throw new RuntimeError('conflict', `Request "${options.requestKey}" is already in flight`)
+      throw new RuntimeError('conflict', `Request "${options.requestKey}" is already in flight`, {
+        // Nothing is wrong with the request; another attempt simply holds it.
+        retryable: true,
+        // The lease is the bound, and the configured one rather than what is
+        // left of the holder's: `begin` reports that a claim is live without
+        // reporting when it expires, so this over-waits by up to one lease
+        // rather than reading a remaining time nothing returns. Over-waiting
+        // costs latency; under-waiting costs an attempt, and attempts are the
+        // scarce thing.
+        retryAfterMs: this.options.invocationLeaseMs ?? DEFAULT_INVOCATION_LEASE_MS,
+      })
     }
 
-    const leaseMs = this.options.invocationLeaseMs ?? 60_000
+    const leaseMs = this.options.invocationLeaseMs ?? DEFAULT_INVOCATION_LEASE_MS
     const lease = maintainClaimLease({
       store,
       key,

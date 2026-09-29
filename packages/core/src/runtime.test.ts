@@ -20,7 +20,15 @@ import { createNoda, memoryStorage, type Storage } from './noda'
 import { spreadIf } from './optional'
 import { textStream, type TextChunk } from './stream'
 import { createMemoryOutbox } from './outbox'
-import { createRuntime, RuntimeError, type Runtime, type RuntimeOptions } from './runtime'
+import {
+  createRuntime,
+  DEFAULT_INVOCATION_LEASE_MS,
+  isTerminal,
+  retryAfterOf,
+  RuntimeError,
+  type Runtime,
+  type RuntimeOptions,
+} from './runtime'
 import { resourceStore, type ResourceStore } from './store'
 import { createThreadRuntime } from './thread-runtime'
 import { createMemoryTransactionRunner } from './transaction'
@@ -204,6 +212,57 @@ function buildApp(runner?: Runner) {
   })
 
   return defineApp({ plugins: [plugin], ...(runner ? { runners: { background: runner } } : {}) })
+}
+
+/**
+ * A one-action app whose body reports when it has started and blocks until told.
+ *
+ * For the tests that need a request key to be *held* while a second call
+ * contends for it. Timing a sleep between the two calls is not enough: nothing
+ * orders the two `begin` writes, so the call meant to contend can win the claim
+ * and the call meant to hold it becomes the refused one. The body only runs
+ * after the claim is written, so waiting for it to start is proof rather than a
+ * guess.
+ */
+function holding(options: Partial<RuntimeOptions> = {}): {
+  runtime: Runtime
+  started: Promise<void>
+  release: () => void
+} {
+  let announce = (): void => {}
+  let release = (): void => {}
+  const started = new Promise<void>((resolve) => {
+    announce = resolve
+  })
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve
+  })
+
+  const plugin = definePlugin({
+    id: 'held',
+    actions: (action) => ({
+      run: action({
+        execute: async () => {
+          announce()
+          await blocked
+          return { ran: true }
+        },
+      }),
+    }),
+  })
+
+  return {
+    runtime: createRuntime({
+      app: defineApp({ plugins: [plugin] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      idempotency: createMemoryIdempotencyStore(),
+      log: silentSink,
+      ...options,
+    }),
+    started,
+    release,
+  }
 }
 
 function setup(options: Partial<RuntimeOptions> = {}): {
@@ -510,6 +569,90 @@ describe('http handler', () => {
 
     const body = (await response.json()) as { changes: Array<{ kind: string }> }
     expect(body.changes.map((change) => change.kind)).toEqual(['updated', 'collection'])
+  })
+
+  it('tells the caller whether repeating a refused request could help', async () => {
+    const { runtime } = setup({ idempotency: createMemoryIdempotencyStore() })
+    const handle = createHttpHandler(runtime, { principal: () => principal })
+
+    const post = (body: unknown) =>
+      handle(
+        new Request('http://localhost/api/actions/notes.create', {
+          method: 'POST',
+          headers: { 'idempotency-key': 'wire' },
+          body: JSON.stringify(body),
+        }),
+      )
+
+    await post({ title: 'first' })
+    const refused = await post({ title: 'second' })
+    const invalid = await handle(
+      new Request('http://localhost/api/actions/notes.create', {
+        method: 'POST',
+        body: JSON.stringify({ title: 42 }),
+      }),
+    )
+
+    // A caller with no socket and a retry loop is the whole audience for this:
+    // the status is 409 either way, so without the flag it cannot tell a key it
+    // must stop reusing from one it should simply wait for.
+    expect(refused.status).toBe(409)
+    await expect(refused.json()).resolves.toMatchObject({
+      error: { code: 'conflict', retryable: false },
+    })
+    // A terminal refusal has nothing to wait for, so it must not arrive with a
+    // header telling a client to come back.
+    expect(refused.headers.get('retry-after')).toBeNull()
+    await expect(invalid.json()).resolves.toMatchObject({
+      error: { code: 'validation_failed', retryable: false },
+    })
+  })
+
+  it('omits retryability rather than guessing when the action itself threw', async () => {
+    const { runtime } = setup()
+    const handle = createHttpHandler(runtime, { principal: () => principal })
+
+    const response = await handle(
+      new Request('http://localhost/api/actions/notes.boom', {
+        method: 'POST',
+        body: JSON.stringify({ id: 'x' }),
+      }),
+    )
+
+    // Absent, not `true` and not `false`. A caller reading it missing keeps the
+    // policy it already had, which is the only answer that cannot be wrong.
+    const body = (await response.json()) as { error: Record<string, unknown> }
+    expect(body.error.code).toBe('action_failed')
+    expect('retryable' in body.error).toBe(false)
+    expect('retryAfterMs' in body.error).toBe(false)
+  })
+
+  it('answers a contended key with Retry-After as well as the body', async () => {
+    const { runtime, started, release } = holding({ invocationLeaseMs: 4_500 })
+    const handle = createHttpHandler(runtime, { principal: () => principal })
+    const post = () =>
+      handle(
+        new Request('http://localhost/api/actions/held.run', {
+          method: 'POST',
+          headers: { 'idempotency-key': 'held' },
+          body: 'null',
+        }),
+      )
+
+    const first = post()
+    await started
+    const refused = await post()
+    release()
+    await first
+
+    // Rounded up to whole seconds, because that is the only thing the header can
+    // carry, and up rather than down so the advice never points at a moment the
+    // claim is still held.
+    expect(refused.status).toBe(409)
+    expect(refused.headers.get('retry-after')).toBe('5')
+    await expect(refused.json()).resolves.toMatchObject({
+      error: { retryable: true, retryAfterMs: 4_500 },
+    })
   })
 })
 
@@ -1764,6 +1907,79 @@ describe('idempotency', () => {
     ).rejects.toThrow(/already used for a different/)
   })
 
+  it('says which of the two conflicts a retry could resolve', async () => {
+    const runtime = withKeys()
+
+    // Both refusals are `conflict`, and a caller with a retry budget has to do
+    // opposite things with them. Asserted together because the pair is the
+    // point: either one alone would pass with the classification inverted.
+    await runtime.invoke('notes.create', { title: 'first' }, { principal, requestKey: 'reused' })
+    const reused = await runtime
+      .invoke('notes.create', { title: 'second' }, { principal, requestKey: 'reused' })
+      .catch((error: unknown) => error)
+
+    const { runtime: held, started, release } = holding()
+    const first = held.invoke('held.run', undefined, { principal, requestKey: 'held' })
+    await started
+    const contended = await held
+      .invoke('held.run', undefined, { principal, requestKey: 'held' })
+      .catch((error: unknown) => error)
+    release()
+    await first
+
+    expect(reused).toBeInstanceOf(RuntimeError)
+    expect((reused as RuntimeError).code).toBe('conflict')
+    // The arguments are what the key disagrees with, and a redelivery brings the
+    // same ones back. No number of attempts changes the answer.
+    expect((reused as RuntimeError).retryable).toBe(false)
+    expect(isTerminal(reused)).toBe(true)
+
+    expect(contended).toBeInstanceOf(RuntimeError)
+    expect((contended as RuntimeError).code).toBe('conflict')
+    // Nothing is wrong with the request; a live attempt holds it, under a lease
+    // that expires. Giving up here strands work the runtime already accepted.
+    expect((contended as RuntimeError).retryable).toBe(true)
+    expect(isTerminal(contended)).toBe(false)
+    // And when it will be free, which is what lets a caller defer rather than
+    // spend an attempt discovering it. The lease is the bound.
+    expect(retryAfterOf(contended)).toBe(DEFAULT_INVOCATION_LEASE_MS)
+    // The terminal one has no expiry, because it has no moment that would help.
+    expect(retryAfterOf(reused)).toBeUndefined()
+  })
+
+  it('bounds the wait by the lease the application configured', async () => {
+    const { runtime, started, release } = holding({ invocationLeaseMs: 250 })
+
+    const first = runtime.invoke('held.run', undefined, { principal, requestKey: 'k' })
+    await started
+    const refused = await runtime
+      .invoke('held.run', undefined, { principal, requestKey: 'k' })
+      .catch((error: unknown) => error)
+    release()
+    await first
+
+    // A shorter lease is a shorter refusal, so the advice has to come from the
+    // configured value rather than the default — an app that tuned one and was
+    // told to wait the other would defer for six times too long.
+    expect(retryAfterOf(refused)).toBe(250)
+  })
+
+  it("leaves a failure it cannot classify to the caller's own policy", async () => {
+    const runtime = setup({}).runtime
+
+    const failed = await runtime
+      .invoke('notes.boom', { id: 'anything' }, { principal })
+      .catch((error: unknown) => error)
+
+    // A domain error may well succeed on a second attempt, and may equally be a
+    // deterministic bug. `undefined` is the runtime saying so rather than
+    // picking — and `isTerminal` must not read it as a reason to stop, or every
+    // transient failure a driver used to survive becomes a dead letter.
+    expect((failed as RuntimeError).code).toBe('action_failed')
+    expect((failed as RuntimeError).retryable).toBeUndefined()
+    expect(isTerminal(failed)).toBe(false)
+  })
+
   it('recognises the same request written in a different key order', async () => {
     const runtime = withKeys()
     const key = 'create:stable'
@@ -2152,16 +2368,23 @@ describe('Thread definitions', () => {
     expect(app.threads['notes.conversation']?.messages?.action.id).toBe('notes.reply')
   })
 
-  it('rejects two plugins declaring the same definition id', () => {
+  it('rejects two plugins sharing an id before their definitions can collide', () => {
     const conversation = (id: string) =>
       definePlugin({
         id,
         threads: (thread) => ({ conversation: thread({ access: allowAll }) }),
       })
 
+    // A definition id is `${pluginId}.${key}`, so the only way two of them
+    // collide is two plugins claiming the same id — which is refused first, and
+    // names the actual mistake rather than the symptom it would have produced.
     expect(() => defineApp({ plugins: [conversation('chat'), conversation('chat')] })).toThrow(
-      /Duplicate thread definition id: chat.conversation/,
+      /Duplicate plugin id: chat/,
     )
+    // And two distinct plugins keep their own namespace rather than colliding.
+    expect(
+      Object.keys(defineApp({ plugins: [conversation('chat'), conversation('support')] }).threads),
+    ).toEqual(['chat.conversation', 'support.conversation'])
   })
 
   it('rejects a definition routing messages to an action from another app', () => {
