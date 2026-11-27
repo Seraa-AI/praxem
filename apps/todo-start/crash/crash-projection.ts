@@ -25,7 +25,7 @@
 import '../src/server/env'
 import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { createRedisBackplane, keyspace, type RedisClient } from '@noda/redis'
+import { createRedisBackplane, keyspace } from '@noda/redis'
 import Redis from 'ioredis'
 
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://127.0.0.1:6381'
@@ -60,17 +60,7 @@ const primary = new Redis(REDIS_URL, { maxRetriesPerRequest: null })
 const subscriber = new Redis(REDIS_URL, { maxRetriesPerRequest: null })
 const seen: unknown[] = []
 const key = keyspace(NAMESPACE)
-// Two ioredis majors are installed: this app asks for ^6 and `@noda/redis`
-// asks for ^5, and `Redis` is a class with private members, so the two copies
-// are nominally incompatible however identical the shape. `as unknown as
-// RedisClient` rather than `as never` because `never` satisfies any parameter
-// at all — it would keep compiling if the adapter's signature changed, and
-// fail at runtime instead.
-const backplane = createRedisBackplane(
-  primary as unknown as RedisClient,
-  subscriber as unknown as RedisClient,
-  { key },
-)
+const backplane = createRedisBackplane(primary, subscriber, { key })
 await backplane.subscribe(TOPIC, (message) => {
   seen.push(message)
   console.log(`  watcher │ received a projection on ${TOPIC}`)

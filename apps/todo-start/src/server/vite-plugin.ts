@@ -34,7 +34,7 @@ export interface NodaServerOptions {
   role?: Extract<ProcessRole, 'combined' | 'server'>
 }
 
-export function nodaServer(noda: Noda, options: NodaServerOptions = {role: 'combined'}): Plugin {
+export function nodaServer(noda: Noda, options: NodaServerOptions = { role: 'combined' }): Plugin {
   let sockets: ReturnType<typeof attachNodeSockets> | undefined
   let shutdown: Promise<void> | undefined
   let detachUpgrade: (() => void) | undefined
@@ -63,7 +63,9 @@ export function nodaServer(noda: Noda, options: NodaServerOptions = {role: 'comb
       noda.log.info('web.started', 'The dev server opened its runtime.', { role: noda.role })
       server.httpServer?.once('close', () => {
         void close().catch((error: unknown) =>
-          noda.log.error('web.close-failed', 'The dev server failed to close its runtime.', { error }),
+          noda.log.error('web.close-failed', 'The dev server failed to close its runtime.', {
+            error,
+          }),
         )
       })
 

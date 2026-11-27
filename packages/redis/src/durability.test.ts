@@ -1,11 +1,11 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { ProjectionRecord } from '@noda/core'
-import { connect, keyspace, type RedisClient } from './client'
+import { connect, keyspace, type IoRedis } from './client'
 import { createRedisIdempotencyStore } from './idempotency'
 import { createRedisOutbox } from './outbox'
 
 const url = process.env.NODA_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379'
-let client: RedisClient
+let client: IoRedis
 
 beforeAll(async () => {
   const connection = connect(url)

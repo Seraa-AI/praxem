@@ -7,13 +7,13 @@ Status: migration plan; phase one is implemented.
 Plugin code should invoke declared domain capabilities rather than reconstructing their registry names:
 
 ```ts
-const started = await ctx.invoke(start, input);
+const started = await ctx.invoke(start, input)
 ```
 
 The eventual namespaced form may be:
 
 ```ts
-const started = await ctx.invoke(actions.start, input);
+const started = await ctx.invoke(actions.start, input)
 ```
 
 In both forms, TypeScript infers the child input and output from the Action declaration. Strings remain appropriate at dynamic boundaries such as decoded protocol commands, persisted jobs, and external HTTP routes.
@@ -36,7 +36,7 @@ Support both forms:
 
 ```ts
 ctx.invoke(action, input)
-ctx.invoke("plugin.action", input)
+ctx.invoke('plugin.action', input)
 ```
 
 The Action-object overload infers:
@@ -56,20 +56,20 @@ Bind Actions before defining orchestrators:
 
 ```ts
 actions: (action) => {
-  const start = action({ /* ... */ });
-  const finish = action({ /* ... */ });
+  const start = action({/* ... */})
+  const finish = action({/* ... */})
 
   const execute = action({
     async execute(input, ctx) {
-      const started = await ctx.invoke(start, input);
+      const started = await ctx.invoke(start, input)
       return ctx.invoke(finish, {
         todo: input.todo,
-        summary: "Done",
-      });
+        summary: 'Done',
+      })
     },
-  });
+  })
 
-  return { start, finish, execute };
+  return { start, finish, execute }
 }
 ```
 
@@ -83,10 +83,10 @@ Recursive orchestration still needs to refer to the Action currently being const
 const actions = {
   execute: action({
     execute(input, ctx) {
-      return ctx.invoke(actions.execute, input);
+      return ctx.invoke(actions.execute, input)
     },
   }),
-};
+}
 ```
 
 Before adding an API, test these approaches:
@@ -105,13 +105,13 @@ Plugins may need capabilities exported by another plugin. Prefer explicit typed 
 ```ts
 createBillingPlugin({
   createMatter: matters.actions.create,
-});
+})
 ```
 
 Then:
 
 ```ts
-await ctx.invoke(createMatter, input);
+await ctx.invoke(createMatter, input)
 ```
 
 App construction must verify that the supplied Action is registered in the same app graph. The runtime should reject objects whose ID happens to match but whose registered identity differs.
@@ -159,4 +159,3 @@ Passing an Action object must never call its `execute` function directly. It res
 Use Action objects inside trusted application and plugin code. Use Action IDs at serialized or untrusted boundaries.
 
 That retains Action identity as a durable protocol concept without forcing domain authors to write or cast string-based calls.
-

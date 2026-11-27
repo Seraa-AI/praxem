@@ -1,6 +1,6 @@
 import type { ServerFrame, Topic } from '@noda/protocol'
 import type { Backplane, Subscription } from '@noda/core'
-import type { RedisClient } from './client'
+import type { IoRedis } from './client'
 
 /**
  * Live projection across processes.
@@ -28,8 +28,8 @@ export interface RedisBackplaneOptions {
 }
 
 export function createRedisBackplane(
-  publisher: RedisClient,
-  subscriber: RedisClient,
+  publisher: IoRedis,
+  subscriber: IoRedis,
   options: RedisBackplaneOptions,
 ): Backplane {
   const { key } = options

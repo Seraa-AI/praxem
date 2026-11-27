@@ -27,21 +27,111 @@ it, so a resource does not own a thread merely because work can happen on it.
 
 ## Standing it up
 
+A plugin declares resources and actions; an app composes plugins; `createNoda`
+serves it. The app's type is the only contract the client needs.
+
 ```ts
-export const noda = createNoda({
-  app,
-  storage: redis(process.env.REDIS_URL ?? null),
-  jobs: todoJobs(),
-  principal: principalFor,
+import {
+  createNoda,
+  defineApp,
+  definePlugin,
+  defineResource,
+  resourceStore,
+  type ResourceStore,
+} from '@noda/core'
+import { redis } from '@noda/redis'
+import { z } from 'zod'
+
+export const TodoSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  done: z.boolean(),
+  updatedAt: z.string(), // read as the version: newer projections replace older ones
+})
+type Todo = z.infer<typeof TodoSchema>
+
+// Your data layer: anything with get / list / create / update / delete.
+declare const todoTable: ResourceStore<Todo, void, { title: string }>
+
+const todos = definePlugin({
+  id: 'todos',
+  store: () => () => ({ todos: resourceStore('todo', todoTable, { serves: TodoSchema }) }),
+  resources: { todo: defineResource({ schema: TodoSchema }) },
+  actions: (action) => ({
+    list: action({
+      effect: 'read',
+      returns: 'todo',
+      execute: (_input, ctx) => ctx.store.todos.list(),
+    }),
+    create: action({
+      describe: 'Add a todo.',
+      input: z.object({ title: z.string().min(1) }),
+      output: TodoSchema,
+      execute: (input, ctx) => ctx.store.todos.create(input),
+    }),
+  }),
 })
 
-// api.$.tsx        -> noda.routes.GET / noda.routes.POST
-// vite-plugin.ts   -> attachNodeSockets(noda)
+export const app = defineApp({ plugins: [todos] })
+export type App = typeof app
+
+// `null` is in memory and says so at boot; a URL is Redis.
+export const noda = createNoda({ app, storage: redis(process.env.REDIS_URL ?? null) })
+
+// Mount `noda.routes.GET` / `noda.routes.POST` under `/api` in your framework,
+// and attach the socket upgrade to your Node server:
+//   attachNodeSockets(noda).attach(server)   // from @noda/node-ws
 ```
 
-One call, and the switch between developing and deploying is one variable.
-`null` is in-memory and says so at boot; a URL is Redis. There is no third
-state where half of it is durable.
+`null` storage is in memory and says so at boot; a URL is Redis. There is no
+third state where half of it is durable.
+
+## On the client
+
+```tsx
+import { createClient, httpTransport, websocketTransport } from '@noda/client'
+import { createNodaHooks, NodaProvider } from '@noda/react'
+import type { z } from 'zod'
+import { TodoSchema, type App } from './server'
+
+export const client = createClient<App>({
+  http: httpTransport('/api'),
+  realtime: websocketTransport('/_ai'),
+  // Projections are validated: a partial payload never overwrites a full record.
+  resources: { todo: TodoSchema },
+})
+
+const { useAction, useCollection } = createNodaHooks<App>()
+
+function Todos() {
+  // The element type is given by hand for now; inferring it from the action is
+  // part of the cache-policy work.
+  const todos = useCollection<z.infer<typeof TodoSchema>>('todos', { action: 'todos.list' })
+  const create = useAction('todos.create')
+
+  return (
+    <ul>
+      {todos.data?.map((todo) => (
+        <li key={todo.id}>{todo.title}</li>
+      ))}
+      <li>
+        <button onClick={() => void create.run({ title: 'Buy milk' })}>Add</button>
+      </li>
+    </ul>
+  )
+}
+
+export function Root() {
+  return (
+    <NodaProvider client={client}>
+      <Todos />
+    </NodaProvider>
+  )
+}
+```
+
+Both blocks are [`examples/quickstart`](./examples/quickstart), type-checked in
+CI against the packages, so they cannot drift from the API.
 
 ## Workspace
 
@@ -117,33 +207,28 @@ pnpm --filter todo-start crash:claim         # a death after the claim, before t
 They need `pnpm --filter docker dev` running. What each one measured, and what
 it changed, is written up in `docs/ideas/noda-execution-journal.md`.
 
-## What a plugin looks like
+## What a plugin looks like in practice
+
+Simplified from the reference app: `todos.execute` runs inside a thread and narrates its work as
+typed parts while it changes a resource:
 
 ```ts
-const executing = actionsWith(
-  composeActionContext(storeContext<TodoStores>(), threadContext(todoParts), inference),
-)
+execute: async (input, ctx) => {
+  const todo = await ctx.store.todos.update(input.todo.id, { status: 'running' })
 
-const executeTodo = executing({
-  describe: 'Execute a Todo and narrate the work as it happens.',
-  input: z.object({ todo: resourceRef('todo') }),
-  output: z.object({ todo: TodoSchema, summary: z.string() }),
-  execute: async (input, ctx) => {
-    const todo = await ctx.store.todos.update(input.todo.id, { status: 'running' })
+  for await (const chunk of await ctx.inference.executeTodo(todo)) {
+    await ctx.thread.write(todoParts.progress({ todoId: todo.id, ...chunk }))
+  }
 
-    for await (const chunk of validatedChunks(await ctx.inference.executeTodo(todo))) {
-      await ctx.thread.write(todoParts.progress({ todoId: todo.id, ...chunk }))
-    }
-
-    return { todo: await ctx.store.todos.update(todo.id, { status: 'completed' }), summary }
-  },
-})
+  return { todo: await ctx.store.todos.update(todo.id, { status: 'completed' }) }
+}
 ```
 
 No `ctx.publish()`, no cache invalidation, no socket sends. The store mutation is
 recorded and projected to every subscriber; the thread write is validated, persisted
 and streamed. `ctx.inference` is whatever the **application** injected — the runtime
-has no idea what it is.
+has no idea what it is. The whole plugin is
+[`apps/todo-start/src/todos/plugin.ts`](./apps/todo-start/src/todos/plugin.ts).
 
 For how it works inside, read [docs/internals.md](./docs/internals.md). For why it
 is shaped this way, read [docs/ideas](./docs/ideas/README.md). For what is not
@@ -170,8 +255,10 @@ done yet, read [TODO.md](./TODO.md).
 Every action declares whether it changes anything. **The default is `'mutate'`.**
 
 ```ts
-list:   action({ effect: 'read', ... })   // changes nothing
-create: action({ ... })                   // no effect declared -> 'mutate'
+actions: (action) => ({
+  list: action({ effect: 'read', execute: ... }), // changes nothing
+  create: action({ execute: ... }),               // no effect declared -> 'mutate'
+})
 ```
 
 The default is the restrictive one on purpose. A read mislabelled as a mutation
@@ -210,9 +297,9 @@ results cross the wire unvalidated.
 
 One socket per client, many logical topics multiplexed over it.
 
-## Spike status
+## Status
 
-Working end to end in `apps/todo-start`:
+Pre-1.0. Working end to end in `apps/todo-start`, against Postgres and Redis:
 
 - create / list / read over HTTP, with server-side validation
 - execute inside a thread, streaming typed progress parts
@@ -220,18 +307,12 @@ Working end to end in `apps/todo-start`:
   `pending → running → completed` without joining the thread
 - disconnect mid-run and replay from a cursor with no duplicates
 - collection invalidation answered by a canonical refetch
-- a deliberately fake inference stack, swappable in one file
+- Redis storage, a web/worker split, and five crash scenarios run with `SIGKILL`
+- typed plugin extensions with validated, public-by-selection metadata
 
-Verified by hand in two browser windows: adds, deletes, and status changes made
-in one window arrive in the other over the socket, with a live connection badge
-on both.
-
-Not built yet: the Redis implementations behind `@noda/redis` (the seam and the
-in-memory path are there; a URL refuses rather than quietly running in memory),
-a production Node server for `vite build` output, approvals/human-pause parts,
-and permissions beyond a minimal principal — thread definitions declare an
-access policy and it is enforced on send, but joining a topic still authorizes
-nothing.
+Not done yet, and tracked in [TODO.md](./TODO.md): authorization on resource and
+collection topics, a session contract behind the principal, structural
+validation and bounds on wire frames, optimistic writes, and approvals.
 
 ## Licence
 

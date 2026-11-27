@@ -508,7 +508,9 @@ describe('Custom service kinds', () => {
 describe('An embedded host in a split deployment', () => {
   it('mounts as a server that consumes nothing', async () => {
     const order: string[] = []
-    const noda = runtimeFor(defineApp({ plugins: [], runners: { background: recordingRunner(order) } }))
+    const noda = runtimeFor(
+      defineApp({ plugins: [], runners: { background: recordingRunner(order) } }),
+    )
 
     const host = await noda.mount({ tag: 'tanstack' }, { role: 'server', signals: [] })
 
@@ -525,7 +527,9 @@ describe('An embedded host in a split deployment', () => {
     // and before `role` existed on mount they could not: mount was always
     // combined, so pairing it with a non-consuming `start()` was a conflict the
     // runtime refused and the app could not run split at all.
-    const noda = runtimeFor(defineApp({ plugins: [], runners: { background: recordingRunner([]) } }))
+    const noda = runtimeFor(
+      defineApp({ plugins: [], runners: { background: recordingRunner([]) } }),
+    )
 
     await noda.start()
     await noda.mount({ tag: 'host' }, { role: 'server', signals: [] })
@@ -535,7 +539,9 @@ describe('An embedded host in a split deployment', () => {
   })
 
   it('still refuses two entry points that disagree', async () => {
-    const noda = runtimeFor(defineApp({ plugins: [], runners: { background: recordingRunner([]) } }))
+    const noda = runtimeFor(
+      defineApp({ plugins: [], runners: { background: recordingRunner([]) } }),
+    )
 
     await noda.start()
     await expect(noda.mount({ tag: 'host' }, { signals: [] })).rejects.toThrow(
