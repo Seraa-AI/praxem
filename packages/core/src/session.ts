@@ -18,7 +18,22 @@ export interface SessionOptions {
   threads: ThreadRuntime
   principal: Principal
   send: (frame: ServerFrame) => void
+  /**
+   * Live frames one join may hold while its replay runs. Defaults to
+   * `DEFAULT_MAX_HELD_FRAMES`. A topic busy enough to exceed it during one
+   * replay is refused rather than buffered without bound.
+   */
+  maxHeldFrames?: number
+  /**
+   * This session stopped buffering for a peer that is not keeping up. A
+   * transport should drop the connection: the client reconnects and resumes
+   * from its cursors, which is the recovery a dropped buffer needs.
+   */
+  overloaded?: (reason: string) => void
 }
+
+/** See `SessionOptions.maxHeldFrames`. */
+export const DEFAULT_MAX_HELD_FRAMES = 10_000
 
 export class Session {
   private readonly subscriptions = new Map<Topic, Subscription>()
@@ -148,6 +163,9 @@ export class Session {
     // cannot disagree.
     let held: ServerFrame[] | undefined = []
     let authorizing: Promise<void> | undefined
+    // Set when `held` passed its ceiling. The join then ends with a refusal
+    // instead of a `topic.ready`, since frames it promised to deliver are gone.
+    let overflowed = false
 
     // Resolved once the replay and `topic.ready` have gone out, with the cursor
     // the replay reached. A provisional release has to wait for both: it would
@@ -172,7 +190,18 @@ export class Session {
         return
       }
 
+      if (overflowed) return
       held.push(frame)
+      if (held.length > (this.options.maxHeldFrames ?? DEFAULT_MAX_HELD_FRAMES)) {
+        overflowed = true
+        held.length = 0
+        subscription.close()
+        if (this.subscriptions.get(topic) === subscription) this.subscriptions.delete(topic)
+        const reason = `"${topic}" published faster than its replay could finish`
+        this.options.send({ t: 'error', code: 'overloaded', message: reason, topic })
+        this.options.overloaded?.(reason)
+        return
+      }
 
       // An unknown thread is joinable so the normal subscribe-before-send flow
       // still works, but that must not become a tap an attacker can open before
@@ -204,7 +233,7 @@ export class Session {
 
       const replay = await this.replay(topic, cursor)
       replayedTo = replay.cursor
-      if (this.closed) return
+      if (this.closed || overflowed) return
 
       if (!awaitingThread) {
         const pending = held

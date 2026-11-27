@@ -208,7 +208,18 @@ export interface WebSocketTransportOptions {
   WebSocketImpl?: WebSocketConstructor
   /** Backoff for reconnects, in ms. */
   retryDelays?: number[]
+  /**
+   * Frames that may wait for the socket to open. Past this, `send` throws
+   * rather than queue without bound for a connection that may not return.
+   * Defaults to `DEFAULT_MAX_PENDING_FRAMES`.
+   */
+  maxPendingFrames?: number
+  /** A server frame that failed validation and was dropped. */
+  onError?: (error: Error) => void
 }
+
+/** See `WebSocketTransportOptions.maxPendingFrames`. */
+export const DEFAULT_MAX_PENDING_FRAMES = 1_000
 
 export function websocketTransport(
   url: string,
@@ -247,7 +258,15 @@ export function websocketTransport(
       }
     }
     next.onmessage = (event: MessageEvent) => {
-      const frame = decodeServerFrame(String(event.data))
+      let frame: ServerFrame
+      try {
+        frame = decodeServerFrame(String(event.data))
+      } catch (error) {
+        // One bad frame is dropped, not fatal: throwing here would escape into
+        // the socket's event loop with nowhere to report it.
+        options.onError?.(error instanceof Error ? error : new Error(String(error)))
+        return
+      }
       for (const handler of [...frameHandlers]) handler(frame)
     }
     next.onclose = () => {
@@ -268,6 +287,13 @@ export function websocketTransport(
     send(frame) {
       if (socket && status === 'open') socket.send(encodeFrame(frame))
       else {
+        const limit = options.maxPendingFrames ?? DEFAULT_MAX_PENDING_FRAMES
+        if (pending.length >= limit) {
+          throw new Error(
+            `${limit} frames are already waiting for the connection; refusing another ` +
+              'rather than queueing without bound.',
+          )
+        }
         pending.push(frame)
         connect()
       }

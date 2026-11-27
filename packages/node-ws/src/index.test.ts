@@ -85,3 +85,66 @@ describe('attachNodeSockets shutdown', () => {
     )
   })
 })
+
+describe('attachNodeSockets bounds', () => {
+  async function connected(options: Parameters<typeof attachNodeSockets>[1] = {}) {
+    const { http, url } = await server()
+    const sockets = attachNodeSockets(noda(), options)
+    sockets.attach(http)
+    const client = new WebSocket(`${url}/_ai`)
+    await new Promise((resolve) => client.on('open', resolve))
+    const received: unknown[] = []
+    client.on('message', (data: Buffer) => received.push(JSON.parse(data.toString())))
+    const closed = new Promise<{ code: number; reason: string }>((resolve) =>
+      client.on('close', (code: number, reason: Buffer) =>
+        resolve({ code, reason: reason.toString() }),
+      ),
+    )
+    const done = async () => {
+      sockets.close()
+      await new Promise<void>((resolve) => http.close(() => resolve()))
+    }
+    return { client, received, closed, done }
+  }
+
+  const until = async (condition: () => boolean) => {
+    const deadline = Date.now() + 2_000
+    while (!condition() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 2))
+  }
+
+  it('answers a malformed frame with bad_request, naming the problem, and stays open', async () => {
+    const { client, received, done } = await connected()
+    client.send(JSON.stringify({ t: 'topic.join' }))
+    await until(() => received.length > 0)
+
+    expect(received).toEqual([
+      {
+        t: 'error',
+        code: 'bad_request',
+        message: 'Malformed frame: "topic" must be a non-empty string',
+      },
+    ])
+    expect(client.readyState).toBe(WebSocket.OPEN)
+    await done()
+  })
+
+  it('closes a connection that sends more than the frame limit', async () => {
+    const { client, closed, done } = await connected({ maxFrameBytes: 256 })
+    client.send(JSON.stringify({ t: 'topic.leave', topic: 'x'.repeat(1_000) }))
+
+    expect((await closed).code).toBe(1009)
+    await done()
+  })
+
+  it('drops a client whose unsent backlog passes the ceiling, telling it to come back later', async () => {
+    // A ceiling below anything buffered, so the first frame the server sends finds it passed.
+    const { client, closed, received, done } = await connected({ maxBufferedBytes: -1 })
+    client.send(JSON.stringify({ t: 'topic.join', topic: 'thread/t1' }))
+
+    const { code, reason } = await closed
+    expect(code).toBe(1013)
+    expect(reason).toMatch(/unsent/)
+    expect(received).toEqual([])
+    await done()
+  })
+})
