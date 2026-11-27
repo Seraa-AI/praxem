@@ -52,6 +52,17 @@ need `since`/`migrate`, and the replay path needs a documented answer per case.
 
 ## Correctness gaps
 
+**Nothing pushes back on a producer faster than delivery.** Projections are
+recorded in the outbox and delivered as fast as the backplane and sockets
+allow, and the drain now yields to other work between passes so a burst
+cannot hold the event loop. But a producer that keeps outpacing delivery
+grows the outbox without bound, and every frame waits behind the backlog.
+Measured on one process (memory backplane): about 240k frames/s fanned out,
+with delivery p99 rising from ~75 ms to ~800 ms once writers saturate it. A
+bound needs a policy: refuse new mutations with `overloaded`, coalesce
+updates to the same record, or drop to invalidations. Each changes what a
+client sees, so none is the default yet.
+
 **A Redis idempotency outcome can outlive a failed commit if the process dies.**
 `complete` records the outcome inside the invocation's transaction, and when
 the commit fails the runtime releases it, so a retry executes instead of

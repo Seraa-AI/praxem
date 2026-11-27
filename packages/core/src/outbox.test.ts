@@ -117,4 +117,48 @@ describe('projection worker', () => {
     await expect(worker.drain()).resolves.toBe(250)
     expect(await outbox.pending()).toEqual([])
   })
+
+  it('lets other work run while it drains a backlog, rather than holding the loop', async () => {
+    const outbox = createMemoryOutbox()
+    await outbox.append(Array.from({ length: 2_000 }, (_, index) => record(`f${index}`)))
+    // The in-memory backplane never awaits I/O, so a drain that never yields
+    // runs entirely in microtasks.
+    const worker = createProjectionWorker({
+      outbox,
+      backplane: createMemoryBackplane(),
+      batchSize: 100,
+    })
+
+    let finished = false
+    const draining = worker.drain().then((count) => {
+      finished = true
+      return count
+    })
+    let ranDuring: boolean | undefined
+    setTimeout(() => (ranDuring = !finished), 0)
+
+    await expect(draining).resolves.toBe(2_000)
+    expect(ranDuring).toBe(true)
+  })
+})
+
+describe('memory outbox', () => {
+  it('reads the oldest records in order without copying the whole backlog', async () => {
+    const perRead = async (backlog: number) => {
+      const outbox = createMemoryOutbox()
+      await outbox.append(Array.from({ length: backlog }, (_, index) => record(`b${index}`)))
+      expect((await outbox.pending(3)).map((r) => r.id)).toEqual(['b0', 'b1', 'b2'])
+      let best = Infinity
+      for (let run = 0; run < 5; run++) {
+        const started = performance.now()
+        for (let read = 0; read < 50; read++) await outbox.pending(100)
+        best = Math.min(best, (performance.now() - started) / 50)
+      }
+      return best
+    }
+    const small = await perRead(1_000)
+    const large = await perRead(200_000)
+    // Copying the backlog made the larger read about two hundred times slower.
+    expect(large).toBeLessThan(Math.max(small, 0.002) * 20)
+  })
 })
