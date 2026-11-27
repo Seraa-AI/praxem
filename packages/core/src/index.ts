@@ -210,7 +210,7 @@ export type {
   StorageLifecycleContext,
 } from './noda'
 
-export { createHttpHandler, createRouteHandlers } from './http'
+export { DEFAULT_MAX_IN_FLIGHT, createHttpHandler, createRouteHandlers } from './http'
 export type { HttpHandlerOptions, RouteHandlers, RouteInput, WireChange } from './http'
 
 export { createMemoryTransactionRunner, noTransactions } from './transaction'
@@ -234,7 +234,12 @@ export type { ToolDescriptor, ToolsOptions } from './tools'
 export { selectResume } from './resume'
 export type { ResumeMode, ResumeRequest, ResumeResolution } from './resume'
 
-export { DEFAULT_MAX_HELD_FRAMES, Session, createSession } from './session'
+export {
+  DEFAULT_MAX_FRAMES_IN_FLIGHT,
+  DEFAULT_MAX_HELD_FRAMES,
+  Session,
+  createSession,
+} from './session'
 export type { SessionOptions } from './session'
 
 export { consoleSink, createLogger, silentSink } from './logger'
