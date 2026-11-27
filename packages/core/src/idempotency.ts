@@ -114,11 +114,30 @@ export function createMemoryIdempotencyStore(
 
   const claims = new Map<string, Claim>()
   let tokens = 0
+  /**
+   * Completed claims in the order they completed, so expiry reads only the
+   * front — what can have expired — rather than every claim on every call.
+   * Scanning them all made each keyed invocation cost more than the last for
+   * a whole TTL, and blocked the event loop for everyone while it did.
+   */
+  const finished: Array<{ key: string; at: number }> = []
+  let head = 0
 
   const expire = (): void => {
     const cutoff = now() - ttlMs
-    for (const [key, claim] of claims) {
-      if (claim.done && claim.at < cutoff) claims.delete(key)
+    while (head < finished.length) {
+      const oldest = finished[head]
+      if (!oldest || oldest.at >= cutoff) break
+      head++
+      // Only if this is still the completion it records: the key may have
+      // been claimed again since.
+      const claim = claims.get(oldest.key)
+      if (claim?.done && claim.at === oldest.at) claims.delete(oldest.key)
+    }
+    // Drop the consumed prefix once it is most of the array.
+    if (head > 1024 && head * 2 > finished.length) {
+      finished.splice(0, head)
+      head = 0
     }
   }
 
@@ -166,7 +185,9 @@ export function createMemoryIdempotencyStore(
       if (existing.done) return true
       if (existing.leaseUntil <= now()) return false
 
-      claims.set(key, { ...existing, result, done: true, at: now() })
+      const at = now()
+      claims.set(key, { ...existing, result, done: true, at })
+      finished.push({ key, at })
       return true
     },
 
