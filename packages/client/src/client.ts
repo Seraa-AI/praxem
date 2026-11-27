@@ -241,6 +241,8 @@ export class Client<A extends App<any>> {
       options.realtime.onFrame((frame) => this.applyFrame(frame))
       let opened = false
       options.realtime.onStatus((status) => {
+        // A join sent on a socket that went away will never be acknowledged.
+        if (status === 'closed') this.topicManager?.settle()
         if (status !== 'open') return
         // Anything published while the socket was down never arrived. The first
         // open has nothing to have missed; every later one might.
@@ -546,6 +548,11 @@ export class Client<A extends App<any>> {
       // an invalidation landed while it was in flight, so this membership is
       // already known to be out of date. An epoch that moved means `reset`
       // happened, and nothing in this response belongs in the cache at all.
+      // Subscribe, then read. A read that leaves before this list's join is
+      // acknowledged can miss a change made after the server read it and
+      // before the subscription started — and nothing would ever say so.
+      const joining = this.topicManager?.whenJoined(this.topics.collection(name))
+      if (joining) await joining
       const startedAt = this.cache.revisionOf(name)
       const epoch = this.cache.epoch
       const input = source.paginated ? withCursor(source.input, cursor) : source.input
@@ -834,6 +841,7 @@ export class Client<A extends App<any>> {
         break
       }
       case 'topic.ready': {
+        this.topicManager?.settle(frame.topic)
         // `expired` means this client's position no longer exists in the log,
         // so whatever it holds is a fragment of unknown shape. Discarding and
         // rebuilding from the replay is the only honest response — appending
@@ -864,6 +872,7 @@ export class Client<A extends App<any>> {
       case 'error':
         // Access to a topic was refused or revoked: what this client holds
         // for it may be exactly what it must no longer show.
+        if (frame.topic) this.topicManager?.settle(frame.topic)
         if (frame.topic && (frame.code === 'forbidden' || frame.code === 'unauthorized')) {
           this.forgetTopic(frame.topic)
         }

@@ -63,17 +63,13 @@ reconciliation (checking the domain write before trusting the outcome) or a
 store in the same database. Moving completion after the commit would only swap
 this for the opposite window: committed work with no recorded outcome.
 
-**Resource topics have no synchronization boundary.** Threads now have one: a
-join buffers live frames until the replay finishes, then flushes what the replay
-did not cover. Resources have no replay at all, so the HTTP-read-then-join
-handoff keeps its window — a mutation landing between the read and the join is
-missed, and versions make that self-healing on the _next_ update rather than
-recovered.
-
-The fix has the same shape as the thread one: on join, send the canonical
-snapshot and its version, then live projections after it, with `topic.ready`
-marking the boundary. Then a resource topic is a coherent live projection rather
-than a feed you have to have separately bootstrapped.
+**An unversioned record has no order between its snapshot and a live frame.**
+A resource join now sends the record's current value before `topic.ready`,
+inside the same buffered boundary threads use, and a list read waits for its
+topic's join to be acknowledged. So a write between a read and a subscription
+is no longer missed. Ordering the snapshot against a live frame that raced it
+relies on the client's version guard, so a resource with no version falls back
+to last-write-wins in that one window. Declare a version.
 → `docs/ideas/noda-client-runtime.md`
 
 **Resume from an expired cursor replays everything.** Correct — a silently wrong

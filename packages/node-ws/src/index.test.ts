@@ -195,7 +195,10 @@ describe('attachNodeSockets session revalidation', () => {
         await new Promise((resolve) => client.on('open', resolve))
         client.send(JSON.stringify({ t: 'topic.join', topic: 'resource/note/n1' }))
         await until(() => frames.some((frame) => frame['t'] === 'topic.ready'))
-        return { client, frames, closed }
+        // How many the join itself brought — its snapshot, then `topic.ready` —
+        // so a test waits for what comes after.
+        const joined = frames.length
+        return { client, frames, closed, joined }
       }),
     )
     const done = async () => {
@@ -237,7 +240,7 @@ describe('attachNodeSockets session revalidation', () => {
     await sockets.revalidate()
 
     const [ann] = clients
-    await until(() => (ann?.frames.length ?? 0) > 1)
+    await until(() => (ann?.frames.length ?? 0) > (ann?.joined ?? 0))
     expect(ann?.frames.at(-1)).toMatchObject({
       t: 'error',
       code: 'forbidden',
@@ -257,11 +260,11 @@ describe('attachNodeSockets session revalidation', () => {
     // Only Ann's sockets are re-checked; Bob's stay subscribed until someone asks.
     await instance.runtime.revalidateSessions({ userId: 'ann' })
     const [ann, bob] = clients
-    await until(() => (ann?.frames.length ?? 0) > 1)
+    await until(() => (ann?.frames.length ?? 0) > (ann?.joined ?? 0))
     await new Promise((r) => setTimeout(r, 20))
 
     expect(ann?.frames.at(-1)).toMatchObject({ t: 'error', code: 'forbidden' })
-    expect(bob?.frames.map((frame) => frame['t'])).toEqual(['topic.ready'])
+    expect(bob?.frames.map((frame) => frame['t'])).toEqual(['resource.updated', 'topic.ready'])
     await done()
   })
 })
