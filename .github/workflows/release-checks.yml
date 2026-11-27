@@ -1,0 +1,103 @@
+# What a pull request owes the release: a changeset saying what changed for a
+# consumer, and no accidental major. After Scrivr's PR checks, without the
+# Conventional Commits title rule — this repository titles PRs as sentences.
+name: Release checks
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+jobs:
+  changeset:
+    name: Changeset
+    runs-on: ubuntu-latest
+    # The version PR has consumed every changeset; a `no-release` PR changes no
+    # package. Keep this condition in step with the major check below.
+    if: |
+      github.head_ref != 'changeset-release/main' &&
+      !contains(github.event.pull_request.labels.*.name, 'no-release')
+    env:
+      DATABASE_URL: postgresql://noda:noda@127.0.0.1:5432/noda_unused
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history, so `changeset status --since` can diff.
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm changeset status --since=origin/main
+
+  no-unintended-major:
+    name: No unintended major
+    runs-on: ubuntu-latest
+    # A deliberate major opts in with the `major-release` label. On 0.x a
+    # major is 1.0.0, which should never happen by accident.
+    if: ${{ !contains(github.event.pull_request.labels.*.name, 'major-release') }}
+    env:
+      DATABASE_URL: postgresql://noda:noda@127.0.0.1:5432/noda_unused
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      # `changeset status` exits 1 where there is no plan to read — the version
+      # PR and `no-release` PRs — so this is skipped exactly where the job
+      # above is. Nothing is lost: no plan has no major in it.
+      - name: Release plan contains no major
+        if: |
+          github.head_ref != 'changeset-release/main' &&
+          !contains(github.event.pull_request.labels.*.name, 'no-release')
+        run: |
+          pnpm changeset status --since=origin/main --output=release-plan.json
+          node -e '
+            const plan = require("./release-plan.json")
+            const majors = plan.releases.filter((r) => r.type === "major")
+            if (majors.length === 0) process.exit(0)
+            console.error("Release plan bumps these packages to a new major:")
+            for (const r of majors) console.error(`  ${r.name} (${r.oldVersion} -> major)`)
+            console.error("\nIf that is intended, label the PR `major-release`.")
+            process.exit(1)
+          '
+
+      # The version PR carries no changesets — the bumps are already in
+      # package.json — so check those instead.
+      - name: Versioned packages stay on the same major
+        run: |
+          git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
+          node -e '
+            const { execSync } = require("child_process")
+            const fs = require("fs")
+            const base = "origin/${{ github.base_ref }}"
+            const files = execSync(`git diff --name-only ${base}...HEAD -- "packages/*/package.json"`)
+              .toString().split("\n").filter(Boolean)
+            const bad = []
+            for (const file of files) {
+              const next = JSON.parse(fs.readFileSync(file, "utf8"))
+              let prev
+              try {
+                prev = JSON.parse(execSync(`git show ${base}:${file}`).toString())
+              } catch {
+                continue // a new package
+              }
+              const major = (v) => Number(v.split(".")[0])
+              if (major(next.version) > major(prev.version)) {
+                bad.push(`  ${next.name}: ${prev.version} -> ${next.version}`)
+              }
+            }
+            if (bad.length === 0) process.exit(0)
+            console.error("These packages jump a major version:")
+            console.error(bad.join("\n"))
+            console.error("\nIf that is intended, label the PR `major-release`.")
+            process.exit(1)
+          '
