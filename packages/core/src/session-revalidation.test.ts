@@ -74,9 +74,10 @@ describe('revalidating a live session', () => {
     const { open, update, sharedWith } = build()
     const { session, frames } = open(alice)
     await session.handle({ t: 'topic.join', topic: 'resource/note/n1' })
+    // The join's snapshot is the first; the published update the second.
     await update()
     await settle()
-    expect(updates(frames)).toHaveLength(1)
+    expect(updates(frames)).toHaveLength(2)
 
     // The share is removed. Without revalidation the socket keeps receiving.
     sharedWith.get('n1')?.delete('alice')
@@ -90,7 +91,7 @@ describe('revalidating a live session', () => {
 
     await update()
     await settle()
-    expect(updates(frames)).toHaveLength(1)
+    expect(updates(frames)).toHaveLength(2)
   })
 
   it('treats a check that cannot answer as a refusal', async () => {
@@ -110,7 +111,7 @@ describe('revalidating a live session', () => {
     expect(await session.revalidate()).toEqual([])
     await update()
     await settle()
-    expect(updates(frames)).toHaveLength(1)
+    expect(updates(frames)).toHaveLength(2)
   })
 
   it('carries on as a new identity, checking every topic as that identity', async () => {
@@ -137,6 +138,7 @@ describe('revalidating a live session', () => {
     await joining
 
     expect(await revalidating).toEqual(['resource/note/n1'])
+    // No snapshot: by the time the join read the record, it was no longer shared.
     expect(frames.map((f) => f.t)).toEqual(['topic.ready', 'error'])
   })
 

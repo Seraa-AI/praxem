@@ -338,6 +338,8 @@ export function websocketTransport(
 export class TopicManager {
   private readonly counts = new Map<Topic, number>()
   private readonly cursors = new Map<Topic, string>()
+  /** Joins sent and not yet acknowledged, each with how to say it settled. */
+  private readonly pending = new Map<Topic, { settled: Promise<void>; settle: () => void }>()
 
   constructor(
     private readonly transport: RealtimeTransport,
@@ -374,8 +376,43 @@ export class TopicManager {
 
   private sendJoin(topic: Topic): void {
     this.onJoin?.(topic)
+    if (!this.pending.has(topic)) {
+      let settle = () => {}
+      const settled = new Promise<void>((resolve) => (settle = resolve))
+      this.pending.set(topic, { settled, settle })
+    }
     const cursor = this.cursors.get(topic)
     this.transport.send({ t: 'topic.join', topic, ...(cursor ? { cursor } : {}) })
+  }
+
+  /**
+   * The topic's join was acknowledged (`topic.ready`) or refused, or the
+   * socket it was sent on is gone. Whatever waited on it may proceed.
+   */
+  settle(topic?: Topic): void {
+    const topics = topic === undefined ? [...this.pending.keys()] : [topic]
+    for (const each of topics) {
+      this.pending.get(each)?.settle()
+      this.pending.delete(each)
+    }
+  }
+
+  /**
+   * A promise for a join in flight for `topic` to settle, within `timeoutMs`
+   * so a lost acknowledgement delays a read rather than stalling it — or
+   * `undefined` when there is none, so a caller with nothing to wait for does
+   * not wait a tick for nothing.
+   */
+  whenJoined(topic: Topic, timeoutMs = 3_000): Promise<void> | undefined {
+    const join = this.pending.get(topic)
+    if (!join) return undefined
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, timeoutMs)
+      void join.settled.then(() => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
   }
 
   /** Remember how far a topic has been consumed, so a reconnect resumes there. */

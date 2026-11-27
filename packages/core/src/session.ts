@@ -365,10 +365,42 @@ export class Session {
    * a silently wrong offset is worse than a re-send, because the client believes
    * it has a complete thread when it has a fragment.
    */
+  /**
+   * A record's current value, sent before `topic.ready`.
+   *
+   * A client reads a record over HTTP and joins its topic over the socket. A
+   * write that lands after the read and before the subscription reaches
+   * neither, and the client would show the old value until something else
+   * changed it. Sending the value from inside the join closes that window:
+   * the subscription is already live, live frames are held until this has
+   * gone out, and the client's version guard drops whichever of the two is
+   * older. Read as the joiner, so it is exactly what they may see.
+   */
+  private async snapshot(ref: { type: string; id: string }): Promise<void> {
+    const { resources } = await this.options.runtime.resolve(ref.type, [ref.id], {
+      principal: this.principal,
+    })
+    for (const envelope of resources) {
+      if (envelope.id !== ref.id) continue
+      this.options.send({
+        t: 'resource.updated',
+        resource: { type: envelope.type, id: envelope.id },
+        data: envelope.data,
+        ...spreadIf('version', envelope.version),
+      })
+    }
+  }
+
   private async replay(
     topic: Topic,
     cursor?: string,
   ): Promise<{ cursor?: string | undefined; mode?: ResumeMode | undefined }> {
+    const resource = this.options.runtime.topics.resourceOf(topic)
+    if (resource) {
+      await this.snapshot(resource)
+      return {}
+    }
+
     const threadId = this.options.runtime.topics.threadIdOf(topic)
     if (!threadId) return {}
 
