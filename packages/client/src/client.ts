@@ -150,6 +150,8 @@ export class Client<A extends App<any>> {
     Set<(event: ThreadEvent, cursor: string) => void>
   >()
 
+  private readonly collectionReads = new Map<string, Promise<unknown[]>>()
+
   constructor(private readonly options: ClientOptions) {
     this.topics = options.topics ?? defaultTopicScheme
     this.actions = this.actionProxy()
@@ -403,7 +405,19 @@ export class Client<A extends App<any>> {
    * Registering the source is what lets `collection.invalidated` refetch.
    */
   collection<T>(name: string, source: CollectionSource<T>): CollectionHandle<T> {
-    const refetch = async (): Promise<T[]> => {
+    // Every handle for one name shares its in-flight read: two components
+    // mounting the same list send one request, not one each.
+    const refetch = (): Promise<T[]> => {
+      const inFlight = this.collectionReads.get(name)
+      if (inFlight) return inFlight as Promise<T[]>
+      const request = read().finally(() => {
+        if (this.collectionReads.get(name) === request) this.collectionReads.delete(name)
+      })
+      this.collectionReads.set(name, request)
+      return request
+    }
+
+    const read = async (): Promise<T[]> => {
       // Captured before the request leaves: if an invalidation lands while it
       // is in flight, this response describes a membership that is already
       // known to be out of date and must not mark the collection fresh.
