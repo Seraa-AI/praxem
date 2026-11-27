@@ -53,6 +53,17 @@ need `since`/`migrate`, and the replay path needs a documented answer per case.
 
 ## Correctness gaps
 
+**A Redis idempotency outcome can outlive a failed commit if the process dies.**
+`complete` records the outcome inside the invocation's transaction, and when
+the commit fails the runtime releases it, so a retry executes instead of
+replaying rolled-back work. A store that joins the transaction (`tx` on
+`complete`, such as a Postgres one) has no window at all. Redis cannot join it,
+so a process that dies between the failed commit and the release leaves an
+outcome for work that never committed, until the TTL expires. Closing it needs
+reconciliation (checking the domain write before trusting the outcome) or a
+store in the same database. Moving completion after the commit would only swap
+this for the opposite window: committed work with no recorded outcome.
+
 **Resource topics have no synchronization boundary.** Threads now have one: a
 join buffers live frames until the replay finishes, then flushes what the replay
 did not cover. Resources have no replay at all, so the HTTP-read-then-join

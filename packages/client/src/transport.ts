@@ -339,7 +339,11 @@ export class TopicManager {
   private readonly counts = new Map<Topic, number>()
   private readonly cursors = new Map<Topic, string>()
 
-  constructor(private readonly transport: RealtimeTransport) {}
+  constructor(
+    private readonly transport: RealtimeTransport,
+    /** Told of every join as it is sent, so a caller can mark what replays next. */
+    private readonly onJoin?: (topic: Topic) => void,
+  ) {}
 
   /**
    * Membership is state, not a message queue. While the socket is down a join
@@ -369,6 +373,7 @@ export class TopicManager {
   }
 
   private sendJoin(topic: Topic): void {
+    this.onJoin?.(topic)
     const cursor = this.cursors.get(topic)
     this.transport.send({ t: 'topic.join', topic, ...(cursor ? { cursor } : {}) })
   }
