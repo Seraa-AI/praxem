@@ -31,6 +31,8 @@ function client() {
   return { instance, push, errors }
 }
 
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+
 const revoked = (topic: string): ServerFrame => ({
   t: 'error',
   code: 'forbidden',
@@ -73,14 +75,20 @@ describe('a revoked topic', () => {
     expect(notes.get()).toBeUndefined()
   })
 
-  it('drops the thread it carried', () => {
+  it('drops the thread it carried', async () => {
     const { instance, push } = client()
     push({
       t: 'thread.event',
       threadId: 't1',
       event: { type: 'message.started', messageId: 'm1', role: 'user' },
     })
+    // Thread frames apply through a queue; wait for the message to be there,
+    // or the assertion below would pass on a thread that never held anything.
+    await settle()
+    expect(instance.thread('t1').state().messages).toHaveLength(1)
+
     push(revoked('thread/t1'))
+    await settle()
     expect(instance.thread('t1').state().messages).toEqual([])
   })
 
