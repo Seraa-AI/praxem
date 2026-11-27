@@ -27,7 +27,7 @@ function TodoDetailPage() {
 
   // Steps of this Todo, and the Todo it is a step of. Both are ordinary reads —
   // there is no "load the tree" call, only two small questions.
-  const steps = useCollection<Todo>(`todos.children:${todoId}`, {
+  const steps = useCollection(`todos.children:${todoId}`, {
     action: 'todos.list',
     input: { parentId: todoId },
   })

@@ -29,6 +29,7 @@ const todos = definePlugin({
   actions: (action) => ({
     list: action({
       effect: 'read',
+      output: z.array(TodoSchema),
       returns: 'todo',
       execute: (_input, ctx) => ctx.store.todos.list(),
     }),

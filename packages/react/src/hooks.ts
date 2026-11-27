@@ -113,6 +113,30 @@ export interface UseCollectionResult<T> {
   isPending: boolean
   error: Error | undefined
   refetch: () => Promise<void>
+  /** Read the next page and append it. Paginated collections only. */
+  fetchMore: () => Promise<void>
+  /** Whether a paginated collection has a page after the ones it holds. */
+  hasMore: boolean
+  /** A `fetchMore` is in flight. */
+  isFetchingMore: boolean
+}
+
+/**
+ * When a mounted collection reads from the server.
+ *
+ * - `cache-and-network` (default): show what the cache holds and read on mount.
+ * - `cache-first`: read on mount only when the cache holds nothing for it.
+ * - `cache-only`: never read; show what the cache holds, if anything.
+ *
+ * All three read again when the server invalidates the collection, except
+ * `cache-only`, which never reads. There is no `network-only`: the cache is
+ * canonical — what a read returns is what it stores — so showing the cache
+ * while reading is already showing the network's last answer.
+ */
+export type FetchPolicy = 'cache-and-network' | 'cache-first' | 'cache-only'
+
+export interface UseCollectionOptions {
+  fetchPolicy?: FetchPolicy
 }
 
 /**
@@ -122,14 +146,17 @@ export interface UseCollectionResult<T> {
 export function useCollection<T>(
   name: string,
   source: CollectionSource<T>,
+  options: UseCollectionOptions = {},
 ): UseCollectionResult<T> {
   const client = useNodaClient()
   const sourceRef = useRef(source)
   sourceRef.current = source
+  const fetchPolicy = options.fetchPolicy ?? 'cache-and-network'
 
   const handle = useMemo(() => client.collection<T>(name, sourceRef.current), [client, name])
   const [error, setError] = useState<Error | undefined>(undefined)
-  const [isLoading, setIsLoading] = useState(true)
+  const [isLoading, setIsLoading] = useState(fetchPolicy !== 'cache-only')
+  const [isFetchingMore, setIsFetchingMore] = useState(false)
 
   const refetch = useCallback(async () => {
     setIsLoading(true)
@@ -140,6 +167,18 @@ export function useCollection<T>(
       setError(caught instanceof Error ? caught : new Error(String(caught)))
     } finally {
       setIsLoading(false)
+    }
+  }, [handle])
+
+  const fetchMore = useCallback(async () => {
+    setIsFetchingMore(true)
+    try {
+      await handle.fetchMore()
+      setError(undefined)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught : new Error(String(caught)))
+    } finally {
+      setIsFetchingMore(false)
     }
   }, [handle])
 
@@ -157,10 +196,20 @@ export function useCollection<T>(
     () => handle.isStale(),
     () => true,
   )
+  const hasMore = useSyncExternalStore(
+    subscribe,
+    () => handle.hasMore(),
+    () => false,
+  )
 
   useEffect(() => {
+    if (fetchPolicy === 'cache-only') return
+    if (fetchPolicy === 'cache-first' && handle.get() !== undefined) {
+      setIsLoading(false)
+      return
+    }
     void refetch()
-  }, [refetch])
+  }, [refetch, handle, fetchPolicy])
 
   // Invalidation is the server saying "membership may have changed" — answer it
   // with a canonical read rather than guessing locally (idea doc §14).
@@ -168,8 +217,9 @@ export function useCollection<T>(
   // that turns one broken endpoint into an unbounded request loop. The next
   // invalidation, or an explicit refetch(), tries again.
   useEffect(() => {
+    if (fetchPolicy === 'cache-only') return
     if (isStale && !isLoading && !error) void refetch()
-  }, [isStale, isLoading, error, refetch])
+  }, [isStale, isLoading, error, refetch, fetchPolicy])
 
   return {
     data,
@@ -179,6 +229,9 @@ export function useCollection<T>(
     isPending: data !== undefined && (isLoading || isStale),
     error,
     refetch,
+    fetchMore,
+    hasMore,
+    isFetchingMore,
   }
 }
 
