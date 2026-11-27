@@ -63,6 +63,13 @@ bound needs a policy: refuse new mutations with `overloaded`, coalesce
 updates to the same record, or drop to invalidations. Each changes what a
 client sees, so none is the default yet.
 
+**The client's thread reducer copies the message list per event.** Each event
+replaces the thread's `messages` array, so its cost grows with the thread.
+Measured: 5,000 streamed deltas cost 0.5 µs each in a 10-message thread and
+8 µs each in a 5,000-message one, 41 ms in total. A model streams tens of
+tokens a second, so this is not worth a persistent data structure yet.
+Revisit if a client holds threads of tens of thousands of messages.
+
 **A Redis idempotency outcome can outlive a failed commit if the process dies.**
 `complete` records the outcome inside the invocation's transaction, and when
 the commit fails the runtime releases it, so a retry executes instead of

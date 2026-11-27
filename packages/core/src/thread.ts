@@ -43,9 +43,15 @@ export interface ThreadStore {
   /** Append one event and return its cursor. */
   append(threadId: string, event: ThreadEvent, lease?: TurnLease): Promise<Cursor>
   /** Replay events after `cursor` — how reconnect recovers missed parts (brief §14). */
+  /**
+   * Events after `cursor`, oldest first, at most `limit` of them. A store may
+   * return fewer — a replay asks again from the last cursor until a page comes
+   * back short — so one that ignores `limit` is slower, not wrong.
+   */
   readFrom(
     threadId: string,
     cursor?: Cursor,
+    limit?: number,
   ): Promise<Array<{ cursor: Cursor; event: ThreadEvent }>>
   /**
    * What a resuming client can be told, without reading the log to find out.

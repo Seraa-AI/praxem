@@ -148,11 +148,14 @@ export function createRedisThreadStore(
       return String(sequence)
     },
 
-    async readFrom(threadId, cursor) {
+    async readFrom(threadId, cursor, limit) {
       // `(` makes the range exclusive, so a client resuming from a cursor is
       // not re-sent the event it already applied.
       const from = cursor === undefined ? '-' : `(${cursor}-0`
-      const entries = await client.xrange(log(threadId), from, '+')
+      const entries =
+        limit === undefined
+          ? await client.xrange(log(threadId), from, '+')
+          : await client.xrange(log(threadId), from, '+', 'COUNT', limit)
 
       return entries.map(([id, fields]) => ({
         cursor: cursorOf(id),

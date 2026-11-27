@@ -90,6 +90,20 @@ describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis thread store', () => 
     expect(after[0]?.event).toMatchObject({ messageId: 'msg_2' })
   })
 
+  it('reads a page at a time, from a cursor', async () => {
+    const threads = store()
+    for (let i = 0; i < 5; i++) {
+      await threads.append('thread_page', { type: 'message.completed', messageId: `msg_${i}` })
+    }
+
+    expect((await threads.readFrom('thread_page', undefined, 2)).map((e) => e.cursor)).toEqual([
+      '1',
+      '2',
+    ])
+    expect((await threads.readFrom('thread_page', '2', 2)).map((e) => e.cursor)).toEqual(['3', '4'])
+    expect((await threads.readFrom('thread_page', '4', 2)).map((e) => e.cursor)).toEqual(['5'])
+  })
+
   it('answers resume without reading the log', async () => {
     const threads = store()
     expect(await threads.describeResume('thread_empty')).toEqual({
