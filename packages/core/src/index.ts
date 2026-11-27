@@ -64,6 +64,25 @@ export type {
   StoreFactory,
 } from './plugin'
 
+export {
+  ExtensionError,
+  definePluginExtension,
+  projectExtensions,
+  validateExtensions,
+} from './extension'
+export type {
+  AnyExtension,
+  Extension,
+  ExtensionAttachment,
+  ExtensionDefinition,
+  ExtensionHost,
+  ExtensionProjection,
+  ExtensionTarget,
+  ExtensionTargetOf,
+  JsonValue,
+  ProjectExtensionsOptions,
+} from './extension'
+
 export { defineService } from './service'
 export type { AnyService, Service, ServiceDefinition, ServiceKind, ServiceRecord } from './service'
 
@@ -96,7 +115,14 @@ export type {
 
 // Stores and change tracking (brief §9)
 export { BOUND, ChangeSet, boundStoreOf, resourceStore, trackStores } from './store'
-export type { BoundStore, Change, ResourceStore, StoreRecord, StoreRegistry } from './store'
+export type {
+  BoundResourceStore,
+  BoundStore,
+  Change,
+  ResourceStore,
+  StoreRecord,
+  StoreRegistry,
+} from './store'
 
 // Threads (brief §6)
 export { nullThreadWriter } from './thread'

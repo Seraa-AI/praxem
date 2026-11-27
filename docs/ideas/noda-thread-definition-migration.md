@@ -92,12 +92,12 @@ The target shape is:
 
 ```ts
 const todos = definePlugin({
-  id: "todos",
+  id: 'todos',
 
   resources: (resource) => ({
     todo: resource({
       schema: TodoSchema,
-      key: "id",
+      key: 'id',
     }),
   }),
 
@@ -109,23 +109,21 @@ const todos = definePlugin({
 
   actions: (action) => {
     const execute = action({
-      thread: "required",
+      thread: 'required',
 
       async execute(input, ctx) {
-        await ctx.thread.write(
-          progress({ /* ... */ }),
-        );
+        await ctx.thread.write(progress({/* ... */}))
 
         // Domain work.
       },
-    });
+    })
 
-    return { execute };
+    return { execute }
   },
 
   threads: (thread, plugin) => ({
     execution: thread({
-      describe: "Work performed to execute a Todo.",
+      describe: 'Work performed to execute a Todo.',
 
       input: z.object({
         todo: resourceRef(plugin.resources.todo),
@@ -133,18 +131,14 @@ const todos = definePlugin({
 
       subject: ({ input }) => [input.todo],
 
-      parts: [
-        plugin.parts.progress,
-        plugin.parts.result,
-        plugin.parts.failure,
-      ],
+      parts: [plugin.parts.progress, plugin.parts.result, plugin.parts.failure],
 
       start: plugin.actions.execute,
 
       access: todoExecutionThreadAccess,
     }),
   }),
-});
+})
 ```
 
 This exact syntax is provisional. Its ordering is intentional:
@@ -166,23 +160,20 @@ The Thread factory runs after the other registries are constructed, so it can re
 The first version should remain small:
 
 ```ts
-interface ThreadDefinition<
-  InputSchema extends StandardSchema,
-  StartAction extends Action,
-> {
-  readonly kind: "thread-definition";
-  readonly id: string;
-  readonly input: InputSchema;
-  readonly describe?: string;
-  readonly start: StartAction;
+interface ThreadDefinition<InputSchema extends StandardSchema, StartAction extends Action> {
+  readonly kind: 'thread-definition'
+  readonly id: string
+  readonly input: InputSchema
+  readonly describe?: string
+  readonly start: StartAction
 
   subject?(context: {
-    input: InferInput<InputSchema>;
-    principal: Principal;
-  }): ResourceRef | readonly ResourceRef[];
+    input: InferInput<InputSchema>
+    principal: Principal
+  }): ResourceRef | readonly ResourceRef[]
 
-  readonly parts?: readonly Part[];
-  readonly access: ThreadAccessPolicy;
+  readonly parts?: readonly Part[]
+  readonly access: ThreadAccessPolicy
 }
 ```
 
@@ -242,25 +233,19 @@ The current Thread model contains only identity, organization, title, and creati
 
 ```ts
 interface Thread {
-  id: string;
-  definitionId: string;
-  orgId: string;
-  createdBy?: string;
-  title?: string;
+  id: string
+  definitionId: string
+  orgId: string
+  createdBy?: string
+  title?: string
 
-  subjectRefs: ResourceRef[];
-  rootInvocationId?: string;
+  subjectRefs: ResourceRef[]
+  rootInvocationId?: string
 
-  status:
-    | "starting"
-    | "active"
-    | "waiting"
-    | "completed"
-    | "failed"
-    | "cancelled";
+  status: 'starting' | 'active' | 'waiting' | 'completed' | 'failed' | 'cancelled'
 
-  createdAt: string;
-  updatedAt: string;
+  createdAt: string
+  updatedAt: string
 }
 ```
 
@@ -284,24 +269,21 @@ Server-side:
 const thread = await runtime.threads.start(
   todos.threads.execution,
   {
-    todo: todos.resources.todo.ref("todo_42"),
+    todo: todos.resources.todo.ref('todo_42'),
   },
   { principal },
-);
+)
 ```
 
 Client-side:
 
 ```ts
-const thread = await client.threads.start(
-  "todos.execution",
-  {
-    todo: {
-      type: "todo",
-      id: "todo_42",
-    },
+const thread = await client.threads.start('todos.execution', {
+  todo: {
+    type: 'todo',
+    id: 'todo_42',
   },
-);
+})
 ```
 
 The typed client should expose the namespaced proxy form when the app type is known:
@@ -309,7 +291,7 @@ The typed client should expose the namespaced proxy form when the app type is kn
 ```ts
 const thread = await client.threads.todos.execution.start({
   todo: todo.ref,
-});
+})
 ```
 
 Starting performs one runtime operation:
@@ -370,10 +352,7 @@ That treats a Thread as a composable service. The corrected model should express
 Three modes are sufficient:
 
 ```ts
-type ActionThreadRequirement =
-  | "none"
-  | "optional"
-  | "required";
+type ActionThreadRequirement = 'none' | 'optional' | 'required'
 ```
 
 ### `none`
@@ -448,7 +427,7 @@ thread({
   messages: {
     action: actions.respondToExecution,
   },
-});
+})
 ```
 
 Or to an application-provided agent capability which itself invokes Actions.
@@ -469,7 +448,7 @@ A Thread definition points to the Action that starts its work. It does not conta
 ```ts
 thread({
   start: actions.reviewContract,
-});
+})
 ```
 
 The Action may invoke other Actions:
@@ -477,11 +456,11 @@ The Action may invoke other Actions:
 ```ts
 const reviewContract = action({
   async execute(input, ctx) {
-    const extraction = await ctx.invoke(actions.extract, input);
-    const classification = await ctx.invoke(actions.classify, extraction);
-    return ctx.invoke(actions.finalize, classification);
+    const extraction = await ctx.invoke(actions.extract, input)
+    const classification = await ctx.invoke(actions.classify, extraction)
+    return ctx.invoke(actions.finalize, classification)
   },
-});
+})
 ```
 
 The Thread observes the causal invocation tree. It does not own or duplicate that orchestration.
@@ -609,10 +588,10 @@ The Todo page starts work with:
 
 ```ts
 const thread = await client.threads.todosV2.execution.start({
-  todo: { type: "todo", id: todo.id },
-});
+  todo: { type: 'todo', id: todo.id },
+})
 
-navigate(`/threads/${thread.id}`);
+navigate(`/threads/${thread.id}`)
 ```
 
 Or renders the returned Thread inline.
@@ -799,8 +778,8 @@ The final Todo experience should read:
 
 ```ts
 const execution = await client.threads.todosV2.execution.start({
-  todo: Todo.ref("todo_42"),
-});
+  todo: Todo.ref('todo_42'),
+})
 ```
 
 The plugin declares that `todosV2.execution` is interactive work on a Todo, started by the `execute` Action and represented by Todo Parts.
@@ -808,4 +787,3 @@ The plugin declares that `todosV2.execution` is interactive work on a Todo, star
 Noda owns Thread identity, creation, authorization, causal context, invocation attachment, persistence, ordering, replay, cancellation, and delivery.
 
 Actions continue to orchestrate Actions. Threads make that work observable and interactive. No Workflow concept is required.
-

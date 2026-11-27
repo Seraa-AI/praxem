@@ -1,4 +1,5 @@
 import type { ActionContext, ContextProvider } from './context'
+import type { ExtensionAttachment } from './extension'
 import { spreadIf } from './optional'
 import type { Middleware } from './middleware'
 import type { InferIn, InferOut, StandardSchemaV1 } from './schema'
@@ -63,6 +64,11 @@ export interface ActionDefinition<
    * anything broader belongs on the plugin, where it cannot be forgotten.
    */
   use?: readonly Middleware<Facilities>[]
+  /**
+   * Typed metadata for this action, from extensions that support `'action'`.
+   * Carried and validated by Noda, interpreted by whoever defined it.
+   */
+  extensions?: readonly ExtensionAttachment<'action'>[]
   execute: (input: ActionInput<In>, ctx: ActionContext<Facilities>) => Result | Promise<Result>
 }
 

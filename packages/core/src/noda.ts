@@ -2,6 +2,8 @@ import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import { spreadIf } from './optional'
 import type { Backplane } from './backplane'
 import type { Principal, PrincipalResolver } from './context'
+import { assertExtensionHosts, extensionSites, pendingExtensionValidation } from './extension'
+import type { ExtensionHost } from './extension'
 import { createRouteHandlers } from './http'
 import type { HttpHandlerOptions, RouteHandlers } from './http'
 import { createMemoryIdempotencyStore } from './idempotency'
@@ -130,6 +132,13 @@ export interface NodaOptions {
    * applications side by side.
    */
   singleton?: string | false
+  /**
+   * The extensions this process can honour. An app attaching an extension
+   * declared `requiresHost` fails construction unless a host for it is listed
+   * here — before any route exists, rather than serving requests with the rule
+   * that extension carries silently absent.
+   */
+  extensionHosts?: readonly ExtensionHost[]
 }
 
 /**
@@ -353,6 +362,7 @@ export function createNoda(options: NodaOptions): Noda {
     })
   }
   const log = createLogger(sink)
+  assertExtensionHosts(extensionSites(options.app), options.extensionHosts ?? [])
   const storage = options.storage ?? memoryStorage()
 
   if (!options.storage) {
@@ -543,6 +553,13 @@ export function createNoda(options: NodaOptions): Noda {
 
     startPromise = (async () => {
       try {
+        // Before anything opens: an extension payload whose schema is async
+        // could not be checked at definePlugin, and must be before the first
+        // request can read it. Only awaited when there is something to await,
+        // so storage still starts in the same turn as `start()`.
+        const validating = pendingExtensionValidation(options.app)
+        if (validating) await validating
+
         // Framework ports first: a plugin's hook may use a store, and a store
         // that is not connected yet would fail it for no reason it can see.
         storageStartPromise ??= Promise.resolve(

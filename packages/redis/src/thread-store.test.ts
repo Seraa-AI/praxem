@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { compareCursors } from '@noda/protocol'
-import { connect, keyspace, type RedisClient } from './client'
+import { connect, keyspace, type IoRedis } from './client'
 import { createRedisThreadStore } from './thread-store'
 
 /**
@@ -11,7 +11,7 @@ import { createRedisThreadStore } from './thread-store'
  */
 const url = process.env.NODA_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379'
 
-let client: RedisClient
+let client: IoRedis
 let reachable = false
 
 beforeAll(async () => {

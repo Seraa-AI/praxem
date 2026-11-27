@@ -3,13 +3,13 @@ import { EventEmitter } from 'node:events'
 import type { ServerFrame } from '@noda/protocol'
 import type { BackplaneMessage } from '@noda/core'
 import { createRedisBackplane } from './backplane'
-import { connect, keyspace, type RedisClient } from './client'
+import { connect, keyspace, type IoRedis } from './client'
 
 const url = process.env.NODA_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379'
 
-let publisher: RedisClient
-let subscriber: RedisClient
-const opened: RedisClient[] = []
+let publisher: IoRedis
+let subscriber: IoRedis
+const opened: IoRedis[] = []
 
 beforeAll(async () => {
   const one = connect(url)
@@ -54,8 +54,8 @@ it('makes every local subscriber wait for the shared Redis subscription', async 
   const fakeSubscriber = Object.assign(new EventEmitter(), {
     subscribe: vi.fn(() => subscribed),
     unsubscribe: vi.fn(async () => 0),
-  }) as unknown as RedisClient
-  const fakePublisher = { publish: vi.fn(async () => 1) } as unknown as RedisClient
+  }) as unknown as IoRedis
+  const fakePublisher = { publish: vi.fn(async () => 1) } as unknown as IoRedis
   const plane = createRedisBackplane(fakePublisher, fakeSubscriber, {
     key: keyspace('shared-readiness'),
   })
@@ -87,8 +87,8 @@ it('cleans up every waiter when the shared Redis subscription fails', async () =
       .mockImplementationOnce(() => failed)
       .mockResolvedValue(1),
     unsubscribe: vi.fn(async () => 0),
-  }) as unknown as RedisClient
-  const fakePublisher = { publish: vi.fn(async () => 1) } as unknown as RedisClient
+  }) as unknown as IoRedis
+  const fakePublisher = { publish: vi.fn(async () => 1) } as unknown as IoRedis
   const plane = createRedisBackplane(fakePublisher, fakeSubscriber, {
     key: keyspace('failed-shared-readiness'),
   })

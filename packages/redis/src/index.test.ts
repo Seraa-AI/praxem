@@ -14,6 +14,16 @@ describe('redis storage', () => {
     await connection.client.quit()
   })
 
+  it('refuses a supplied object that is not an ioredis client', () => {
+    const notAClient = {
+      status: 'ready',
+      connect: async () => undefined,
+      quit: async () => 'OK',
+      disconnect: () => undefined,
+    }
+    expect(() => connect(notAClient)).toThrow('needs an ioredis 5 or 6 client')
+  })
+
   it('runs in memory when asked for nothing', async () => {
     const storage = redis(null)
 

@@ -111,7 +111,7 @@ mid-compaction therefore leaves a detectable orphaned `start` rather than an
 
 That second discipline generalizes directly to the compression redesign's
 requirement to resume parent finalization after a crash. Record the phase, close
-it last, and a crash becomes *detectable* rather than *ambiguous* — the same
+it last, and a crash becomes _detectable_ rather than _ambiguous_ — the same
 instinct as "guessing is worse than asking."
 
 ### 2.3 Capability seams: definition, provider, consumer
@@ -174,12 +174,12 @@ confirmation as a design decision of this kind can get.
 ### 2.7 Workflow: dsh corroborates the refusal
 
 This looked like a counterexample and is not. dsh ships a `workflow/` package,
-but it is a *dynamic-workflow capability family* that runs **model-authored**
+but it is a _dynamic-workflow capability family_ that runs **model-authored**
 orchestration over subagents, exposed to the model through `ctx.tools`, and
 explicitly not part of the agent-loop spine. It is not domain orchestration.
 
-So the position in the thread definition migration — *Actions orchestrate
-Actions; no Workflow abstraction* — is not contradicted by the largest agent
+So the position in the thread definition migration — _Actions orchestrate
+Actions; no Workflow abstraction_ — is not contradicted by the largest agent
 harness in the world. It is corroborated: they kept workflow optional, off the
 spine, and consumer-facing.
 
@@ -229,12 +229,12 @@ or test isolation needs registrations that unwind.
 
 Two cheap, two structural.
 
-| | Action | Why now |
-|---|---|---|
-| Cheap | Assert the invisible-write invariant in development mode | The bug class is only caught by review today |
-| Cheap | Add `runtime.describe()` for the composed graph and middleware order | Middleware ordering is currently undebuggable |
-| Structural | Adopt the seam rule before writing more adapters | Prevents the adapter surface the adoption note fears |
-| Structural | Resolve compression-versus-executor in the docs | Phase 3 otherwise commits to building a durable executor by default |
+|            | Action                                                               | Why now                                                             |
+| ---------- | -------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Cheap      | Assert the invisible-write invariant in development mode             | The bug class is only caught by review today                        |
+| Cheap      | Add `runtime.describe()` for the composed graph and middleware order | Middleware ordering is currently undebuggable                       |
+| Structural | Adopt the seam rule before writing more adapters                     | Prevents the adapter surface the adoption note fears                |
+| Structural | Resolve compression-versus-executor in the docs                      | Phase 3 otherwise commits to building a durable executor by default |
 
 ---
 

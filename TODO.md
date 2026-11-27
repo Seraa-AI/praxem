@@ -296,6 +296,12 @@ would be hardest to see. This probably deserves to be one internal primitive —
 a _projection boundary_ — that each subsystem uses rather than reimplements. Not
 something plugin authors see; something runtime maintainers can point at.
 
+**Plugin extensions, steps 4–6.** Metadata, validation and public projection
+are in core. Still open: server bindings and host adapters that contribute
+middleware and lifecycle hooks through `ExtensionHost` (step 5), extension
+contract versions for persisted or client-bound payloads, and the Seraa
+integration adapter itself. → `docs/ideas/noda-plugin-extensions.md`
+
 ## Ergonomics and hygiene
 
 - `_types` is a phantom field that reads as a real one. Brand it, or it will be
@@ -314,8 +320,6 @@ something plugin authors see; something runtime maintainers can point at.
 - `npm login`, and claim the `@noda` scope (claiming is free and separate from
   publishing).
 - Versions are `0.0.0` across all six packages — `@noda/redis` joined them.
-- `repository` points at `github.com/LanteiRaph/noda`; the remote is
-  `github.com/Seraa-AI/noda`. One of the two is wrong.
 - The copyright holder in `NOTICE` reads "The Noda Authors" — replace with a
   person or a company if this is going commercial.
 - Publish with `pnpm publish` rather than `npm publish`, or `workspace:*` deps

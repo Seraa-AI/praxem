@@ -8,11 +8,12 @@
   "scripts": {
     "build": "turbo run build",
     "dev": "turbo run dev",
-    "lint": "turbo run lint",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "clean": "turbo run clean && rm -rf node_modules",
-    "format": "prettier --write \"**/*.{ts,tsx,md,json}\""
+    "format": "prettier --write \"**/*.{ts,tsx,md,json}\"",
+    "format:check": "prettier --check \"**/*.{ts,tsx,md,json}\"",
+    "check:packages": "sh scripts/check-packages.sh"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
@@ -26,7 +27,9 @@
   "devDependencies": {
     "prettier": "^3.4.2",
     "turbo": "^2.3.3",
-    "typescript": "^5.7.2"
+    "typescript": "^5.7.2",
+    "publint": "^0.3.0",
+    "@arethetypeswrong/cli": "^0.18.5"
   },
   "license": "Apache-2.0"
 }
