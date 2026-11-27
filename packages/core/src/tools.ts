@@ -15,7 +15,7 @@ import type { Principal } from './context'
  *
  * ```ts
  * Object.fromEntries(
- *   runtime.tools({ principal, thread }).map((t) => [
+ *   (await runtime.tools({ principal, thread })).map((t) => [
  *     t.name,
  *     tool({ description: t.describe, inputSchema: t.input, execute: t.call }),
  *   ]),
@@ -42,7 +42,7 @@ export interface ToolDescriptor {
   effect: ActionEffect
   input: StandardSchemaV1 | undefined
   output: StandardSchemaV1 | undefined
-  /** Invoke it. Same path, same rules, as any other caller. */
+  /** Invoke it, as the `'agent'` surface. Same path, same rules, as any other caller. */
   call: (input: unknown) => Promise<unknown>
 }
 
@@ -51,7 +51,10 @@ export interface ToolsOptions {
   /** Bind calls to a thread so their parts land in the conversation. */
   thread?: { threadId: string; messageId: string }
   /**
-   * Narrow what the model may reach.
+   * Narrow what the model may reach, after the guards have.
+   *
+   * The guards already removed every action this principal may not call as an
+   * agent; this is for narrowing further by task, not for authorization.
    *
    * Every action being callable by default would make "add an action" mean
    * "widen what an agent can do", which is not a decision a plugin author is

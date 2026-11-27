@@ -96,6 +96,9 @@ export type {
   ScopedMiddleware,
 } from './middleware'
 
+// Guards (whether a caller may reach an action at all, before any of it runs)
+export type { Guard, GuardContext, Surface } from './guard'
+
 // Context composition (brief §4). Inference is NOT here — it is injected by the
 // app through `createContextProvider`, so core never depends on a model stack.
 export { baseContext, composeActionContext, createContextProvider, threadContext } from './context'
@@ -176,6 +179,7 @@ export {
 } from './runtime'
 export type {
   ActionManifestEntry,
+  CanOptions,
   InvokeOptions,
   InvokeResult,
   ResourceEnvelope,

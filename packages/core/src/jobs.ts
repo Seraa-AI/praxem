@@ -1,5 +1,6 @@
 import type { Action, ActionInputOf } from './action'
 import type { Principal, TraceMeta } from './context'
+import type { Surface } from './guard'
 import { unrefIfPossible } from './timers'
 import { defineService } from './service'
 import type { ServiceKind } from './service'
@@ -30,6 +31,12 @@ export interface Job {
    * a reason to stop asking who is asking.
    */
   principal: Principal
+  /**
+   * The surface the scheduling invocation ran on, so a job an agent scheduled
+   * runs as the agent. Without it a queue would be a way to turn a tool call
+   * into a button press. Absent means `'ui'`.
+   */
+  surface?: Surface
   /**
    * Causal identity captured when the job is scheduled.
    *

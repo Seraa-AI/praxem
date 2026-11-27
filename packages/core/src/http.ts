@@ -41,8 +41,9 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
 
     try {
       // GET /actions — the manifest a model or a client reads.
+      // Filtered by the caller's guards, so it lists only what they may call.
       if (request.method === 'GET' && path === '/actions') {
-        return json({ actions: runtime.manifest() })
+        return json({ actions: await runtime.manifest(await resolvePrincipal(request)) })
       }
 
       // POST /actions/:id — invoke.

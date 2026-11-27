@@ -7,11 +7,21 @@ import { chainMiddleware } from './middleware'
 import type { InvocationMeta, Middleware, MiddlewareContext } from './middleware'
 import type { Backplane, BackplaneMessage, Subscription } from './backplane'
 import type { App, AnyPlugin, StoreFactory } from './plugin'
+import type { Guard, GuardContext, Surface } from './guard'
+import { projectExtensions } from './extension'
+import type { ExtensionProjection } from './extension'
 import { consoleSink, createLogger } from './logger'
 import type { Logger, LogSink } from './logger'
 import type { PartRecord } from './part'
 import { baseContext } from './context'
-import type { Invoke, InvokeFromActionOptions, Principal, RuntimeEnv, TraceMeta } from './context'
+import type {
+  ActionContext,
+  Invoke,
+  InvokeFromActionOptions,
+  Principal,
+  RuntimeEnv,
+  TraceMeta,
+} from './context'
 import type { ThreadStore, ThreadWrite, ThreadWriter, TurnLease } from './thread'
 import type { TopicScheme } from './topics'
 import {
@@ -261,6 +271,13 @@ export interface InvokeOptions {
   /** Set when the invocation belongs to a thread's assistant message. */
   thread?: { threadId: string; messageId: string; answering?: string; lease?: TurnLease }
   trace?: Partial<TraceMeta>
+  /** Who is pressing the button. Defaults to `'ui'`; `tools()` passes `'agent'`. */
+  surface?: Surface
+}
+
+export interface CanOptions {
+  /** Defaults to `'ui'`, the surface `invoke` assumes when none is named. */
+  surface?: Surface
 }
 
 export interface InvokeResult<T = unknown> {
@@ -371,12 +388,81 @@ export class Runtime {
     )
   }
 
-  manifest(): ActionManifestEntry[] {
-    return Object.values(this.app.actions).map((action) => ({
+  /**
+   * The actions this caller may invoke, described.
+   *
+   * Filtered by the same guards `invoke` checks, so a manifest never lists an
+   * action its reader would be refused — and never tells them one exists.
+   */
+  async manifest(principal: Principal, options: CanOptions = {}): Promise<ActionManifestEntry[]> {
+    const visible = await this.admittedActions(principal, options.surface ?? 'ui')
+    return visible.map((action) => ({
       id: action.id,
       describe: action.describe,
       effect: effectOf(action),
     }))
+  }
+
+  /**
+   * Would `invoke` let this caller through to this action?
+   *
+   * Answers from the guards alone — no input, no middleware — so an interface
+   * can hide a button rather than show one that fails. Middleware may still
+   * refuse a call this admits, because middleware sees the input and a guard
+   * does not. An unknown action is `false` rather than an error: the answer to
+   * "may I call something that does not exist" is no.
+   */
+  async can(principal: Principal, actionId: string, options: CanOptions = {}): Promise<boolean> {
+    const action = this.app.actions[actionId]
+    const plugin = this.app.pluginOf[actionId]
+    if (!action || !plugin) return false
+    return this.answers(
+      {
+        principal,
+        invocation: invocationOf(action, plugin, options.surface ?? 'ui'),
+        action,
+        plugin,
+      },
+      this.guardsOf(plugin, action),
+    )
+  }
+
+  /**
+   * The app's extension projection, as this caller may see it.
+   *
+   * An action's entry appears when `can` admits it. A resource's appears when
+   * the caller may list it. A plugin's appears when anything in it does — there
+   * is nothing to say about a plugin a caller cannot touch, and saying it would
+   * describe a capability they do not have.
+   */
+  async projectExtensions(
+    principal: Principal,
+    options: CanOptions = {},
+  ): Promise<ExtensionProjection> {
+    const surface = options.surface ?? 'ui'
+    const actions = new Set((await this.admittedActions(principal, surface)).map((a) => a.id))
+    const resources = new Set<string>()
+    for (const [type, plugin] of Object.entries(this.app.pluginOfResource)) {
+      const context = {
+        principal,
+        invocation: discoveryOf(type, 'list', plugin, this.app.resources[type]?.describe, surface),
+        action: undefined,
+        plugin,
+      }
+      if (await this.answers(context, this.guardsOf(plugin))) resources.add(type)
+    }
+    const plugins = new Set<string>()
+    for (const id of actions) plugins.add(this.app.pluginOf[id]?.id ?? '')
+    for (const type of resources) plugins.add(this.app.pluginOfResource[type]?.id ?? '')
+
+    return projectExtensions(this.app, {
+      include: ({ target, id }) =>
+        target === 'action'
+          ? actions.has(id)
+          : target === 'resource'
+            ? resources.has(id)
+            : plugins.has(id),
+    })
   }
 
   /**
@@ -388,8 +474,11 @@ export class Runtime {
    * agent-shaped side door, which is why "the architecture does not change when
    * AI becomes an actor" is a property rather than a slogan.
    */
-  tools(options: ToolsOptions): ToolDescriptor[] {
-    return Object.values(this.app.actions)
+  async tools(options: ToolsOptions): Promise<ToolDescriptor[]> {
+    // Asked as the agent, because that is who will call them: a tool the guards
+    // would refuse is a tool the model should never be offered.
+    const visible = await this.admittedActions(options.principal, 'agent')
+    return visible
       .map((action) => ({
         id: action.id,
         name: toolNameOf(action.id),
@@ -404,6 +493,7 @@ export class Runtime {
         call: async (input: unknown) => {
           const { output } = await this.invoke(descriptor.id, input, {
             principal: options.principal,
+            surface: 'agent',
             ...spreadIf('thread', options.thread),
           })
           return output
@@ -529,6 +619,7 @@ export class Runtime {
       principal: Principal
       trace?: Pick<TraceMeta, 'traceId' | 'invocationId'>
       thread?: { threadId: string; messageId: string }
+      surface?: Surface
     },
   ): Promise<string> {
     const runner = this.runnerFor(actionId, options.runner)
@@ -542,6 +633,7 @@ export class Runtime {
         actionId,
         input,
         principal: call.principal,
+        ...spreadIf('surface', call.surface),
         ...(call.trace
           ? { trace: { traceId: call.trace.traceId, parentInvocationId: call.trace.invocationId } }
           : {}),
@@ -598,6 +690,7 @@ export class Runtime {
     const call = {
       principal: job.principal,
       requestKey: options.jobId,
+      ...spreadIf('surface', job.surface),
       ...(job.trace ? { trace: job.trace } : {}),
     }
 
@@ -647,6 +740,10 @@ export class Runtime {
     input?: unknown,
     options: InvokeOptions = { principal: { orgId: 'default' } },
   ): Promise<InvokeResult<T>> {
+    // Before anything else: a caller who may not act learns nothing about what
+    // the input should have been, and leaves no request key claimed.
+    await this.authorize(actionId, options)
+
     const request = options.requestKey
       ? await requestIdentityOf(options.principal, actionId, options.requestKey)
       : undefined
@@ -804,6 +901,7 @@ export class Runtime {
 
         const env = this.envFor(plugin, changeSet, {
           principal: options.principal,
+          surface: options.surface ?? 'ui',
           signal: controller.signal,
           trace,
           thread: options.thread,
@@ -828,13 +926,7 @@ export class Runtime {
           ...facilities,
         }
 
-        const invocation: InvocationMeta = {
-          kind: 'action',
-          id: action.id,
-          pluginId: plugin.id,
-          effect: effectOf(action),
-          describe: action.describe,
-        }
+        const invocation = invocationOf(action, plugin, options.surface ?? 'ui')
 
         let output: unknown
         try {
@@ -1030,12 +1122,18 @@ export class Runtime {
   ): Promise<{ items: unknown[]; nextCursor?: string; resources: ResourceEnvelope[] }> {
     const { resource, ctx } = await this.discoveryContext(type, options)
 
-    if (!resource.list) {
+    const list = resource.list
+    if (!list) {
       throw new RuntimeError('not_found', `Resource "${type}" is not searchable`)
     }
 
-    const result = (await this.guarded(type, 'list', ctx, input, () =>
-      Promise.resolve(resource.list!(input, ctx as never)),
+    const result = (await this.guarded(
+      type,
+      'list',
+      ctx,
+      input,
+      () => Promise.resolve(list(input, ctx)),
+      options,
     )) as ResourceListResult<unknown>
     return {
       items: result.items,
@@ -1052,14 +1150,85 @@ export class Runtime {
   ): Promise<{ items: unknown[]; resources: ResourceEnvelope[] }> {
     const { resource, ctx } = await this.discoveryContext(type, options)
 
-    if (!resource.resolve) {
+    const resolveIds = resource.resolve
+    if (!resolveIds) {
       throw new RuntimeError('not_found', `Resource "${type}" cannot be resolved`)
     }
 
-    const items = (await this.guarded(type, 'resolve', ctx, { ids }, () =>
-      Promise.resolve(resource.resolve!(ids, ctx as never)),
+    const items = (await this.guarded(
+      type,
+      'resolve',
+      ctx,
+      { ids },
+      () => Promise.resolve(resolveIds(ids, ctx)),
+      options,
     )) as unknown[]
     return { items, resources: this.envelopesOf(type, items) }
+  }
+
+  /** App, then plugin, then action: the order middleware nests in, for the same reason. */
+  private guardsOf(plugin: AnyPlugin, action?: Action): readonly Guard[] {
+    return [...this.app.guards, ...plugin.guards, ...(action?.guards ?? [])]
+  }
+
+  /**
+   * Refuse an invocation its guards do not admit, before anything about it runs.
+   * An unknown action is `not_found` here rather than in `run`, so a refusal
+   * and a miss are told apart in the same place.
+   */
+  private async authorize(actionId: string, options: InvokeOptions): Promise<void> {
+    const action = this.app.actions[actionId]
+    const plugin = this.app.pluginOf[actionId]
+    if (!action || !plugin) throw new RuntimeError('not_found', `Unknown action: ${actionId}`)
+    const invocation = invocationOf(action, plugin, options.surface ?? 'ui')
+    await this.refuseUnless(
+      { principal: options.principal, invocation, action, plugin },
+      this.guardsOf(plugin, action),
+      actionId,
+    )
+  }
+
+  /**
+   * Run guards in order and stop at the first refusal. A guard's own
+   * `RuntimeError` reaches the caller as thrown, with its message; anything
+   * else it throws is concealed the way an action's failure is.
+   */
+  private async refuseUnless(
+    context: GuardContext,
+    guards: readonly Guard[],
+    id: string,
+  ): Promise<void> {
+    for (const guard of guards) {
+      let admitted: boolean
+      try {
+        admitted = await guard(context)
+      } catch (error) {
+        throw asRuntimeError(error, id)
+      }
+      if (!admitted) {
+        throw new RuntimeError('forbidden', `Not allowed to call "${id}".`)
+      }
+    }
+  }
+
+  /** `refuseUnless` as a yes or no, for a caller asking ahead of time. */
+  private async answers(context: GuardContext, guards: readonly Guard[]): Promise<boolean> {
+    try {
+      await this.refuseUnless(context, guards, context.invocation.id)
+      return true
+    } catch (error) {
+      if (isRefusal(error)) return false
+      throw error
+    }
+  }
+
+  /** Every action this caller may invoke on this surface, in declaration order. */
+  private async admittedActions(principal: Principal, surface: Surface): Promise<Action[]> {
+    const actions = Object.values(this.app.actions)
+    const admitted = await Promise.all(
+      actions.map((action) => this.can(principal, action.id, { surface })),
+    )
+    return actions.filter((_, index) => admitted[index])
   }
 
   /**
@@ -1068,24 +1237,31 @@ export class Runtime {
    * and reading another tenant's records is a breach even when nothing is
    * written.
    */
-  private guarded(
+  private async guarded(
     type: string,
     operation: 'list' | 'resolve',
-    ctx: unknown,
+    ctx: ActionContext<object>,
     input: unknown,
     run: () => Promise<unknown>,
+    options: InvokeOptions,
   ): Promise<unknown> {
     const plugin = this.app.pluginOfResource[type]
-    const invocation: InvocationMeta = {
-      kind: 'discovery',
-      id: `${type}.${operation}`,
-      pluginId: plugin?.id ?? '',
-      effect: 'read',
-      describe: this.app.resources[type]?.describe,
-    }
+    if (!plugin) throw new RuntimeError('not_found', `Unknown resource: ${type}`)
+    const invocation = discoveryOf(
+      type,
+      operation,
+      plugin,
+      this.app.resources[type]?.describe,
+      options.surface ?? 'ui',
+    )
+
+    // The app's and the plugin's guards cover discovery as they cover actions;
+    // there is no action here for an action's guards to belong to.
+    const context = { principal: options.principal, invocation, action: undefined, plugin }
+    await this.refuseUnless(context, this.guardsOf(plugin), invocation.id)
 
     return chainMiddleware(
-      [...(this.options.middleware ?? []), ...this.app.middleware, ...(plugin?.middleware ?? [])],
+      [...(this.options.middleware ?? []), ...this.app.middleware, ...plugin.middleware],
       { ...(ctx as object), invocation, input } as MiddlewareContext<any>,
       run,
     )()
@@ -1099,7 +1275,7 @@ export class Runtime {
   private async discoveryContext(
     type: string,
     options: InvokeOptions,
-  ): Promise<{ resource: Resource<any, any, any, any>; ctx: unknown }> {
+  ): Promise<{ resource: Resource<any, any, any, any>; ctx: ActionContext<object> }> {
     const resource = this.app.resources[type]
     const plugin = this.app.pluginOfResource[type]
     if (!resource || !plugin) throw new RuntimeError('not_found', `Unknown resource: ${type}`)
@@ -1109,6 +1285,7 @@ export class Runtime {
 
     const env = this.envFor(plugin, new ChangeSet(), {
       principal: options.principal,
+      surface: options.surface ?? 'ui',
       signal: controller.signal,
       trace: { traceId: this.newTraceId(), invocationId: this.newId('read') },
     })
@@ -1314,6 +1491,8 @@ export class Runtime {
     changeSet: ChangeSet,
     call: {
       principal: Principal
+      /** Inherited by nested invocations and scheduled work. */
+      surface: Surface
       signal: AbortSignal
       trace: TraceMeta
       execution?: RuntimeEnv['execution']
@@ -1381,6 +1560,7 @@ export class Runtime {
 
         const nested = {
           principal: call.principal,
+          surface: call.surface,
           signal: call.signal,
           trace: {
             traceId: call.trace.traceId,
@@ -1406,6 +1586,7 @@ export class Runtime {
       schedule: ((actionOrId: string | Action, input: unknown, options: EnqueueOptions = {}) =>
         this.schedule(this.resolveActionId(actionOrId, 'schedule'), input, options, {
           principal: call.principal,
+          surface: call.surface,
           trace: call.trace,
           // Deliberately NOT inherited: the thread this action is narrating
           // into will be finished long before the job runs, and appending to a
@@ -1682,6 +1863,41 @@ export function toWireError(error: unknown): WireError {
     }
   }
   return { code: 'internal', message: 'Internal error' }
+}
+
+function invocationOf(action: Action, plugin: AnyPlugin, surface: Surface): InvocationMeta {
+  return {
+    kind: 'action',
+    id: action.id,
+    pluginId: plugin.id,
+    effect: effectOf(action),
+    describe: action.describe,
+    surface,
+  }
+}
+
+function discoveryOf(
+  type: string,
+  operation: 'list' | 'resolve',
+  plugin: AnyPlugin,
+  describe: string | undefined,
+  surface: Surface,
+): InvocationMeta {
+  return {
+    kind: 'discovery',
+    id: `${type}.${operation}`,
+    pluginId: plugin.id,
+    effect: 'read',
+    describe,
+    surface,
+  }
+}
+
+/** A guard saying no, as opposed to a guard failing to answer. */
+function isRefusal(error: unknown): boolean {
+  return (
+    error instanceof RuntimeError && (error.code === 'forbidden' || error.code === 'unauthorized')
+  )
 }
 
 /** Mutation is the safe default; a read must say so. */

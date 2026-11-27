@@ -492,7 +492,7 @@ export function createTodosPlugin({ inference, agent }: TodosPluginOptions) {
           execute: async (input, ctx) => {
             await ctx.thread.pipe(
               ctx.agent.reply(input.text, {
-                tools: ctx.tools(),
+                tools: await ctx.tools(),
                 history: await ctx.transcript({ limit: 10 }),
                 signal: ctx.signal,
                 partId: ctx.thread.partId,
