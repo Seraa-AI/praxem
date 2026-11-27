@@ -45,18 +45,24 @@ describe('memory idempotency store expiry', () => {
     expect(await store.begin('k', lease)).toEqual({ status: 'done', result: 'k' })
   })
 
-  it('costs the same per call however many results it holds', async () => {
-    const store = createMemoryIdempotencyStore()
-    const timeFor = async (count: number, offset: number) => {
-      const started = performance.now()
-      for (let index = 0; index < count; index++) await completed(store, `k${offset + index}`)
-      return (performance.now() - started) / count
+  it('costs about the same per call whether it holds a thousand results or a hundred thousand', async () => {
+    // Best of several runs, so a busy machine slows a run without deciding the
+    // result. The old scan visited every claim on every call, which made the
+    // larger store about a hundred times slower per call; 10x is a wide margin
+    // either way.
+    const perCall = async (held: number) => {
+      const store = createMemoryIdempotencyStore()
+      for (let index = 0; index < held; index++) await completed(store, `held${index}`)
+      let best = Infinity
+      for (let run = 0; run < 5; run++) {
+        const started = performance.now()
+        for (let index = 0; index < 200; index++) await completed(store, `new${run}-${index}`)
+        best = Math.min(best, (performance.now() - started) / 200)
+      }
+      return best
     }
-    await timeFor(2_000, 0)
-    const early = await timeFor(2_000, 2_000)
-    await timeFor(20_000, 4_000)
-    const late = await timeFor(2_000, 24_000)
-    // Scanning every claim made the late batch ~10x slower than the early one.
-    expect(late).toBeLessThan(early * 4)
-  })
+    const small = await perCall(1_000)
+    const large = await perCall(100_000)
+    expect(large).toBeLessThan(Math.max(small, 0.001) * 10)
+  }, 30_000)
 })
