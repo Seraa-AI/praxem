@@ -81,10 +81,18 @@ export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A
       : // Envelopes normalize on the way in, so nothing else is needed here.
         client.resources.resolve(type, [id]).then(() => undefined)
 
-    void pending.catch(() => {
-      inFlight.current = undefined
-    })
-  }, [client, type, id, entity, stale, resolve])
+    // Cleared once the read settles, so the next invalidation of this record
+    // reads again. Kept only if the record is still stale after a successful
+    // read — the cache refused it — because retrying that would loop.
+    void pending.then(
+      () => {
+        if (inFlight.current === attempt && !handle?.isStale()) inFlight.current = undefined
+      },
+      () => {
+        inFlight.current = undefined
+      },
+    )
+  }, [client, handle, type, id, entity, stale, resolve])
 
   return entity
 }
