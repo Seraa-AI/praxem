@@ -1,5 +1,5 @@
 import type { IdempotencyStore } from '@noda/core'
-import type { RedisClient } from './client'
+import type { IoRedis } from './client'
 
 /**
  * The idempotency store, with its lease and its fence, in Redis.
@@ -86,7 +86,7 @@ const RELEASE = `
 `
 
 export function createRedisIdempotencyStore(
-  client: RedisClient,
+  client: IoRedis,
   options: RedisIdempotencyOptions,
 ): IdempotencyStore {
   const ttlMs = options.ttlMs ?? 24 * 60 * 60 * 1000

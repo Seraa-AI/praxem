@@ -96,7 +96,7 @@ export type {
 
 // Stores and change tracking (brief §9)
 export { BOUND, ChangeSet, boundStoreOf, resourceStore, trackStores } from './store'
-export type { BoundStore, Change, ResourceStore, StoreRecord, StoreRegistry } from './store'
+export type { BoundResourceStore, BoundStore, Change, ResourceStore, StoreRecord, StoreRegistry } from './store'
 
 // Threads (brief §6)
 export { nullThreadWriter } from './thread'

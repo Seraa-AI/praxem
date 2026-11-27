@@ -1,5 +1,5 @@
 import type { Outbox, ProjectionRecord } from '@noda/core'
-import type { RedisClient } from './client'
+import type { IoRedis } from './client'
 
 /**
  * Projection intent that survives the process that recorded it.
@@ -47,7 +47,7 @@ const PENDING = `
   return out
 `
 
-export function createRedisOutbox(client: RedisClient, options: RedisOutboxOptions): Outbox {
+export function createRedisOutbox(client: IoRedis, options: RedisOutboxOptions): Outbox {
   const index = options.key('outbox')
   const records = options.key('outbox', 'records')
 

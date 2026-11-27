@@ -1,12 +1,12 @@
 import { memoryStorage, type Logger, type Storage } from '@noda/core'
 import { spreadIf } from '@noda/core'
-import { connect, keyspace, type ConnectionOptions, type RedisClient } from './client'
+import { connect, keyspace, type ConnectionOptions, type IoRedis, type RedisClient } from './client'
 import { createRedisBackplane } from './backplane'
 import { createRedisIdempotencyStore } from './idempotency'
 import { createRedisOutbox } from './outbox'
 import { createRedisThreadStore } from './thread-store'
 export { connect, keyspace } from './client'
-export type { Connection, ConnectionOptions, RedisClient } from './client'
+export type { Connection, ConnectionOptions, IoRedis, RedisClient } from './client'
 export { createRedisThreadStore } from './thread-store'
 export type { RedisThreadStoreOptions } from './thread-store'
 export { createRedisBackplane } from './backplane'
@@ -101,7 +101,7 @@ export function redis(
   }
 }
 
-async function closeClient(client: RedisClient): Promise<void> {
+async function closeClient(client: IoRedis): Promise<void> {
   if (client.status === 'ready') {
     await client.quit()
     return
@@ -114,7 +114,7 @@ async function closeClient(client: RedisClient): Promise<void> {
 }
 
 /** A duplicated client connects lazily, so readiness is asked for the same way. */
-async function waitFor(client: RedisClient, signal?: AbortSignal): Promise<void> {
+async function waitFor(client: IoRedis, signal?: AbortSignal): Promise<void> {
   const status = (): string => client.status
   if (status() === 'ready') return
   if (signal?.aborted) throw signal.reason

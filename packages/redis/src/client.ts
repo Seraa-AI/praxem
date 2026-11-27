@@ -1,14 +1,42 @@
 import Redis, { type RedisOptions } from 'ioredis'
 
+/** The client this package talks to internally: the ioredis it is built against. */
+export type IoRedis = Redis
+
 /**
- * Any ioredis-compatible client. Structural on purpose: an application that
- * already has a configured client — with its own TLS, sentinel or cluster
- * setup — should hand that one over rather than describe it again here.
+ * A client an application hands in — any ioredis 5 or 6 instance, with its own
+ * TLS, sentinel or cluster setup, so it is not described again here.
+ *
+ * Structural, and deliberately small. ioredis's `Redis` is a class with private
+ * members, so its type is nominal: an application on ioredis 5 passing its
+ * client to a package built against 6 is a type error over two identical
+ * runtime objects. This names only enough to tell a client from something else;
+ * `redis-client.test-d.ts` checks both majors still satisfy it.
  */
-export type RedisClient = Redis
+export interface RedisClient {
+  readonly status: string
+  connect(): Promise<unknown>
+  quit(): Promise<unknown>
+  disconnect(): void
+}
+
+/**
+ * Whether a supplied client has the commands this package issues.
+ *
+ * A real check rather than a cast: the structural `RedisClient` cannot carry
+ * every command signature across two majors, so this confirms at the boundary
+ * that the object is an ioredis client before anything is sent through it, and
+ * a fake or a different library fails here with a message rather than later on
+ * the first `eval`.
+ */
+function isIoRedis(client: RedisClient): client is RedisClient & IoRedis {
+  return ['eval', 'multi', 'call', 'duplicate', 'publish', 'subscribe'].every(
+    (command) => command in client && typeof Reflect.get(client, command) === 'function',
+  )
+}
 
 export interface Connection {
-  client: RedisClient
+  client: IoRedis
   /**
    * Resolves when the client can accept commands.
    *
@@ -32,12 +60,23 @@ export interface Connection {
 export interface ConnectionOptions {
   /** Prefix for every key. Lets one Redis carry more than one application. */
   namespace?: string
-  /** Passed through when a URL is given. Ignored for a client you supply. */
-  redisOptions?: RedisOptions
+  /**
+   * Passed through when a URL is given. Ignored for a client you supply.
+   *
+   * Without `replyMapping`: every store here parses RESP2-shaped replies, and a
+   * client mapping replies as RESP3 would hand them shapes they do not expect.
+   */
+  redisOptions?: Omit<RedisOptions, 'replyMapping'>
 }
 
 export function connect(source: string | RedisClient, options: ConnectionOptions = {}): Connection {
   if (typeof source !== 'string') {
+    if (!isIoRedis(source)) {
+      throw new TypeError(
+        'redis(client) needs an ioredis 5 or 6 client; the object passed is missing the commands ' +
+          'Noda issues (eval, multi, call, duplicate, publish, subscribe).',
+      )
+    }
     return { client: source, owned: false, ready: (signal) => ready(source, signal) }
   }
 
@@ -56,7 +95,7 @@ export function connect(source: string | RedisClient, options: ConnectionOptions
   return { client, owned: true, ready: (signal) => ready(client, signal) }
 }
 
-function ready(client: RedisClient, signal?: AbortSignal): Promise<void> {
+function ready(client: IoRedis, signal?: AbortSignal): Promise<void> {
   if (client.status === 'ready') return Promise.resolve()
   if (signal?.aborted) return Promise.reject(signal.reason)
 
