@@ -1,4 +1,5 @@
-# The gate for a pull request: does it typecheck, and do the tests pass.
+# The gate for a pull request: does it typecheck, do the tests pass, is it
+# formatted, and would the packages it changes publish correctly.
 #
 # Deliberately not the crash suite. Those harnesses under `apps/todo-start/crash`
 # take about four minutes of mostly wall-clock, and every assertion in them
@@ -72,3 +73,12 @@ jobs:
       - run: pnpm typecheck
 
       - run: pnpm test
+
+      # Formatting is a review concern only until it is checked; after that it
+      # is never a review comment again.
+      - run: pnpm format:check
+
+      # What would actually be published, packed the way `pnpm publish` packs
+      # it. Every package's original `exports` resolved CJS consumers to ESM
+      # types; this is the check that would have said so.
+      - run: pnpm check:packages
