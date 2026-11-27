@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { createClient } from '@noda/client'
 import type { ActionResponse, Client, HttpTransport } from '@noda/client'
 import type { App } from '@noda/core'
-import { useCollection, useResource } from './hooks'
+import { useAction, useCollection, useResource } from './hooks'
 import { NodaProvider } from './provider'
 
 interface Note {
@@ -168,5 +168,42 @@ describe('useResource', () => {
     version = 3
     act(() => client.cache.invalidateEntity({ type: 'note', id: '1' }))
     await waitFor(() => expect(calls).toHaveLength(3))
+  })
+})
+
+describe('useAction optimistic', () => {
+  it('shows the prediction in a mounted resource until the call settles', async () => {
+    let finish!: (response: ActionResponse) => void
+    const http: HttpTransport = {
+      call: () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+      discover: async () => ({ items: [] }),
+    }
+    const client = createClient<App>({ http })
+    client.cache.writeEntity({ type: 'note', id: '1' }, note('1', 1), 1)
+
+    const { result } = renderHook(
+      () => ({
+        rename: useAction<App, 'notes.rename'>('notes.rename'),
+        note: useResource<App, 'note'>({ type: 'note', id: '1' }),
+      }),
+      { wrapper: wrapperFor(client) },
+    )
+
+    let call: Promise<unknown> = Promise.resolve()
+    act(() => {
+      call = result.current.rename.run(undefined, {
+        optimistic: (view) => view.remove('note', '1'),
+      })
+    })
+    expect(result.current.note).toBeUndefined()
+
+    await act(async () => {
+      finish({ data: null })
+      await call
+    })
+    expect(result.current.note).toEqual(note('1', 1))
   })
 })

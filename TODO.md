@@ -10,11 +10,6 @@ section by what blocks the most.
 
 ## Blocking real use
 
-**Optimistic layering.** Now that a failed mutation tells clients what to
-re-read, an optimistic write has somewhere honest to land: apply it to a layer
-above the canonical map, and drop that layer on the invalidation rather than
-trying to reverse it.
-
 **The protocol trusts what it is sent.** Frames are cast after checking for a
 string `t`: no structural validation, no version negotiation, no size limit. The
 server still returns raw internal exception text to clients, though a
@@ -90,9 +85,11 @@ reachability model — active subscriptions, collection refs, threads, explicit
 retain — before it can be built. The one-door write path is what makes it
 possible later.
 
-**No optimistic layering.** An optimistic write must not enter the canonical map,
-so this needs a layer above it: base plus overlays, resolved on acknowledgement.
-→ `docs/ideas/noda-client-runtime.md`
+**Optimistic creation.** Updates and removals are overlays now
+(`optimistic` on an action call); creating a record optimistically is not,
+because a temporary identity has to be renamed across keys, membership,
+subscriptions and pending operations. Wants a client-generated id the server
+accepts. → `docs/ideas/noda-client-runtime.md`
 
 **The invocation transaction is not the boundary it claims to be.** The runner
 rolls back the store and nothing else: `Outbox.append` takes no transaction

@@ -186,7 +186,7 @@ export interface Plugin<
  * the key it was registered under.
  */
 export function definePlugin<
-  Id extends string,
+  const Id extends string,
   Stores extends StoreRecord = StoreRecord,
   Resources extends ResourceRecord = Record<never, never>,
   Parts extends PartRecord = Record<never, never>,

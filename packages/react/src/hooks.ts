@@ -1,6 +1,12 @@
 'use client'
 
-import type { Client, CollectionSource, RealtimeStatus, ThreadHandle } from '@noda/client'
+import type {
+  Client,
+  CollectionSource,
+  OptimisticView,
+  RealtimeStatus,
+  ThreadHandle,
+} from '@noda/client'
 import { emptyThreadState } from '@noda/client'
 import type { ActionInputOf, ActionOutputOf, App, ResourceEntity } from '@noda/core'
 import type { OutboundMessage } from '@noda/protocol'
@@ -235,8 +241,12 @@ export function useCollection<T>(
   }
 }
 
-export interface UseActionResult<In, Out> {
-  run: (input: In) => Promise<Out>
+export interface UseActionResult<In, Out, View = unknown> {
+  /**
+   * Call the action. Pass `optimistic` to show its expected effect on cached
+   * records until the server answers — see `ActionCallOptions.optimistic`.
+   */
+  run: (input: In, options?: { optimistic?: (view: View) => void }) => Promise<Out>
   data: Out | undefined
   error: Error | undefined
   isPending: boolean
@@ -245,7 +255,11 @@ export interface UseActionResult<In, Out> {
 /** Imperative action call over HTTP. Work worth watching belongs in a thread. */
 export function useAction<A extends App<any>, K extends keyof ActionsOf<A> & string>(
   actionId: K,
-): UseActionResult<ActionInputOf<ActionsOf<A>[K]>, ActionOutputOf<ActionsOf<A>[K]>> {
+): UseActionResult<
+  ActionInputOf<ActionsOf<A>[K]>,
+  ActionOutputOf<ActionsOf<A>[K]>,
+  OptimisticView<A>
+> {
   type In = ActionInputOf<ActionsOf<A>[K]>
   type Out = ActionOutputOf<ActionsOf<A>[K]>
 
@@ -255,11 +269,17 @@ export function useAction<A extends App<any>, K extends keyof ActionsOf<A> & str
   const [isPending, setIsPending] = useState(false)
 
   const run = useCallback(
-    async (input: In): Promise<Out> => {
+    async (
+      input: In,
+      options?: { optimistic?: (view: OptimisticView<A>) => void },
+    ): Promise<Out> => {
       setIsPending(true)
       setError(undefined)
       try {
-        const result = await client.actions[actionId](input)
+        const result = await client.actions[actionId](
+          input,
+          options?.optimistic ? { optimistic: options.optimistic } : undefined,
+        )
         setData(result)
         return result
       } catch (caught) {
