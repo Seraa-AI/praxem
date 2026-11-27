@@ -54,7 +54,8 @@
     "ioredis5": "npm:ioredis@^5.10.1"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "provenance": true
   },
   "repository": {
     "type": "git",

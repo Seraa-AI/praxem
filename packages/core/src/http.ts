@@ -4,7 +4,7 @@ import type { Principal } from './context'
 import type { Runtime } from './runtime'
 import type { ResourceListInput } from './resource'
 import type { Change } from './store'
-import { RuntimeError } from './runtime'
+import { RuntimeError, toWireError } from './runtime'
 
 /** What an action call reports back about the resources it touched. */
 export type WireChange =
@@ -120,8 +120,10 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
             : { 'retry-after': String(Math.max(1, Math.ceil(error.retryAfterMs / 1000))) },
         )
       }
-      const message = error instanceof Error ? error.message : String(error)
-      return json({ error: { code: 'internal', message } }, 500)
+      // Never the thrown text: whatever got this far was not classified, and
+      // its message is a driver's or a library's, not the client's.
+      runtime.log.error('http.unhandled', 'A request failed with an unclassified error.', { error })
+      return json({ error: toWireError(error) }, 500)
     }
   }
 }

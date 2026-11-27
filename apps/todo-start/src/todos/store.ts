@@ -1,4 +1,10 @@
-import { resourceStore, suppliedEntries, type ResourceStore, type StoreFactory } from '@noda/core'
+import {
+  errors,
+  resourceStore,
+  suppliedEntries,
+  type ResourceStore,
+  type StoreFactory,
+} from '@noda/core'
 import type { PrismaClient, Todo as TodoRow } from '../generated/prisma/client'
 import type { Service } from '@noda/core'
 import { TodoSchema } from './schema'
@@ -125,7 +131,7 @@ function todoStore(client: PrismaClient, orgId: string) {
             updatedAt: new Date(),
           },
         })
-        if (count === 0) throw new Error(`No todo with id ${id}`)
+        if (count === 0) throw errors.notFound(`No todo with id ${id}`)
 
         const row = await client.todo.findFirstOrThrow({ where: { id, orgId } })
         return toTodo(row)
@@ -139,7 +145,7 @@ function todoStore(client: PrismaClient, orgId: string) {
           where: { id, orgId, deletedAt: null },
           data: { deletedAt: new Date() },
         })
-        if (count === 0) throw new Error(`No todo with id ${id}`)
+        if (count === 0) throw errors.notFound(`No todo with id ${id}`)
       },
     },
     {

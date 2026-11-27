@@ -1,5 +1,5 @@
 import { retryableForCode } from '@noda/protocol'
-import type { ErrorCode, ServerFrame, ThreadEvent, Topic } from '@noda/protocol'
+import type { ErrorCode, ServerFrame, ThreadEvent, Topic, WireError } from '@noda/protocol'
 import { spreadIf } from './optional'
 import type { Action, ActionEffect } from './action'
 import type { Resource, ResourceListInput, ResourceListResult } from './resource'
@@ -71,9 +71,12 @@ export class RuntimeError extends Error {
   constructor(
     readonly code: ErrorCode,
     message: string,
-    options: { retryable?: boolean; retryAfterMs?: number } = {},
+    options: { retryable?: boolean; retryAfterMs?: number; cause?: unknown } = {},
   ) {
-    super(message)
+    // `cause` stays on the server: the transports send `code` and `message`
+    // only, so whatever was thrown underneath — a driver error with a
+    // connection string in it — is available to logs and never to a client.
+    super(message, options.cause === undefined ? undefined : { cause: options.cause })
     this.name = 'RuntimeError'
     this.retryable = options.retryable ?? retryableForCode(code)
     this.retryAfterMs = options.retryAfterMs
@@ -629,15 +632,7 @@ export class Runtime {
       await this.emitThreadEvent(threadId, {
         type: 'message.failed',
         messageId,
-        error:
-          error instanceof RuntimeError
-            ? {
-                code: error.code,
-                message: error.message,
-                ...spreadIf('retryable', error.retryable),
-                ...spreadIf('retryAfterMs', error.retryAfterMs),
-              }
-            : { code: 'internal', message: error instanceof Error ? error.message : String(error) },
+        error: toWireError(error),
       })
       throw error
     }
@@ -860,7 +855,7 @@ export class Runtime {
           output = await run()
         } catch (error) {
           // Rethrowing rolls the transaction back, so the writes go with it.
-          throw asRuntimeError(error)
+          throw asRuntimeError(error, actionId)
         }
 
         if (action.output) {
@@ -902,7 +897,18 @@ export class Runtime {
       this.deliver()
       return committed
     } catch (error) {
-      const failure = asRuntimeError(error)
+      const failure = asRuntimeError(error, actionId)
+
+      // The client is told only that it failed, so this line is the only place
+      // the reason survives. Logged once, here, where the invocation is known.
+      if (isConcealed(failure)) {
+        this.log.error('invocation.failed', `"${actionId}" failed with an unclassified error.`, {
+          error: failure.cause,
+          invocationId: trace.invocationId,
+          traceId: trace.traceId,
+          actionId,
+        })
+      }
 
       // Ownership loss is not an Action failure. Its outcome and projections
       // are discarded; repairing from a stale attempt would itself publish
@@ -1634,13 +1640,48 @@ async function validateOrThrow<S extends Parameters<typeof validate>[0]>(
   }
 }
 
-function asRuntimeError(error: unknown): RuntimeError {
+/**
+ * The public form of whatever an invocation threw.
+ *
+ * Only a `RuntimeError` carries a message the application chose to show, and an
+ * input `ValidationError` describes the caller's own input. Anything else is an
+ * exception from somewhere underneath — a driver, a library, a bug — and its
+ * text is not the client's business: a Prisma or Redis message can carry a
+ * table name, a host or a credential. It becomes `action_failed` with a generic
+ * message, and the original travels as `cause` for the server's log.
+ *
+ * A plugin that wants a client to read its message throws one of `errors.*`.
+ */
+function asRuntimeError(error: unknown, actionId: string): RuntimeError {
   if (error instanceof RuntimeError) return error
   if (error instanceof ValidationError) return new RuntimeError('validation_failed', error.message)
   if (error instanceof Error && error.name === 'AbortError') {
-    return new RuntimeError('aborted', error.message)
+    return new RuntimeError('aborted', `"${actionId}" was aborted.`, { cause: error })
   }
-  return new RuntimeError('action_failed', error instanceof Error ? error.message : String(error))
+  return new RuntimeError('action_failed', `"${actionId}" failed.`, { cause: error })
+}
+
+/** Whether a failure is one the runtime had to hide, so the server must log it. */
+function isConcealed(failure: RuntimeError): boolean {
+  return failure.cause !== undefined && !(failure.cause instanceof RuntimeError)
+}
+
+/**
+ * The one shape any error takes on its way to a client, over any transport.
+ *
+ * A `RuntimeError` keeps its code, message and retry advice. Anything else was
+ * never classified and is reported as `internal` with nothing of its own text.
+ */
+export function toWireError(error: unknown): WireError {
+  if (error instanceof RuntimeError) {
+    return {
+      code: error.code,
+      message: error.message,
+      ...spreadIf('retryable', error.retryable),
+      ...spreadIf('retryAfterMs', error.retryAfterMs),
+    }
+  }
+  return { code: 'internal', message: 'Internal error' }
 }
 
 /** Mutation is the safe default; a read must say so. */

@@ -15,6 +15,9 @@ on:
     branches: [main]
   push:
     branches: [main]
+  # The release workflow runs this gate before it versions or publishes
+  # anything, so the checks live in one place.
+  workflow_call:
 
 # A second push to the same branch makes the first run's answer irrelevant.
 concurrency:
