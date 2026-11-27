@@ -20,6 +20,10 @@ export interface TopicScheme {
    * system ever parses a topic string — replay asks the scheme instead.
    */
   threadIdOf(topic: Topic): string | undefined
+  /** Inverse of `resource`, so a join can be authorized against the record it names. */
+  resourceOf(topic: Topic): { type: string; id: string } | undefined
+  /** Inverse of `collection`. */
+  collectionOf(topic: Topic): { name: string; key?: string } | undefined
   /**
    * Where processes talk to each other about a thread, rather than to clients.
    *
@@ -44,6 +48,16 @@ export const defaultTopicScheme: TopicScheme = {
   threadIdOf: (topic) => {
     const [head, id, ...rest] = topic.split('/')
     return head === 'thread' && id && rest.length === 0 ? id : undefined
+  },
+  resourceOf: (topic) => {
+    const [head, type, ...rest] = topic.split('/')
+    const id = rest.join('/')
+    return head === 'resource' && type && id ? { type, id } : undefined
+  },
+  collectionOf: (topic) => {
+    const [head, name, ...rest] = topic.split('/')
+    if (head !== 'collection' || !name) return undefined
+    return rest.length > 0 ? { name, key: rest.join('/') } : { name }
   },
   control: (threadId) => `control/thread/${threadId}`,
   isControl: (topic) => topic.startsWith('control/'),

@@ -22,23 +22,20 @@ and nothing verifies it. There is no session contract, no host binding, no
 `SessionPort`. Middleware can enforce rules against whatever principal arrives,
 which is only as good as the thing that produced it. → `docs/ideas/auth-ideas.md`
 
-**Resource and collection topics authorize nothing.** Topic names are routing
-keys, not capabilities: knowing a `ResourceRef` must never imply permission to
-observe it.
+**Custom topics authorize nothing.** Thread, resource and collection topics are
+authorized on join: a thread by its definition's `read` policy, a record by
+whether `resolve` (guards, middleware, store scoping, `canRead`) would hand it to
+the caller, and a list by the resource type that owns its name (`${type}.list`,
+or `collections.owns`) and that type's guards and `canWatch`. An unowned list
+and a type without `resolve` are refused. App-declared topics from a plugin's
+`topics` still admit anyone, because nothing says whose they are. They need an
+`access` policy on `defineTopic`, the same shape as the others.
 
-Threads are done. `topic.join` asks `runtime.canObserve(principal, topic)`,
-which loads the thread and consults its definition's `read` policy before
-anything is subscribed or replayed; `participate` gates a send, `stop` gates a
-cancellation, and a refused create persists nothing. A provisionally joined
-thread id holds its frames until the thread exists, then releases or refuses
-them against the real definition. The transport asks; it does not decide.
-
-Resources and collections still admit anyone, because no resource declares a
-read policy for `canObserve` to ask. That needs the per-resource `canRead` the
-auth note describes, plus a read policy on a collection — and it is the same
-shape as the thread answer, so it is filling in a branch rather than designing
-one. This is the one that costs a client rather than a rebuild.
-→ `docs/ideas/auth-ideas.md`, `noda-architecture-notes.md` §7
+A join is also checked once. A record that becomes unreadable later, such as one
+moved to another tenant or a revoked share, keeps reaching a socket that joined
+while it was readable, until that socket leaves. Closing this is the session
+contract's job: re-authorizing on a principal change or expiry.
+→ `docs/ideas/auth-ideas.md`
 
 **Schema versioning.** Measured for queued invocations: a job accepted under one
 input schema is validated against whatever is installed when it runs, so a

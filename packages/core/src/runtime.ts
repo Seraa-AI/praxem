@@ -516,11 +516,17 @@ export class Runtime {
    * decision in the layer least able to make it.
    */
   async canObserve(principal: Principal, topic: Topic): Promise<boolean> {
+    const resource = this.topics.resourceOf(topic)
+    if (resource) return this.canWatchResource(principal, resource)
+
+    const collection = this.topics.collectionOf(topic)
+    if (collection) return this.canWatchCollection(principal, collection)
+
     const threadId = this.topics.threadIdOf(topic)
 
-    // Not a thread topic. Resource and collection topics have no declared read
-    // policy to consult yet — see TODO.md, "Topic joins authorize nothing",
-    // which this closes for threads only.
+    // An app-declared topic. Its key is the app's own vocabulary and no
+    // declaration says whose it is yet — see TODO.md, "Custom topics authorize
+    // nothing".
     if (threadId === undefined) return true
 
     const thread = await this.threadStore.get(threadId)
@@ -534,6 +540,71 @@ export class Runtime {
     if (!definition) return true
 
     return definition.access.read({ thread, principal })
+  }
+
+  /**
+   * A record's topic carries the record, so watching it is reading it: allowed
+   * exactly when `resolve` would hand this caller that record — the same
+   * guards, middleware, store scoping and `canRead` an HTTP read meets.
+   *
+   * A resource with no `resolve` cannot be asked, and so cannot be watched.
+   * Admitting it would make the topic name the only check, which is the hole
+   * this closes.
+   */
+  private async canWatchResource(
+    principal: Principal,
+    ref: { type: string; id: string },
+  ): Promise<boolean> {
+    const resource = this.app.resources[ref.type]
+    if (!resource?.resolve) return false
+    try {
+      const { resources } = await this.resolve(ref.type, [ref.id], { principal })
+      return resources.some((envelope) => envelope.id === ref.id)
+    } catch (error) {
+      if (isRefusal(error)) return false
+      throw error
+    }
+  }
+
+  /**
+   * A list is watched by whoever its owning type admits. Every type claiming
+   * the name must agree, so two declarations cannot widen each other; a name
+   * nobody claims is refused rather than guessed at.
+   */
+  private async canWatchCollection(
+    principal: Principal,
+    collection: { name: string; key?: string },
+  ): Promise<boolean> {
+    const owners = Object.entries(this.app.resources).filter(
+      ([type, resource]) =>
+        collection.name === `${type}.list` ||
+        (resource.collections?.owns(collection.name) ?? false),
+    )
+    if (owners.length === 0) return false
+
+    for (const [type, resource] of owners) {
+      try {
+        const { ctx } = await this.discoveryContext(type, { principal })
+        // Asked only about a name this type declared: the implicit `${type}.list`
+        // stays a matter for the guards unless `owns` claims it too.
+        const canWatch = resource.collections?.owns(collection.name)
+          ? resource.collections.canWatch
+          : undefined
+        const admitted = await this.guarded(
+          type,
+          'list',
+          ctx,
+          collection,
+          async () => (canWatch ? canWatch(collection, ctx) : true),
+          { principal },
+        )
+        if (admitted !== true) return false
+      } catch (error) {
+        if (isRefusal(error)) return false
+        throw error
+      }
+    }
+    return true
   }
 
   /**
@@ -1140,10 +1211,11 @@ export class Runtime {
       () => Promise.resolve(list(input, ctx)),
       options,
     )) as ResourceListResult<unknown>
+    const items = await readable(resource.canRead, result.items, ctx)
     return {
-      items: result.items,
+      items,
       ...spreadIf('nextCursor', result.nextCursor),
-      resources: this.envelopesOf(type, result.items),
+      resources: this.envelopesOf(type, items),
     }
   }
 
@@ -1160,7 +1232,7 @@ export class Runtime {
       throw new RuntimeError('not_found', `Resource "${type}" cannot be resolved`)
     }
 
-    const items = (await this.guarded(
+    const resolved = (await this.guarded(
       type,
       'resolve',
       ctx,
@@ -1168,6 +1240,7 @@ export class Runtime {
       () => Promise.resolve(resolveIds(ids, ctx)),
       options,
     )) as unknown[]
+    const items = await readable(resource.canRead, resolved, ctx)
     return { items, resources: this.envelopesOf(type, items) }
   }
 
@@ -1901,6 +1974,21 @@ function discoveryOf(
     describe,
     surface,
   }
+}
+
+/**
+ * The items this caller may read, in order. A resource without `canRead`
+ * passes everything its resolver chose to return.
+ */
+async function readable(
+  canRead:
+    ((entity: unknown, ctx: ActionContext<object>) => boolean | Promise<boolean>) | undefined,
+  items: readonly unknown[],
+  ctx: ActionContext<object>,
+): Promise<unknown[]> {
+  if (!canRead) return [...items]
+  const allowed = await Promise.all(items.map((item) => canRead(item, ctx)))
+  return items.filter((_, index) => allowed[index])
 }
 
 /** A guard saying no, as opposed to a guard failing to answer. */

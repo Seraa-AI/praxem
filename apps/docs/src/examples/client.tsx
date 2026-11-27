@@ -13,8 +13,9 @@ export const client = createClient<App>({
 const { useAction, useCollection } = createNodaHooks<App>()
 
 function Todos() {
-  // The element type is inferred from what `todos.list` returns.
-  const todos = useCollection('todos', { action: 'todos.list' })
+  // The element type is inferred from what `todos.list` returns. The name is the
+  // list the store invalidates on a write — `todo.list` unless it says otherwise.
+  const todos = useCollection('todo.list', { action: 'todos.list' })
   const create = useAction('todos.create')
 
   return (

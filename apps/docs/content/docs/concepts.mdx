@@ -102,3 +102,33 @@ const canRefund: Guard = ({ principal }) => principal.capabilities.includes('bil
 
 A guard sees no input. A rule that depends on the input, such as "an admin of the organization this
 input names", belongs in middleware, which runs once the input is validated.
+
+## Watching is reading
+
+Joining a topic over the socket is authorized the way an HTTP read is, because a resource topic
+carries the record.
+
+| Topic                  | Admitted when                                                                                    |
+| ---------------------- | ------------------------------------------------------------------------------------------------ |
+| `resource/<type>/<id>` | `resolve` would return that record to this caller: guards, middleware, store scope and `canRead` |
+| `collection/<name>`    | a resource type owns the name, and that type's guards and `canWatch` admit the caller            |
+| `thread/<id>`          | the thread definition's `read` policy admits the caller                                          |
+
+A resource without `resolve` cannot be watched, and a list no resource owns cannot be joined.
+`${type}.list` is always the type's. Any other name a store invalidates has to be declared:
+
+```ts
+resource({
+  schema: TodoSchema,
+  resolve: (ids, ctx) => ...,
+  // Filters `list` and `resolve` results as well, so HTTP and the socket agree.
+  canRead: (todo, ctx) => !todo.private || todo.ownerId === ctx.principal.userId,
+  collections: {
+    owns: (name) => name === 'todos.roots' || name.startsWith('todos.children:'),
+    // A parent's steps are watchable by whoever can read the parent.
+    canWatch: async ({ name }, ctx) =>
+      !name.startsWith('todos.children:') ||
+      (await ctx.store.todos.get(name.slice('todos.children:'.length))) !== null,
+  },
+})
+```

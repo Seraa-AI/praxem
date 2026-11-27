@@ -37,7 +37,7 @@ With `createNodaHooks`, the entry type comes from the action: its output is `Ite
 an `output` schema so there is a type to infer.
 
 ```tsx
-const todos = useCollection('todos', { action: 'todos.list' }) // todos.data: Todo[] | undefined
+const todos = useCollection('todo.list', { action: 'todos.list' }) // todos.data: Todo[] | undefined
 ```
 
 ### Fetch policies
