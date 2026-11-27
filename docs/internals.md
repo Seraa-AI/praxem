@@ -554,6 +554,32 @@ A plugin raises `errors.notFound(...)`, `unauthorized`, `forbidden`,
 if (!todo) throw errors.notFound(`No todo with id ${input.todo.id}`) // 404
 ```
 
+A code also carries whether repeating the request could help, because a caller
+with a retry budget has to decide that and the code alone was not enough to.
+`retryableForCode` in `@noda/protocol` holds the default — next to
+`statusForCode`, for the same reason — and a throw site overrides it where the
+code genuinely answers both ways. `conflict` is the only one that does: a request
+key reused for different arguments is refused forever, and one held by a live
+attempt is free as soon as that attempt ends.
+
+| `retryable` | means                                                        | who sets it                                                                                                       |
+| ----------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| `false`     | the request is the problem; repeating is refused identically | `bad_request`, `unauthorized`, `forbidden`, `not_found`, `validation_failed`, `aborted`, and a reused request key |
+| `true`      | only the moment was wrong                                    | a contended request key                                                                                           |
+| `undefined` | the runtime does not know                                    | `action_failed`, `internal`                                                                                       |
+
+`undefined` is a real answer. Reading it as terminal would dead-letter every
+transient failure a driver used to survive, so the caller's own policy stands.
+
+A refusal that is temporary _and_ bounded also carries `retryAfterMs`, which is
+what lets a caller defer rather than attempt. A contended key is the case: the
+claim on it is leased, so the refusal cannot outlast the lease. Over HTTP it
+arrives as both the field and a `Retry-After` header. `isTerminal(error)` and
+`retryAfterOf(error)` are the predicates a driver reads; `deliver` in the Todo
+app maps them onto BullMQ's `UnrecoverableError` and `moveToDelayed`, and the
+second of those does not spend an attempt — which is what stops work refused by a
+dead process's claim from racing a retry budget it cannot win.
+
 ## 8f. Agent exposure
 
 `runtime.tools({ principal, thread, filter })` describes the app's actions for
@@ -798,6 +824,12 @@ first process to die blocks the intent forever. A healthy process renews while
 the Action runs; a dead one stops renewing and can be replaced. Conditional
 renewal and completion prevent an old attempt from returning or projecting an
 outcome after it loses ownership.
+
+Because renewal exists, the lease is no longer a budget for how long an Action
+may run — it bounds only how long a dead attempt's claim is believed.
+`DEFAULT_INVOCATION_LEASE_MS` is ten seconds for that reason, and its comment
+carries the arithmetic: renewal runs at a third of the lease, so two renewals may
+be missed before a claim is presumed dead.
 
 **Actions receive a provider-safe identity.** `ctx.execution.idempotencyKey` is
 an opaque SHA-256 identity scoped to the principal, action and `requestKey`. It

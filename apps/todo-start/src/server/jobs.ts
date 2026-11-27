@@ -1,5 +1,12 @@
-import { Queue, Worker, type ConnectionOptions } from 'bullmq'
-import { defineRunner, inlineRunner, spreadIf } from '@noda/core'
+import {
+  DelayedError,
+  Queue,
+  UnrecoverableError,
+  Worker,
+  type Job as BullJob,
+  type ConnectionOptions,
+} from 'bullmq'
+import { defineRunner, inlineRunner, isTerminal, retryAfterOf, spreadIf } from '@noda/core'
 import type { Job, Logger, Runner } from '@noda/core'
 
 /**
@@ -28,6 +35,16 @@ declare module '@noda/core' {
  */
 
 const QUEUE = 'noda-jobs'
+
+/**
+ * What this driver puts on the queue: Noda's job, plus its own bookkeeping.
+ *
+ * A sibling field rather than a wrapper object, so a job enqueued before this
+ * existed still reads as a job — the counter is absent and absent means none.
+ * Wrapping would have made every queued job written by the previous deploy
+ * unreadable by this one, which is the failure the schema note is about.
+ */
+export type Queued = Job & { deferrals?: number }
 
 function connection(): ConnectionOptions {
   const url = new URL(process.env.REDIS_URL ?? 'redis://127.0.0.1:6379')
@@ -114,7 +131,7 @@ export const background: Runner = usingBull()
        * consuming, so this file never holds a runtime of its own.
        */
       consume: ({ log }, run) => {
-        const worker = new Worker(QUEUE, (job) => run(job.data as Job, String(job.id)), {
+        const worker = new Worker<Queued>(QUEUE, (job, token) => deliver(run, job, token), {
           connection: connection(),
           concurrency: 4,
         })
@@ -143,6 +160,66 @@ export const background: Runner = usingBull()
   : // One process, one timer: it enqueues and runs its own work, because there
     // is nowhere else for the work to go.
     inlineRunner()
+
+/**
+ * How many times one job may be deferred before a refusal is allowed to fail.
+ *
+ * Only reached when a request key stays claimed across this many leases, which
+ * means either an Action that has run for that long or a holder nothing can
+ * see. Either way it has stopped being a scheduling question and become one for
+ * a person, and a job that keeps deferring is a job nobody is told about.
+ */
+const MAX_DEFERRALS = 5
+
+/**
+ * Run one job, and tell BullMQ what to do about a failure.
+ *
+ * The runtime classifies its own refusals, so this is the whole translation: a
+ * terminal one becomes `UnrecoverableError`, which BullMQ dead-letters without
+ * spending the rest of the attempts. Everything else rejects as before and
+ * keeps the driver's retry policy, including the failures the runtime declines
+ * to classify — a domain error may well succeed on a second try, and the
+ * application is the one that decided how many tries that is worth.
+ *
+ * Which is the division the runner port is for. Noda says whether repeating is
+ * capable of helping; BullMQ owns how many times and how far apart.
+ */
+export async function deliver(
+  run: (job: Job, jobId: string) => Promise<void>,
+  job: BullJob<Queued>,
+  token: string | undefined,
+): Promise<void> {
+  try {
+    await run(job.data, String(job.id))
+    return
+  } catch (error) {
+    if (isTerminal(error)) {
+      throw new UnrecoverableError(error instanceof Error ? error.message : String(error))
+    }
+
+    const retryAfterMs = retryAfterOf(error)
+    if (retryAfterMs === undefined || token === undefined) throw error
+
+    // Deferred rather than failed, which is the whole reason the runtime
+    // distinguishes the two. `moveToDelayed` does not count an attempt, so work
+    // refused because another attempt holds its request key waits the claim out
+    // instead of racing a retry budget against a lease — the crash this app
+    // measured in `crash/crash-claim.ts`, where a process died holding a claim
+    // and the queue gave up while the claim it was refused by was still live.
+    //
+    // Bounded, because a claim that is being renewed is refused for as long as
+    // the work takes, and an unbounded deferral is a job that never resolves
+    // either way. `deferrals` counts them; past the bound the refusal is allowed
+    // to fail normally and spend an attempt, so the job ends up somewhere a
+    // person can see it.
+    const deferrals = Number(job.data.deferrals ?? 0)
+    if (deferrals >= MAX_DEFERRALS) throw error
+
+    await job.updateData({ ...job.data, deferrals: deferrals + 1 })
+    await job.moveToDelayed(Date.now() + retryAfterMs, token)
+    throw new DelayedError()
+  }
+}
 
 /**
  * Whether this process has a Redis to run jobs against.

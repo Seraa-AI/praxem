@@ -561,6 +561,83 @@ attempt extends its own claim. What the default still buys, then, is recovery
 latency after a crash and nothing else. Shortening it is the cheap honest fix,
 and it is available now only because scenario 2's repair landed first.
 
+## The claim that outlived the process, repaired
+
+Both findings above are fixed, and the cheap fix turned out not to be the one
+that mattered.
+
+Shortening the lease was measured first and does not close it. The default
+became ten seconds, and the harness's own retry budget — a three-second lock,
+then three attempts two seconds apart — is exhausted at about five. A lease
+short enough to lapse inside _that_ budget would have to be shorter than several
+Actions legitimately take to start. Tuning one number against another that lives
+in a different file, chosen by different reasoning, was the defect; picking a
+better pair of numbers is not a repair, it is the same race with nicer odds.
+
+What closes it is the second finding. A refusal now says whether repeating it
+can help — `retryable` on `RuntimeError`, defaulted per code by
+`retryableForCode` in `@noda/protocol` so the answer lives next to the code
+rather than at thirty throw sites, and overridden at the two `conflict` sites
+that need it: a reused request key is `false`, a contended one `true`. It also
+says _when_, which is what turns advice into an action a queue can take. The
+claim is leased, so the refusal has a bound, and `retryAfterMs` carries it.
+
+Three values rather than two, and the third is the one that keeps this from
+regressing anything. `false` is terminal, `true` with a bound is deferrable, and
+`undefined` — every `action_failed` and every `internal` — is the runtime
+declining to guess, so the driver's existing policy stands untouched. Reading
+`undefined` as terminal would have dead-lettered every transient failure the app
+used to survive.
+
+`deliver` in `apps/todo-start/src/server/jobs.ts` is the whole translation, and
+the payoff is in which BullMQ verb each case reaches:
+
+| the runtime says                   | BullMQ               | costs an attempt      |
+| ---------------------------------- | -------------------- | --------------------- |
+| `retryable: false`                 | `UnrecoverableError` | no — dead-letters now |
+| `retryable: true` + `retryAfterMs` | `moveToDelayed`      | **no**                |
+| `undefined`                        | rethrow              | yes, as before        |
+
+That middle row is the repair. Waiting out a claim is not a failed attempt, so
+the work no longer races the budget — it defers until the claim can have lapsed
+and tries again, bounded by `MAX_DEFERRALS` so a key held forever still ends up
+somewhere a person will see it.
+
+Re-run, the same crash on the same two leases:
+
+                                  lease 10000ms    lease 60000ms
+    claim left by the crash          6006ms          56003ms
+    the Action body ran                1                0
+    job state                      completed        delayed
+    job attempts made               1 of 3           0 of 3
+    times deferred                     1                1
+    at the end                  stored outcome   25989ms of lease
+
+The right-hand column is the same lease that used to lose the work, and it is
+the one worth reading: `failed` became `delayed`, and three attempts of three
+became **zero**. Nothing recovered inside the harness's thirty-second window,
+because a minute-long claim cannot lapse inside one — but the work is late
+rather than gone, which is the only property that was ever in question. The
+left-hand column is the new default, where the crash costs one deferral of
+latency and nothing else.
+
+`deferrals` is asserted, not just the outcome. A redelivery that happened to
+arrive after the lease lapsed would recover too, and would pass a check on "the
+body ran once" while proving nothing about the mechanism.
+
+The harness consumes with the app's own `deliver` rather than a second copy of
+it, which is the same argument as the runner port: the scenario is about what a
+driver does with a refusal, so a private implementation here would measure the
+harness. And the mapping is the driver's, not core's — Noda says whether
+repeating is capable of helping, BullMQ owns how many times and how far apart.
+
+One thing this does **not** fix, and should not be read as fixing: a deferral
+waits the _configured_ lease rather than what is left of the holder's, because
+`begin` reports that a claim is live without reporting when it expires. It
+over-waits by up to one lease. Closing that means the idempotency port returning
+a remaining time, which touches core and `@noda/redis` together, and buys
+latency rather than correctness.
+
 ## The six, answered
 
 The note said: if the design answers all six in prose, it is ready to build.

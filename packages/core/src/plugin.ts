@@ -531,8 +531,20 @@ export function defineApp<
   const pluginOf: Record<string, AnyPlugin> = {}
   const pluginOfResource: Record<string, AnyPlugin> = {}
   const pluginOfThread: Record<string, AnyPlugin> = {}
+  const pluginIds = new Set<string>()
 
   for (const plugin of definition.plugins) {
+    // Every other name in an app is checked for collision, and a plugin id was
+    // the one that was not — latent only for as long as nothing is keyed by it.
+    // Its namespaced actions and parts would collide and say so, but a plugin
+    // whose actions happen not to overlap installs twice in silence, and the
+    // second copy wins every lookup in `pluginOf`: its services, its middleware
+    // scope, its thread definitions. Schema versioning keys a contract by
+    // plugin id, which turns that into the wrong version of a plugin answering
+    // for the right one.
+    if (pluginIds.has(plugin.id)) throw new Error(`Duplicate plugin id: ${plugin.id}`)
+    pluginIds.add(plugin.id)
+
     for (const action of Object.values(plugin.actions) as Action<any, any, any, any>[]) {
       if (actions[action.id]) throw new Error(`Duplicate action id: ${action.id}`)
       actions[action.id] = action
@@ -562,10 +574,9 @@ export function defineApp<
 
   // A scope naming a plugin that is not installed covers nothing, silently.
   // Far more likely to be a rename or a removal than an intention.
-  const installed = new Set(definition.plugins.map((plugin) => plugin.id))
   for (const layer of definition.middleware ?? []) {
     for (const id of scopedPlugins(layer)) {
-      if (!installed.has(id)) {
+      if (!pluginIds.has(id)) {
         throw new Error(`Middleware is scoped to plugin "${id}", which is not in this app`)
       }
     }

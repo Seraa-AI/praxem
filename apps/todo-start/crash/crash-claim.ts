@@ -14,12 +14,22 @@
  * `finally` — so the claim stands until its lease lapses, and every redelivery
  * in the meantime is told `in_flight` and refused.
  *
- * That makes the outcome a race between two numbers nobody sets together:
+ * That used to make the outcome a race between two numbers nobody sets together:
  * `invocationLeaseMs`, chosen for how long an Action may run, and the queue's
- * retry budget, chosen for how many times a failure is worth repeating. This
- * runs the same crash twice, varying only the lease, because a single run
- * cannot tell "the runtime recovers" from "the runtime happened to be
- * configured well".
+ * retry budget, chosen for how many times a failure is worth repeating. The
+ * first run of this harness measured the race being lost — the job dead-lettered
+ * with the body never having run and 26s still on the claim.
+ *
+ * It is no longer a race, because the two sides now say different things. An
+ * `in_flight` refusal is reported as retryable and carries how long the claim it
+ * lost to can last, so `deliver` defers the job instead of failing it, and
+ * `moveToDelayed` does not spend an attempt. The work waits the dead claim out
+ * rather than being thrown away racing it.
+ *
+ * So this still runs the same crash twice, varying only the lease, but for a
+ * different reason: one run has to show that the default recovers, and the other
+ * that a lease long enough to outlive the whole retry budget no longer loses the
+ * work — it only makes it late.
  *
  *     pnpm --filter docker dev
  *     pnpm --filter todo-start crash:claim
@@ -73,6 +83,8 @@ interface Run {
   runs: number
   state: string | undefined
   attemptsMade: number | undefined
+  /** How many times the refusal was waited out instead of spending an attempt. */
+  deferrals: number
   failedReason: string
   claimedBeforeKill: number
   claimTtlAfterKill: number
@@ -188,6 +200,7 @@ async function crash({ label, leaseMs }: { label: string; leaseMs: number }): Pr
   const runs = Number((await redis.get(runsKey)) ?? 0)
   const job = await queue.getJob(jobId)
   const state = await job?.getState()
+  const deferrals = Number((job?.data as { deferrals?: number } | undefined)?.deferrals ?? 0)
   const claimTtlMs = await redis.pttl(claimKey)
   // Distinguishes a claim still blocking the intent from a retained outcome:
   // the same key holds both, and after completion its TTL is the result's
@@ -219,6 +232,7 @@ async function crash({ label, leaseMs }: { label: string; leaseMs: number }): Pr
     runs,
     state,
     attemptsMade: job?.attemptsMade,
+    deferrals,
     failedReason: job?.failedReason ?? 'none',
     claimedBeforeKill,
     claimTtlAfterKill,
@@ -227,21 +241,25 @@ async function crash({ label, leaseMs }: { label: string; leaseMs: number }): Pr
   }
 }
 
-// The default `invocationLeaseMs`, which is what an application that has never
-// thought about this is running.
-const stranded = await crash({ label: 'lease outlives the retry budget', leaseMs: 60_000 })
+// `DEFAULT_INVOCATION_LEASE_MS`, which is what an application that has never
+// thought about this is running. Written out rather than imported so the two
+// numbers below read side by side.
+const onDefault = await crash({ label: 'the default lease', leaseMs: 10_000 })
 // The only variable that changed. Everything else — the crash, the queue, the
-// retries, the worker — is identical.
-const recovered = await crash({ label: 'lease lapses first', leaseMs: 2_000 })
+// retries, the worker — is identical. Long enough that the claim outlives both
+// the whole retry budget and this harness's settle window, which is what makes
+// it the hard case rather than a slower version of the first.
+const onLongLease = await crash({ label: 'a lease that outlives everything', leaseMs: 60_000 })
 
 console.log('\n─────────────────────────────────────────────')
-for (const run of [stranded, recovered]) {
+for (const run of [onDefault, onLongLease]) {
   console.log(`${run.label}`)
   console.log(`  invocationLeaseMs        ${run.leaseMs}`)
   console.log(`  claim left by the crash  ${describeLease(run.claimTtlAfterKill)}`)
   console.log(`  the Action body ran      ${run.runs} time(s)`)
   console.log(`  job state                ${run.state}`)
-  console.log(`  job attempts made        ${run.attemptsMade}`)
+  console.log(`  job attempts made        ${run.attemptsMade} of ${ATTEMPTS}`)
+  console.log(`  times deferred           ${run.deferrals}`)
   console.log(`  job failure              ${run.failedReason}`)
   console.log(`  outcome recorded         ${run.recorded}`)
   console.log(
@@ -250,27 +268,45 @@ for (const run of [stranded, recovered]) {
 }
 console.log('─────────────────────────────────────────────')
 
-if (recovered.runs !== 1 || recovered.state !== 'completed' || !recovered.recorded) {
-  throw new Error('A claim whose lease lapsed before the retries ran out was not recovered')
+// The claim the crash left is waited out rather than raced, so the default
+// recovers on its own. `deferrals` is asserted because it is the mechanism: the
+// same recovery could happen by luck if a redelivery simply arrived after the
+// lease lapsed, and that would pass a check on `runs` alone.
+if (
+  onDefault.runs !== 1 ||
+  onDefault.state !== 'completed' ||
+  !onDefault.recorded ||
+  onDefault.deferrals < 1
+) {
+  throw new Error(
+    'A crash at the claim did not recover on the default lease, or recovered without deferring — ' +
+      'the finding needs re-reading',
+  )
 }
 
-// Every clause of the conclusion printed below, asserted. Checking only "the
-// body never ran" and "the job failed" would also pass if BullMQ had failed the
-// job on its own — exceeding `maxStalledCount`, say — without the runtime ever
-// being invoked, and the harness would then report an `in_flight` refusal that
-// never happened.
+// The hard case. Nothing here recovers inside the settle window, because the
+// claim lasts a minute by construction; what is asserted is that the work is
+// still waiting rather than gone. `attemptsMade` is the point — a deferral must
+// not spend one, or a long lease is back to being a race the work loses.
 if (
-  stranded.runs !== 0 ||
-  stranded.state !== 'failed' ||
-  !stranded.failedReason.includes('already in flight') ||
-  stranded.recorded ||
-  stranded.claimTtlMs <= 0
+  onLongLease.runs !== 0 ||
+  onLongLease.state !== 'delayed' ||
+  onLongLease.deferrals < 1 ||
+  (onLongLease.attemptsMade ?? 0) >= ATTEMPTS ||
+  onLongLease.recorded ||
+  onLongLease.claimTtlMs <= 0
 ) {
-  throw new Error('The stranded claim did not behave as measured; the finding needs re-reading')
+  throw new Error(
+    'A lease outliving the retry budget did not leave the work delayed and intact; ' +
+      'the finding needs re-reading',
+  )
 }
 
 console.log(
-  '\nSTRANDED: the work was accepted, claimed, never executed, and the queue gave up\n' +
-    'while the claim that refused it was still held.',
+  '\nRECOVERED: on the default lease the crash costs latency and nothing else — the claim\n' +
+    'is waited out, the body runs once, and the outcome is recorded.\n' +
+    '\nINTACT: on a lease long enough to outlive the retry budget the work is late rather\n' +
+    `than lost — delayed with ${onLongLease.attemptsMade} of ${ATTEMPTS} attempts spent, because\n` +
+    'waiting out a claim is not a failed attempt.',
 )
 process.exit(0)

@@ -103,9 +103,21 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
               // failed, and also published to the topics so every other open
               // client repairs itself rather than only this one.
               ...spreadIf('invalidate', error.invalidate),
+              // Whether a second attempt could go differently. Omitted when the
+              // runtime does not know, so a caller reading it absent keeps its
+              // own policy rather than inheriting a guess as an answer.
+              ...spreadIf('retryable', error.retryable),
+              ...spreadIf('retryAfterMs', error.retryAfterMs),
             },
           },
           statusForCode(error.code),
+          // The same fact in the form an HTTP client already understands, so a
+          // caller that never reads the body still waits the right amount. Whole
+          // seconds and at least one, because that is what the header can say —
+          // the body keeps the millisecond value for anyone who wants it.
+          error.retryAfterMs === undefined
+            ? {}
+            : { 'retry-after': String(Math.max(1, Math.ceil(error.retryAfterMs / 1000))) },
         )
       }
       const message = error instanceof Error ? error.message : String(error)
@@ -147,10 +159,10 @@ async function readJson(request: Request): Promise<unknown> {
   }
 }
 
-function json(body: unknown, status = 200): Response {
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...headers },
   })
 }
 
