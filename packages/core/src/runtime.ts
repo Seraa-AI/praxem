@@ -908,7 +908,10 @@ export class Runtime {
       )
     } catch (error) {
       // A failed attempt must not poison the key: the caller is expected to
-      // retry, and a claim nobody can release would block it forever.
+      // retry, and a claim nobody can release would block it forever. Reaching
+      // here means the transaction did not commit — nothing after it throws —
+      // so an outcome `complete` already recorded describes rolled-back work
+      // and goes too.
       await store.release(key, claim.token)
       throw error
     } finally {

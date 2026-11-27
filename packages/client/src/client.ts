@@ -208,6 +208,18 @@ export class Client<A extends App<any>> {
   private readonly topics: TopicScheme
   private readonly topicManager: TopicManager | undefined
   private readonly threads = new Map<string, ThreadState>()
+  /**
+   * Per thread, the work of applying its frames, chained so each lands in the
+   * order it arrived. Part validation is asynchronous, so without this a part
+   * could land after the delta that appends to it, and a `topic.ready` could
+   * be acted on before the replay it ends.
+   */
+  private readonly threadWork = new Map<string, Promise<void>>()
+  /**
+   * Threads whose join is in flight, with the events replayed so far. On an
+   * `expired` ready the thread is rebuilt from exactly these.
+   */
+  private readonly replaying = new Map<string, Array<{ event: ThreadEvent; cursor?: string }>>()
   private readonly threadListeners = new Map<string, Set<(state: ThreadState) => void>>()
   private localMessages = 0
   private readonly eventListeners = new Map<
@@ -222,7 +234,10 @@ export class Client<A extends App<any>> {
     this.actions = this.actionProxy()
 
     if (options.realtime) {
-      this.topicManager = new TopicManager(options.realtime)
+      this.topicManager = new TopicManager(options.realtime, (topic) => {
+        const threadId = this.topics.threadIdOf?.(topic)
+        if (threadId) this.inOrder(threadId, () => void this.replaying.set(threadId, []))
+      })
       options.realtime.onFrame((frame) => this.applyFrame(frame))
       let opened = false
       options.realtime.onStatus((status) => {
@@ -635,6 +650,7 @@ export class Client<A extends App<any>> {
     this.topicManager?.forgetCursors()
     const threadIds = [...this.threads.keys()]
     this.threads.clear()
+    this.replaying.clear()
     for (const threadId of threadIds) {
       for (const listener of this.threadListeners.get(threadId) ?? []) listener(emptyThreadState())
     }
@@ -717,6 +733,22 @@ export class Client<A extends App<any>> {
    * Wire payloads are untrusted until validated against the part schema the app
    * declared (brief §26). An invalid part is dropped rather than rendered.
    */
+  /** Run `work` after everything already queued for this thread. */
+  private inOrder(threadId: string, work: () => void | Promise<void>): void {
+    const previous = this.threadWork.get(threadId) ?? Promise.resolve()
+    // Work queued before a `reset` belongs to the previous principal's session.
+    const epoch = this.cache.epoch
+    const next = previous
+      .then(() => (this.cache.epoch === epoch ? work() : undefined))
+      .catch((error: unknown) =>
+        this.options.onError?.(error instanceof Error ? error : new Error(String(error))),
+      )
+    this.threadWork.set(threadId, next)
+    void next.finally(() => {
+      if (this.threadWork.get(threadId) === next) this.threadWork.delete(threadId)
+    })
+  }
+
   private async applyThreadFrame(
     threadId: string,
     event: ThreadEvent,
@@ -740,6 +772,7 @@ export class Client<A extends App<any>> {
       }
     }
 
+    this.replaying.get(threadId)?.push({ event: checked, ...(cursor ? { cursor } : {}) })
     const current = this.threads.get(threadId) ?? emptyThreadState()
     const next = applyThreadEvent(current, checked, cursor)
     // Only a durable event advances what a reconnect resumes from.
@@ -776,7 +809,9 @@ export class Client<A extends App<any>> {
         this.cache.mergeCollection(frame.collection, frame.added ?? [], frame.removed ?? [])
         break
       case 'thread.event': {
-        void this.applyThreadFrame(frame.threadId, frame.event, frame.cursor)
+        this.inOrder(frame.threadId, () =>
+          this.applyThreadFrame(frame.threadId, frame.event, frame.cursor),
+        )
         return
       }
       case 'thread.status': {
@@ -794,10 +829,26 @@ export class Client<A extends App<any>> {
         // rebuilding from the replay is the only honest response — appending
         // would leave a thread that looks complete and is not.
         const threadId = this.topics.threadIdOf?.(frame.topic)
-        if (frame.resume === 'expired' && threadId) {
-          this.setThreadState(threadId, emptyThreadState())
+        const cursor = frame.cursor
+        if (!threadId) {
+          if (cursor) this.topicManager?.rememberCursor(frame.topic, cursor)
+          break
         }
-        if (frame.cursor) this.topicManager?.rememberCursor(frame.topic, frame.cursor)
+        // After the replay's events have landed, which arrived before this.
+        this.inOrder(threadId, () => {
+          const replayed = this.replaying.get(threadId)
+          this.replaying.delete(threadId)
+          if (frame.resume === 'expired') {
+            // The replay is the whole history; what was held before it is
+            // a fragment. Rebuilt from the replay, not emptied after it.
+            let rebuilt = emptyThreadState()
+            for (const entry of replayed ?? []) {
+              rebuilt = applyThreadEvent(rebuilt, entry.event, entry.cursor)
+            }
+            this.setThreadState(threadId, rebuilt)
+          }
+          if (cursor) this.topicManager?.rememberCursor(frame.topic, cursor)
+        })
         break
       }
       case 'error':

@@ -144,7 +144,7 @@ describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis idempotency', () => {
     expect(await idem.renew('renew', first.token, 500)).toBe(false)
   })
 
-  it('releases only an unfinished claim, and only its own', async () => {
+  it('releases only its own claim', async () => {
     const idem = store()
     const claim = await begin(idem, 'k5')
     if (claim.status !== 'fresh') throw new Error('expected a fresh claim')
@@ -156,15 +156,29 @@ describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis idempotency', () => {
     expect((await begin(idem, 'k5')).status).toBe('fresh')
   })
 
-  it('will not release a completed claim, so a retry still replays', async () => {
+  it('forgets a completed claim whose attempt then failed, so a retry executes', async () => {
+    // `complete` runs inside the invocation's transaction. If the commit then
+    // fails, the runtime releases: replaying the recorded outcome would report
+    // success for work that rolled back.
     const idem = store()
     const claim = await begin(idem, 'k6')
     if (claim.status !== 'fresh') throw new Error('expected a fresh claim')
 
-    await idem.complete('k6', { token: claim.token, result: { output: 'done' } })
+    await idem.complete('k6', { token: claim.token, result: { output: 'rolled back' } })
     await idem.release('k6', claim.token)
 
-    expect(await begin(idem, 'k6')).toEqual({ status: 'done', result: { output: 'done' } })
+    expect((await begin(idem, 'k6')).status).toBe('fresh')
+  })
+
+  it("does not let another attempt's release remove a completed claim", async () => {
+    const idem = store()
+    const claim = await begin(idem, 'k7')
+    if (claim.status !== 'fresh') throw new Error('expected a fresh claim')
+    await idem.complete('k7', { token: claim.token, result: { output: 'done' } })
+
+    await idem.release('k7', 'a-superseded-attempt')
+
+    expect(await begin(idem, 'k7')).toEqual({ status: 'done', result: { output: 'done' } })
   })
 
   it('gives exactly one of many racing attempts the claim', async () => {

@@ -76,11 +76,11 @@ const RENEW = `
   return redis.call('PEXPIRE', KEYS[1], ARGV[2])
 `
 
-/** Release an unfinished claim, but only this attempt's. */
+/** Forget this attempt's claim, finished or not — its outcome did not commit. Never another attempt's. */
 const RELEASE = `
-  local claim = redis.call('HMGET', KEYS[1], 'token', 'done')
-  if claim[1] ~= ARGV[1] then return 0 end
-  if claim[2] == '1' then return 0 end
+  local token = redis.call('HGET', KEYS[1], 'token')
+  if token ~= ARGV[1] then return 0 end
+  -- Completed or not: the attempt's outcome did not commit (see release).
   redis.call('DEL', KEYS[1])
   return 1
 `

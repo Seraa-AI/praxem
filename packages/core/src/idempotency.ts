@@ -67,7 +67,21 @@ export interface IdempotencyStore {
    * the window between committing the work and remembering that it happened.
    */
   complete(key: string, options: { token: string; result: unknown; tx?: unknown }): Promise<boolean>
-  /** Release a claim so a genuine retry can proceed after a failure. */
+  /**
+   * The attempt holding `token` failed before its outcome committed: forget
+   * the claim, so a retry executes instead of returning that outcome.
+   *
+   * Including a claim already marked complete. `complete` runs inside the
+   * invocation's transaction, so a commit that then fails leaves an outcome
+   * recorded for work that never happened — and a retry that returned it would
+   * report success for a rolled-back write. The token check still keeps a
+   * superseded attempt from removing the claim of the one that replaced it.
+   *
+   * A store that joins the transaction (`tx` on `complete`) has nothing to
+   * forget: its record rolls back with the work. One that cannot — Redis —
+   * still has a window if the process dies between the failed commit and this
+   * call; closing that needs reconciliation, not this.
+   */
   release(key: string, token: string): Promise<void>
 }
 
@@ -168,7 +182,7 @@ export function createMemoryIdempotencyStore(
 
     async release(key, token) {
       const existing = claims.get(key)
-      if (existing && !existing.done && existing.token === token) claims.delete(key)
+      if (existing && existing.token === token) claims.delete(key)
     },
   }
 }
