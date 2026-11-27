@@ -17,7 +17,7 @@ function TodoListPage() {
   // carries identified envelopes and the cache normalizes them itself.
   // Roots only: a step is rendered under its parent, and a list of everything
   // would show each one twice.
-  const todos = useCollection<Todo>('todos.roots', {
+  const todos = useCollection('todos.roots', {
     action: 'todos.list',
     input: { parentId: 'root' },
   })
@@ -119,7 +119,7 @@ function TodoRow({ todo: listed, roots }: { todo: Todo; roots: readonly Todo[] }
   // or by the agent is just as real as one started here.
   const running = todo.status === 'running'
   const dueIn = useCountdown(todo.scheduledFor)
-  const steps = useCollection<Todo>(`todos.children:${todo.id}`, {
+  const steps = useCollection(`todos.children:${todo.id}`, {
     action: 'todos.list',
     input: { parentId: todo.id },
   })

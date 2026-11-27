@@ -1,0 +1,172 @@
+import { act, renderHook, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { describe, expect, it } from 'vitest'
+import { createClient } from '@noda/client'
+import type { ActionResponse, Client, HttpTransport } from '@noda/client'
+import type { App } from '@noda/core'
+import { useCollection, useResource } from './hooks'
+import { NodaProvider } from './provider'
+
+interface Note {
+  id: string
+  title: string
+  version: number
+}
+
+const note = (id: string, version = 1): Note => ({ id, title: `note ${id}`, version })
+const envelope = (entity: Note) => ({
+  type: 'note',
+  id: entity.id,
+  version: entity.version,
+  data: entity,
+})
+
+/** An HTTP transport answering from a function, counting calls per action. */
+function countingHttp(answer: (action: string, input: unknown) => ActionResponse) {
+  const calls: Array<{ action: string; input: unknown }> = []
+  const http: HttpTransport = {
+    call: async (action, input) => {
+      calls.push({ action, input })
+      return answer(action, input)
+    },
+    discover: async () => ({ items: [] }),
+  }
+  return { http, calls }
+}
+
+function wrapperFor(client: Client<App>) {
+  return function Wrapper({ children }: { children: ReactNode }) {
+    return <NodaProvider client={client}>{children}</NodaProvider>
+  }
+}
+
+const listOf = (...notes: Note[]): ActionResponse => ({
+  data: notes,
+  resources: notes.map(envelope),
+})
+
+describe('useCollection fetch policies', () => {
+  it('cache-and-network reads on mount even when the cache holds the list', async () => {
+    const { http, calls } = countingHttp(() => listOf(note('1')))
+    const client = createClient<App>({ http })
+    await client.collection('notes', { action: 'notes.list' }).refetch()
+
+    renderHook(() => useCollection<Note>('notes', { action: 'notes.list' }), {
+      wrapper: wrapperFor(client),
+    })
+    await waitFor(() => expect(calls).toHaveLength(2))
+  })
+
+  it('cache-first does not read when the cache already holds the list', async () => {
+    const { http, calls } = countingHttp(() => listOf(note('1')))
+    const client = createClient<App>({ http })
+    await client.collection('notes', { action: 'notes.list' }).refetch()
+
+    const { result } = renderHook(
+      () => useCollection<Note>('notes', { action: 'notes.list' }, { fetchPolicy: 'cache-first' }),
+      { wrapper: wrapperFor(client) },
+    )
+    await waitFor(() => expect(result.current.isLoading).toBe(false))
+    expect(result.current.data?.map((entry) => entry.id)).toEqual(['1'])
+    expect(calls).toHaveLength(1)
+  })
+
+  it('cache-first reads when the cache has nothing', async () => {
+    const { http, calls } = countingHttp(() => listOf(note('1')))
+    const client = createClient<App>({ http })
+
+    const { result } = renderHook(
+      () => useCollection<Note>('notes', { action: 'notes.list' }, { fetchPolicy: 'cache-first' }),
+      { wrapper: wrapperFor(client) },
+    )
+    await waitFor(() => expect(result.current.data).toHaveLength(1))
+    expect(calls).toHaveLength(1)
+  })
+
+  it('cache-only never reads, even when invalidated', async () => {
+    const { http, calls } = countingHttp(() => listOf(note('1')))
+    const client = createClient<App>({ http })
+
+    const { result } = renderHook(
+      () => useCollection<Note>('notes', { action: 'notes.list' }, { fetchPolicy: 'cache-only' }),
+      { wrapper: wrapperFor(client) },
+    )
+    act(() => client.cache.invalidateCollection('notes'))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    expect(result.current.data).toBeUndefined()
+    expect(calls).toHaveLength(0)
+  })
+})
+
+describe('useCollection pagination', () => {
+  it('appends the next page through fetchMore', async () => {
+    const { http } = countingHttp((_action, input) => {
+      const cursor =
+        typeof input === 'object' && input !== null && 'cursor' in input ? input.cursor : undefined
+      return cursor === 'c2'
+        ? { data: { items: [] }, resources: [envelope(note('3'))] }
+        : {
+            data: { items: [], nextCursor: 'c2' },
+            resources: [envelope(note('1')), envelope(note('2'))],
+          }
+    })
+    const client = createClient<App>({ http })
+
+    const { result } = renderHook(
+      () => useCollection<Note>('notes', { action: 'notes.page', input: {}, paginated: true }),
+      { wrapper: wrapperFor(client) },
+    )
+    await waitFor(() => expect(result.current.hasMore).toBe(true))
+
+    await act(() => result.current.fetchMore())
+    expect(result.current.data?.map((entry) => entry.id)).toEqual(['1', '2', '3'])
+    expect(result.current.hasMore).toBe(false)
+  })
+})
+
+describe('reset', () => {
+  it('sends a mounted list back to loading and reads it again', async () => {
+    let tenant = 'a'
+    const { http, calls } = countingHttp(() => listOf(note(`${tenant}-1`)))
+    const client = createClient<App>({ http })
+
+    const { result } = renderHook(() => useCollection<Note>('notes', { action: 'notes.list' }), {
+      wrapper: wrapperFor(client),
+    })
+    await waitFor(() => expect(result.current.data?.[0]?.id).toBe('a-1'))
+
+    tenant = 'b'
+    act(() => client.reset())
+    await waitFor(() => expect(result.current.data?.[0]?.id).toBe('b-1'))
+    expect(calls).toHaveLength(2)
+  })
+})
+
+describe('useResource', () => {
+  it('reads again on every invalidation, not only the first', async () => {
+    let version = 1
+    const { http, calls } = countingHttp(() => ({
+      data: note('1', version),
+      resources: [envelope(note('1', version))],
+    }))
+    const client = createClient<App>({ http })
+    const load = (c: Client<App>) =>
+      c.actions['notes.get']?.({ id: '1' }).then(() => note('1', version)) ??
+      Promise.reject(new Error('no action'))
+
+    renderHook(() => useResource<App, 'note'>({ type: 'note', id: '1', load }), {
+      wrapper: wrapperFor(client),
+    })
+    await waitFor(() => expect(calls).toHaveLength(1))
+
+    // Before the fix the first revalidation left its in-flight marker set,
+    // and this second invalidation of the same mounted record was ignored.
+    version = 2
+    act(() => client.cache.invalidateEntity({ type: 'note', id: '1' }))
+    await waitFor(() => expect(calls).toHaveLength(2))
+    version = 3
+    act(() => client.cache.invalidateEntity({ type: 'note', id: '1' }))
+    await waitFor(() => expect(calls).toHaveLength(3))
+  })
+})

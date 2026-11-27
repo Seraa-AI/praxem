@@ -49,6 +49,24 @@ export interface CollectionState {
    * invalidation cannot mark the collection fresh after it.
    */
   revision: number
+  /**
+   * Where the next page starts, for a paginated collection. Absent when there
+   * is no further page, or the collection is not paginated.
+   */
+  nextCursor?: string
+}
+
+/** How a read's membership combines with what the collection already holds. */
+export interface CollectionWrite {
+  /**
+   * `replace` (the default) makes this read the whole membership. `append`
+   * adds it after what is there, skipping identities already present — the
+   * next page of a cursor-paginated list, which may overlap the previous one
+   * when something was inserted between the two reads.
+   */
+  mode?: 'replace' | 'append'
+  /** Where the page after this one starts; absent when this was the last. */
+  nextCursor?: string | undefined
 }
 
 /** Shared instance: an unresolved collection must not be a new object per read. */
@@ -80,6 +98,7 @@ export class NormalizedCache {
   private readonly resolved = new Map<string, unknown[]>()
   private readonly entityListeners = new Map<EntityKey, Set<Listener>>()
   private readonly collectionListeners = new Map<string, Set<Listener>>()
+  private generation = 0
 
   // -------------------------------------------------------------------------
   // The one door
@@ -220,16 +239,23 @@ export class NormalizedCache {
     type: string,
     entities: unknown[],
     keyOf: (entity: unknown) => string,
+    write: CollectionWrite = {},
   ): void {
     this.writeCollectionRefs(
       name,
       entities.map((entity) => ({ type, id: keyOf(entity) })),
       entities,
+      write,
     )
   }
 
   /** Membership from refs the server already identified. */
-  writeCollectionRefs(name: string, refs: ResourceRefWire[], values?: unknown[]): void {
+  writeCollectionRefs(
+    name: string,
+    refs: ResourceRefWire[],
+    values?: unknown[],
+    write: CollectionWrite = {},
+  ): void {
     // Entities first, through the one door, so a snapshot cannot undo a newer
     // live update and every dependent view is notified exactly once.
     values?.forEach((value, index) => {
@@ -237,10 +263,18 @@ export class NormalizedCache {
       if (ref) this.writeEntity(ref, value)
     })
 
-    const keys = refs.map(entityKey)
     const previous = this.collections.get(name)
+    const incoming = refs.map(entityKey)
+    const held = write.mode === 'append' ? previous?.refs : undefined
+    const present = new Set(held)
+    const keys = held ? [...held, ...incoming.filter((key) => !present.has(key))] : incoming
 
-    this.collections.set(name, { refs: keys, stale: false, revision: previous?.revision ?? 0 })
+    this.collections.set(name, {
+      refs: keys,
+      stale: false,
+      revision: previous?.revision ?? 0,
+      ...(write.nextCursor === undefined ? {} : { nextCursor: write.nextCursor }),
+    })
     this.reindex(name, previous?.refs, keys)
     this.resolved.delete(name)
     this.notify(this.collectionListeners.get(name))
@@ -259,6 +293,61 @@ export class NormalizedCache {
   /** Capture before a refetch, compare when it returns. */
   revisionOf(name: string): number {
     return this.getCollection(name).revision
+  }
+
+  // -------------------------------------------------------------------------
+  // Whole-cache operations
+  // -------------------------------------------------------------------------
+
+  /**
+   * Which generation of the cache this is. `reset` advances it.
+   *
+   * A read captures it when it leaves and gives up on its result if it moved.
+   * Per-collection revisions cannot do this: they start again from nothing
+   * after a reset, so a read that left under the previous principal would
+   * find the revision it expected and write the previous tenant's records into
+   * the new cache.
+   */
+  get epoch(): number {
+    return this.generation
+  }
+
+  /**
+   * Forget everything: entities, tombstones, collections.
+   *
+   * For a change of principal — signing out, switching organization — where
+   * nothing held so far may be shown again. Every watcher is notified, so what
+   * was on screen goes to its unloaded state rather than lingering.
+   */
+  reset(): void {
+    this.generation += 1
+    const entityKeys = [...this.entities.keys(), ...this.tombstones.keys()]
+    const collectionNames = [...this.collections.keys()]
+
+    this.entities.clear()
+    this.tombstones.clear()
+    this.collections.clear()
+    this.dependents.clear()
+    this.resolved.clear()
+
+    for (const key of entityKeys) this.notify(this.entityListeners.get(key))
+    for (const name of collectionNames) this.notify(this.collectionListeners.get(name))
+  }
+
+  /**
+   * Stop trusting everything, without throwing any of it away.
+   *
+   * For a reconnect: projections published while the socket was down never
+   * arrived, so every record and membership may be behind. Each is kept on
+   * screen and marked stale, and whatever is still being watched reads again.
+   */
+  invalidateAll(): void {
+    for (const [key, record] of this.entities) {
+      if (record.stale) continue
+      this.entities.set(key, { ...record, stale: true })
+      this.notify(this.entityListeners.get(key))
+    }
+    for (const name of this.collections.keys()) this.invalidateCollection(name)
   }
 
   // -------------------------------------------------------------------------
