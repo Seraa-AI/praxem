@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { encodeFrame } from '@noda/protocol'
-import type { ServerFrame } from '@noda/protocol'
+import type { ClientFrame, ServerFrame } from '@noda/protocol'
 import { websocketTransport } from './transport'
 import type { WebSocketLike } from './transport'
 
@@ -60,5 +60,48 @@ describe('websocket transport reconnect', () => {
     opened.at(-1)?.open()
 
     expect(opened.flatMap((socket) => socket.sent)).toEqual([])
+  })
+})
+
+describe('websocket transport bounds', () => {
+  it('drops a malformed frame and reports it, and keeps delivering', () => {
+    opened.length = 0
+    const errors: Error[] = []
+    const transport = websocketTransport('ws://test/_ai', {
+      WebSocketImpl: FakeSocket,
+      onError: (error) => errors.push(error),
+    })
+    const received: ServerFrame[] = []
+    transport.onFrame((frame) => received.push(frame))
+    transport.connect()
+    const socket = opened[0]
+    socket?.open()
+
+    socket?.onmessage?.(new MessageEvent('message', { data: '{"t":"resource.updated"}' }))
+    socket?.receive({ t: 'topic.ready', topic: 'thread/t1' })
+
+    expect(errors.map((error) => error.message)).toEqual([
+      'Malformed frame: "resource" must be an object',
+    ])
+    expect(received).toEqual([{ t: 'topic.ready', topic: 'thread/t1' }])
+  })
+
+  it('refuses to queue past its limit while the socket is down', () => {
+    opened.length = 0
+    const transport = websocketTransport('ws://test/_ai', {
+      WebSocketImpl: FakeSocket,
+      maxPendingFrames: 2,
+    })
+    const stop: ClientFrame = { t: 'thread.stop', threadId: 't1' }
+
+    transport.send(stop)
+    transport.send(stop)
+    expect(() => transport.send(stop)).toThrow(/2 frames are already waiting/)
+
+    // Opening flushes the queue, after which sending works again.
+    opened[0]?.open()
+    expect(opened[0]?.sent).toHaveLength(2)
+    transport.send(stop)
+    expect(opened[0]?.sent).toHaveLength(3)
   })
 })

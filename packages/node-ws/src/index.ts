@@ -5,7 +5,14 @@ import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
 import type { Noda, Principal } from '@noda/core'
 import { createSession, toWireError } from '@noda/core'
-import { decodeClientFrame, encodeFrame, HANDSHAKE, type ServerFrame } from '@noda/protocol'
+import {
+  FrameError,
+  MAX_CLIENT_FRAME_BYTES,
+  decodeClientFrame,
+  encodeFrame,
+  HANDSHAKE,
+  type ServerFrame,
+} from '@noda/protocol'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { toWebRequest } from './http'
 
@@ -24,7 +31,29 @@ export interface NodeWebSocketOptions {
    */
   principal?: (request: Request) => Principal | Promise<Principal>
   onError?: (error: unknown) => void
+  /**
+   * The largest message a client may send. Larger ones close the connection
+   * (1009) before they are buffered. Defaults to `MAX_CLIENT_FRAME_BYTES`.
+   */
+  maxFrameBytes?: number
+  /**
+   * How much may wait unsent for one client before it is dropped (1013).
+   *
+   * A client that stops reading — a backgrounded tab, a stalled network —
+   * would otherwise make this process hold everything published to its topics
+   * until memory runs out. Dropping it is the bound; it reconnects and resumes
+   * from its cursors. Defaults to `DEFAULT_MAX_BUFFERED_BYTES`.
+   */
+  maxBufferedBytes?: number
+  /** Passed to each session. See `SessionOptions.maxHeldFrames`. */
+  maxHeldFrames?: number
 }
+
+/** See `NodeWebSocketOptions.maxBufferedBytes`. */
+export const DEFAULT_MAX_BUFFERED_BYTES = 8 * 1024 * 1024
+
+/** "Try again later": the close code for a peer dropped for not keeping up. */
+const OVERLOADED = 1013
 
 export interface NodeWebSocketAdapter {
   /** Attach to a Node server: handles only upgrades on `path`. */
@@ -50,7 +79,11 @@ export function attachNodeSockets(
 ): NodeWebSocketAdapter {
   const path = options.path ?? HANDSHAKE.path
   const resolvePrincipal = options.principal ?? ((request: Request) => noda.principal(request))
-  const wss = new WebSocketServer({ noServer: true })
+  const maxFrameBytes = options.maxFrameBytes ?? MAX_CLIENT_FRAME_BYTES
+  const maxBufferedBytes = options.maxBufferedBytes ?? DEFAULT_MAX_BUFFERED_BYTES
+  // `maxPayload` refuses an oversized message as it arrives, before `ws` has
+  // assembled it; the decoder's limit then covers any host bypassing this.
+  const wss = new WebSocketServer({ noServer: true, maxPayload: maxFrameBytes })
   const attached = new Map<
     HttpServer,
     (request: IncomingMessage, socket: Duplex, head: Buffer) => void
@@ -65,8 +98,20 @@ export function attachNodeSockets(
   })
 
   async function bind(socket: WebSocket, request: IncomingMessage): Promise<void> {
+    const drop = (reason: string) => {
+      noda.log.warn('socket.overloaded', 'Dropped a WebSocket client that was not keeping up.', {
+        reason,
+      })
+      // A close reason is capped at 123 bytes by the protocol.
+      socket.close(OVERLOADED, reason.slice(0, 120))
+    }
     const send = (frame: ServerFrame) => {
-      if (socket.readyState === socket.OPEN) socket.send(encodeFrame(frame))
+      if (socket.readyState !== socket.OPEN) return
+      if (socket.bufferedAmount > maxBufferedBytes) {
+        drop(`more than ${maxBufferedBytes} bytes unsent`)
+        return
+      }
+      socket.send(encodeFrame(frame))
     }
 
     let principal: Principal
@@ -86,13 +131,22 @@ export function attachNodeSockets(
       threads: noda.threads,
       principal,
       send,
+      ...(options.maxHeldFrames !== undefined ? { maxHeldFrames: options.maxHeldFrames } : {}),
+      overloaded: drop,
     })
 
     socket.on('message', (raw: Buffer | string) => {
       void (async () => {
         try {
-          await session.handle(decodeClientFrame(raw.toString()))
+          await session.handle(decodeClientFrame(raw.toString(), { maxBytes: maxFrameBytes }))
         } catch (error) {
+          // A malformed frame is the client's mistake, and its message says
+          // what was wrong without echoing what was sent — not a fault of ours
+          // worth reporting.
+          if (error instanceof FrameError) {
+            send({ t: 'error', code: error.code, message: error.message })
+            return
+          }
           report('socket.frame-failed', 'A WebSocket frame could not be handled.', error)
           // A refusal is not an internal error. Flattening every failure to
           // `internal` tells a client to retry something it must not retry,

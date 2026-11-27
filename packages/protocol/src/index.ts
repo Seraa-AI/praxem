@@ -21,3 +21,12 @@ export type {
 export type { Topic } from './topics'
 
 export { decodeClientFrame, decodeServerFrame, encodeFrame, HANDSHAKE } from './codec'
+export type { DecodeOptions } from './codec'
+export {
+  FrameError,
+  MAX_CLIENT_FRAME_BYTES,
+  clientFrameProblem,
+  isClientFrame,
+  isServerFrame,
+  serverFrameProblem,
+} from './validate'

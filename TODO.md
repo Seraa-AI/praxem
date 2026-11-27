@@ -10,12 +10,13 @@ section by what blocks the most.
 
 ## Blocking real use
 
-**The protocol trusts what it is sent.** Frames are cast after checking for a
-string `t`: no structural validation, no version negotiation, no size limit. The
-server still returns raw internal exception text to clients, though a
-`RuntimeError` now keeps its code instead of arriving as `internal`. And nothing
-is bounded — replay buffers live frames without a ceiling, `node-ws` ignores socket
-backpressure, and the client's outbound queue can grow without limit.
+**The protocol negotiates no version.** Frames are now checked structurally
+on both ends, with a size limit and bounded string and list lengths for client
+frames. Each buffer has a ceiling: a join's replay buffer, `node-ws`'s unsent
+backlog per socket (the client is dropped with 1013 and resumes from its
+cursors), and the client's outbound queue. What is still missing is the
+handshake: `PROTOCOL_VERSION` exists, but neither end sends or checks it, so an
+incompatible peer is found by its first malformed frame rather than at connect.
 
 **Authorization has no session behind it.** `Principal` is resolved by the host
 and nothing verifies it. There is no session contract, no host binding, no

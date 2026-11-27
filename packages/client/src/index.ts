@@ -24,7 +24,13 @@ export type {
   Projection,
 } from './cache'
 
-export { ActionCallError, TopicManager, httpTransport, websocketTransport } from './transport'
+export {
+  ActionCallError,
+  DEFAULT_MAX_PENDING_FRAMES,
+  TopicManager,
+  httpTransport,
+  websocketTransport,
+} from './transport'
 export type {
   ActionResponse,
   HttpTransport,

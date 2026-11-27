@@ -233,6 +233,12 @@ export type ErrorCode =
   | 'action_failed'
   | 'conflict'
   | 'aborted'
+  /**
+   * The peer is not keeping up, and this side stopped buffering for it rather
+   * than grow without bound. Nothing was wrong with the request; reconnecting
+   * resumes from the last cursor.
+   */
+  | 'overloaded'
   | 'internal'
 
 /** HTTP status for an error code — used by the HTTP adapter, kept next to the codes. */
@@ -252,6 +258,8 @@ export function statusForCode(code: ErrorCode): number {
       return 409
     case 'aborted':
       return 499
+    case 'overloaded':
+      return 503
     case 'action_failed':
     case 'internal':
       return 500
@@ -279,6 +287,9 @@ export function retryableForCode(code: ErrorCode): boolean | undefined {
     // The caller withdrew. Nobody is waiting for a second attempt.
     case 'aborted':
       return false
+    // A buffer filled. Later, with the backlog gone, the same thing succeeds.
+    case 'overloaded':
+      return true
     // Genuinely both: a request key reused for different arguments can never
     // succeed, and a key held by a live attempt succeeds as soon as it is
     // released. Neither answer is safe as a default, so the throw site says.
