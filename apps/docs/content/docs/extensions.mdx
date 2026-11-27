@@ -1,0 +1,49 @@
+---
+title: Plugin extensions
+description: Typed metadata on plugins, actions and resources, which core carries but never interprets.
+---
+
+An application often needs to say more about a plugin than Noda does: which vendor it integrates,
+which surfaces may call an action, how a resource is browsed. An extension is a place for that,
+validated and typed, without core learning what it means.
+
+```ts
+import { definePluginExtension, definePlugin } from '@noda/core'
+
+const integration = definePluginExtension({
+  id: 'acme.integration', // namespaced, and the extension's identity
+  schema: IntegrationSchema, // any Standard Schema
+  public: (value) => ({ vendor: value.vendor }), // what a client may see
+})
+
+const calendar = definePlugin({
+  id: 'calendar',
+  extensions: [integration({ vendor: 'google' })],
+})
+
+integration.get(calendar) // validated, frozen, typed — or undefined
+```
+
+## Targets
+
+`targets` defaults to `['plugin']`. An extension that supports `'action'` or `'resource'` attaches
+through the `extensions` slot on those declarations. Attaching one where it is not supported is a
+compile error, and is refused again at runtime.
+
+## Validation
+
+Payloads are validated in `definePlugin`, after ids are assigned, so an error names the action or
+resource and the field. A schema that validates asynchronously is checked in `noda.start()` before
+anything opens. Two payloads for one extension on one declaration, an id that is not namespaced,
+and two different definitions of one id in an app are all refused.
+
+## Publishing
+
+Nothing is public by default. `projectExtensions(app, { include })` returns only what each
+extension's `public` selector produced, refuses anything JSON would not carry unchanged, and lets
+the host decide which entries a given caller may see.
+
+## Behaviour that must not be skipped
+
+An extension whose correctness depends on a host acting on it declares `requiresHost: true`. An app
+that attaches one fails `createNoda` unless the process lists a host for it in `extensionHosts`.

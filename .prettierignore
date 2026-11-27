@@ -3,3 +3,8 @@ node_modules
 pnpm-lock.yaml
 .turbo
 apps/todo-start/src/routeTree.gen.ts
+apps/docs/src/routeTree.gen.ts
+apps/docs/.source
+apps/docs/.output
+apps/docs/.nitro
+apps/docs/.tanstack

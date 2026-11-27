@@ -1,0 +1,40 @@
+# DigitalOcean App Platform spec for the documentation site.
+#
+# App Platform builds this straight from the repository with its Node buildpack
+# and redeploys on every push to main — no Dockerfile, no registry. Create the
+# app once with `doctl apps create --spec .do/app.yaml` (or import this file in
+# the control panel); after that, pushes deploy it.
+#
+# Separate from npm releases (`release.yml`): different artifact, consumer and
+# cadence.
+name: noda-docs
+region: fra
+services:
+  - name: docs
+    github:
+      repo: Seraa-AI/noda
+      branch: main
+      deploy_on_push: true
+    # The repository root, because the docs app builds the workspace packages
+    # it imports.
+    source_dir: /
+    # Only the docs app and what it depends on. A plain `pnpm install` would
+    # also install the reference app, whose postinstall runs `prisma generate`
+    # and needs a DATABASE_URL this service has no reason to know.
+    build_command: >-
+      corepack enable &&
+      pnpm install --frozen-lockfile --filter docs... &&
+      pnpm turbo run build --filter=docs...
+    run_command: node apps/docs/.output/server/index.mjs
+    http_port: 3000
+    instance_count: 1
+    instance_size_slug: apps-s-1vcpu-0.5gb
+    envs:
+      - key: NITRO_PORT
+        value: '3000'
+      - key: NITRO_HOST
+        value: 0.0.0.0
+      - key: NODE_ENV
+        value: production
+    health_check:
+      http_path: /

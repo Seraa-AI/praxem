@@ -1,5 +1,5 @@
-// Quoted in the README under "Standing it up". Keep the two in step: this file
-// is type-checked in CI, the README is not.
+// Included by content/docs/getting-started.mdx. Type-checked with the docs app,
+// so the page cannot show code that does not compile.
 import {
   createNoda,
   defineApp,

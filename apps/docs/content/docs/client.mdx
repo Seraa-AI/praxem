@@ -1,0 +1,91 @@
+---
+title: The client cache
+description: One canonical copy of every resource, guarded by its version.
+---
+
+`@noda/client` keeps a normalized cache: at most one snapshot per resource identity, replaced only
+by a strictly newer server version. Collections never own resource data; they hold references.
+
+## Versions
+
+A resource's version is read from a `version` field, then `updatedAt`, or from what its definition
+declares. Versions must increase per identity; they do not need to be numbers — an ISO timestamp
+orders correctly as a string.
+
+- A projection older than, or equal to, what the cache holds is ignored.
+- A delete leaves a versioned tombstone, so a slow update cannot resurrect a deleted record.
+- An unversioned write cannot overwrite a versioned record, because it cannot be ordered against
+  it.
+- After a failed mutation the server tells the client what it touched. Those records are marked
+  stale — still shown, not trusted — and the next read repairs them, even at the version they
+  already had.
+
+## Completeness
+
+Pass resource schemas to `createClient({ resources })` and every projection is validated: a
+summary payload that shares an id with a full record is dropped rather than allowed to overwrite
+it with a narrower one.
+
+## Collections
+
+A collection is a named membership list plus the action that resolves it. When the server says its
+membership may have changed — an entity created, deleted or moved — the collection is marked stale
+and refetched. Every handle for one collection shares its in-flight read.
+
+With `createNodaHooks`, the entry type comes from the action: its output is `Item[]`, or
+`{ items: Item[] }` for a paginated one, and `input` is checked against the action. Give the action
+an `output` schema so there is a type to infer.
+
+```tsx
+const todos = useCollection('todos', { action: 'todos.list' }) // todos.data: Todo[] | undefined
+```
+
+### Fetch policies
+
+| Policy                        | Reads on mount                    | Reads when invalidated |
+| ----------------------------- | --------------------------------- | ---------------------- |
+| `cache-and-network` (default) | always                            | yes                    |
+| `cache-first`                 | only when the cache holds nothing | yes                    |
+| `cache-only`                  | never                             | no                     |
+
+There is no `network-only`: the cache is canonical — what a read returns is what it stores — so
+showing it while reading is already showing the network's last answer.
+
+### Pagination
+
+An action that returns one page, `{ items, nextCursor? }`, and accepts a `cursor`, backs a
+paginated collection:
+
+```tsx
+const notes = useCollection('notes', { action: 'notes.page', input: { query }, paginated: true })
+
+notes.hasMore && <button onClick={() => notes.fetchMore()}>More</button>
+```
+
+`fetchMore` reads the next page and appends it, skipping identities already held, since a page can
+overlap the last one when something was inserted between the two reads. `refetch` — and an
+invalidation — reads the first page again and replaces the list, because the cursors of later pages
+may not survive a change in membership.
+
+### Keys
+
+There is no client-side key configuration. A resource declares its identity field on the server
+(`key`, defaulting to `id`), and every resource reaches the client in an envelope that already says
+which identity it is.
+
+## Live updates
+
+The client joins resource and collection topics while something is subscribed, and leaves when
+nothing is. Membership is reference-counted and survives reconnects: after a drop the client
+rejoins what is still wanted, resuming threads from their last cursor.
+
+After a reconnect, anything published while the socket was down never arrived. Every record and
+list is marked stale — kept on screen — and whatever is still watched reads again. Turn it off with
+`createClient({ refetchOnReconnect: false })`.
+
+## Changing principal
+
+Call `client.reset()` when the user signs out or switches organization. It empties the cache, thread
+state and resume cursors; discards any response that left before it, which would otherwise write the
+previous principal's records into the new cache; and reconnects the socket, whose session was
+authenticated as the previous principal. Mounted views go back to loading and read again.

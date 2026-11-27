@@ -1,0 +1,55 @@
+---
+title: Concepts
+description: Effects, context, projection, and the invariants the runtime keeps.
+---
+
+## Action effect
+
+Every action declares whether it changes anything. **The default is `'mutate'`.**
+
+```ts
+actions: (action) => ({
+  list: action({ effect: 'read', execute: ... }), // changes nothing
+  create: action({ execute: ... }),               // no effect declared -> 'mutate'
+})
+```
+
+The default is the restrictive one on purpose. A read mislabelled as a mutation is merely
+pessimistic. A mutation mislabelled as a read gets retried by a cron, a queue and an API caller that
+all assume replay is free — and each retry writes again.
+
+| Consumer          | Uses `effect` to decide                                      |
+| ----------------- | ------------------------------------------------------------ |
+| retry policy      | whether a failed attempt may be replayed at all              |
+| idempotency       | whether a request key is required before a queue accepts it  |
+| caching           | whether a result may be reused                               |
+| cron / scheduling | whether an action is eligible to run unattended              |
+| output validation | a read throws on a bad payload; a committed mutation reports |
+
+When output fails its own schema, a **read throws** (nothing happened) while a **mutation reports
+and still returns** — the write already committed, and discarding it would leave the caller
+believing nothing happened while the database disagrees.
+
+## Invariants
+
+1. **Actions return results, never continuations.** The same action works from a thread, a direct
+   call or a job.
+2. **Context is composed, not declared.** A plugin's own stores are base context; everything else
+   is composed with `action.with(...)`, and reaching for a facility that was not composed is a
+   compile error.
+3. **Nothing uncommitted is published.** Changes project at commit boundaries.
+4. **The app owns its topic vocabulary.** The runtime derives identity topics from declared
+   resources.
+5. **Plugins know nothing about transport.** No HTTP framework, no socket library, no React, no AI
+   SDK in a plugin.
+6. **Validate at both ends.** Part payloads are checked before they are persisted, and again before
+   the client renders them.
+
+## Transport split
+
+| Transport | Carries                                                                  |
+| --------- | ------------------------------------------------------------------------ |
+| HTTP      | Canonical reads, ordinary request/response actions                       |
+| WebSocket | Threads, message parts, topic membership, resource updates, cancellation |
+
+One socket per client, many logical topics multiplexed over it.
