@@ -107,21 +107,33 @@ export class NormalizedCache {
     }
 
     const current = this.entities.get(key)
-    if (current && !isNewer(projection.version, current.version)) {
-      // Comparable and not newer: a duplicate or a straggler, either way stale.
-      if (projection.version !== undefined && current.version !== undefined) return
-      // Not comparable: fall back to identity, so unversioned resources keep
-      // last-write-wins without re-rendering on an identical payload.
-      if (Object.is(current.value, projection.value)) return
+    let version = projection.version
+    if (current) {
+      if (current.version !== undefined && projection.version === undefined) {
+        // An unversioned value cannot be ordered against a versioned one. Taking
+        // it would also erase the version, after which any straggler wins — so
+        // it is refused, unless the record is stale and owed exactly this read.
+        // Then the old version stays as a floor: a read issued after the record
+        // was at version v cannot describe anything older than v.
+        if (!current.stale) return
+        version = current.version
+      } else if (!isNewer(projection.version, current.version)) {
+        const comparable = projection.version !== undefined && current.version !== undefined
+        // A stale record accepts its own version again: a failed mutation rolls
+        // back, so the read that repairs it legitimately returns the version it
+        // already had, and refusing that would leave it stale forever.
+        const repairs = current.stale === true && projection.version === current.version
+        // Comparable and not newer: a duplicate or a straggler, either way stale.
+        if (comparable && !repairs) return
+        // Not comparable: fall back to identity, so unversioned resources keep
+        // last-write-wins without re-rendering on an identical payload.
+        if (!comparable && !current.stale && Object.is(current.value, projection.value)) return
+      }
     }
 
     // A canonical value ends any doubt about this record, so `stale` is simply
     // absent from the new one.
-    this.entities.set(key, {
-      ref: projection.ref,
-      value: projection.value,
-      version: projection.version,
-    })
+    this.entities.set(key, { ref: projection.ref, value: projection.value, version })
     this.afterChange(key, { membershipChanged: current === undefined })
   }
 

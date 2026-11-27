@@ -271,12 +271,18 @@ export class TopicManager {
 
   constructor(private readonly transport: RealtimeTransport) {}
 
+  /**
+   * Membership is state, not a message queue. While the socket is down a join
+   * or leave only changes the count: `rejoinAll` on open sends what is wanted
+   * then. Queuing the frame as well would send every join made while offline
+   * twice — once from the queue and once from the rejoin.
+   */
   join(topic: Topic): () => void {
     const count = this.counts.get(topic) ?? 0
     this.counts.set(topic, count + 1)
     if (count === 0) {
-      const cursor = this.cursors.get(topic)
-      this.transport.send({ t: 'topic.join', topic, ...(cursor ? { cursor } : {}) })
+      if (this.transport.status === 'open') this.sendJoin(topic)
+      else this.transport.connect()
     }
     return () => this.leave(topic)
   }
@@ -288,7 +294,13 @@ export class TopicManager {
       return
     }
     this.counts.delete(topic)
-    this.transport.send({ t: 'topic.leave', topic })
+    // A fresh socket has no memberships, so there is nothing to leave on one.
+    if (this.transport.status === 'open') this.transport.send({ t: 'topic.leave', topic })
+  }
+
+  private sendJoin(topic: Topic): void {
+    const cursor = this.cursors.get(topic)
+    this.transport.send({ t: 'topic.join', topic, ...(cursor ? { cursor } : {}) })
   }
 
   /** Remember how far a topic has been consumed, so a reconnect resumes there. */
@@ -298,10 +310,7 @@ export class TopicManager {
 
   /** Re-join everything after a reconnect, resuming from the last cursor. */
   rejoinAll(): void {
-    for (const topic of this.counts.keys()) {
-      const cursor = this.cursors.get(topic)
-      this.transport.send({ t: 'topic.join', topic, ...(cursor ? { cursor } : {}) })
-    }
+    for (const topic of this.counts.keys()) this.sendJoin(topic)
   }
 
   get topics(): Topic[] {
