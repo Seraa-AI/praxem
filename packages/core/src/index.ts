@@ -146,6 +146,7 @@ export {
   errors,
   isTerminal,
   retryAfterOf,
+  toWireError,
 } from './runtime'
 export type {
   ActionManifestEntry,
