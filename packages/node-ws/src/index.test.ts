@@ -3,7 +3,8 @@ import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 import { silentSink } from '@noda/core'
-import { createNoda, defineApp, memoryStorage } from '@noda/core'
+import { createNoda, defineApp, definePlugin, memoryStorage } from '@noda/core'
+import { z } from 'zod'
 import { attachNodeSockets } from './index'
 
 /**
@@ -145,6 +146,122 @@ describe('attachNodeSockets bounds', () => {
     expect(code).toBe(1013)
     expect(reason).toMatch(/unsent/)
     expect(received).toEqual([])
+    await done()
+  })
+})
+
+describe('attachNodeSockets session revalidation', () => {
+  /** One shared note, readable by whoever is in `readers`. */
+  function app(readers: Set<string>) {
+    return createNoda({
+      app: defineApp({
+        plugins: [
+          definePlugin({
+            id: 'notes',
+            resources: (resource) => ({
+              note: resource({
+                schema: z.object({ id: z.string() }),
+                resolve: (ids, ctx) =>
+                  readers.has(ctx.principal.userId ?? '') ? ids.map((id) => ({ id })) : [],
+              }),
+            }),
+          }),
+        ],
+      }),
+      singleton: false,
+      log: silentSink,
+      storage: memoryStorage(),
+      principal: (request) => ({ orgId: 'o', userId: request.headers.get('x-user') ?? '' }),
+    })
+  }
+
+  async function connect(
+    instance: ReturnType<typeof app>,
+    users: string[],
+    options: Parameters<typeof attachNodeSockets>[1] = {},
+  ) {
+    runtimes.push(instance)
+    const { http, url } = await server()
+    const sockets = attachNodeSockets(instance, options)
+    sockets.attach(http)
+    const clients = await Promise.all(
+      users.map(async (user) => {
+        const client = new WebSocket(`${url}/_ai`, { headers: { 'x-user': user } })
+        const frames: Array<Record<string, unknown>> = []
+        client.on('message', (data: Buffer) => frames.push(JSON.parse(data.toString())))
+        const closed = new Promise<number>((resolve) =>
+          client.on('close', (code: number) => resolve(code)),
+        )
+        await new Promise((resolve) => client.on('open', resolve))
+        client.send(JSON.stringify({ t: 'topic.join', topic: 'resource/note/n1' }))
+        await until(() => frames.some((frame) => frame['t'] === 'topic.ready'))
+        return { client, frames, closed }
+      }),
+    )
+    const done = async () => {
+      sockets.close()
+      await new Promise<void>((resolve) => http.close(() => resolve()))
+    }
+    return { sockets, clients, done }
+  }
+
+  const until = async (condition: () => boolean) => {
+    const deadline = Date.now() + 2_000
+    while (!condition() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 2))
+  }
+
+  it('ends a session the host no longer accepts, telling the client first', async () => {
+    const ended = new Set<string>()
+    const { sockets, clients, done } = await connect(app(new Set(['ann'])), ['ann'], {
+      validateSession: (principal) => !ended.has(principal.userId ?? ''),
+    })
+    ended.add('ann')
+    await sockets.revalidate()
+
+    const [ann] = clients
+    expect(await ann?.closed).toBe(4401)
+    expect(ann?.frames.at(-1)).toEqual({
+      t: 'error',
+      code: 'unauthorized',
+      message: 'Session ended',
+    })
+    await done()
+  })
+
+  it('drops a topic the session can no longer see, as the identity the host returns', async () => {
+    const readers = new Set(['ann'])
+    const { sockets, clients, done } = await connect(app(readers), ['ann'], {
+      // Ann's role changed: she is now someone the note is not shared with.
+      validateSession: (principal) => ({ ...principal, userId: 'ann-as-guest' }),
+    })
+    await sockets.revalidate()
+
+    const [ann] = clients
+    await until(() => (ann?.frames.length ?? 0) > 1)
+    expect(ann?.frames.at(-1)).toMatchObject({
+      t: 'error',
+      code: 'forbidden',
+      topic: 'resource/note/n1',
+    })
+    expect(ann?.client.readyState).toBe(WebSocket.OPEN)
+    await done()
+  })
+
+  it('is reached from any process through runtime.revalidateSessions, for the sockets it names', async () => {
+    const readers = new Set(['ann', 'bob'])
+    const instance = app(readers)
+    const { clients, done } = await connect(instance, ['ann', 'bob'])
+    readers.delete('ann')
+    readers.delete('bob')
+
+    // Only Ann's sockets are re-checked; Bob's stay subscribed until someone asks.
+    await instance.runtime.revalidateSessions({ userId: 'ann' })
+    const [ann, bob] = clients
+    await until(() => (ann?.frames.length ?? 0) > 1)
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(ann?.frames.at(-1)).toMatchObject({ t: 'error', code: 'forbidden' })
+    expect(bob?.frames.map((frame) => frame['t'])).toEqual(['topic.ready'])
     await done()
   })
 })

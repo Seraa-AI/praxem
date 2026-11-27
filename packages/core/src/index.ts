@@ -168,7 +168,12 @@ export { createMemoryIdempotencyStore } from './idempotency'
 export type { IdempotencyOutcome, IdempotencyStore, MemoryIdempotencyOptions } from './idempotency'
 
 // Distribution (brief §8, §14)
-export { createMemoryBackplane, createMemoryThreadStore } from './backplane'
+export {
+  createMemoryBackplane,
+  createMemoryThreadStore,
+  isClientBound,
+  isControlMessage,
+} from './backplane'
 export type { Backplane, BackplaneMessage, ControlMessage, Subscription } from './backplane'
 
 // Runtime and hosts (brief §11, §12, §15)

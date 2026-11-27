@@ -23,16 +23,18 @@ and nothing verifies it. There is no session contract, no host binding, no
 `SessionPort`. Middleware can enforce rules against whatever principal arrives,
 which is only as good as the thing that produced it. → `docs/ideas/auth-ideas.md`
 
-**A topic join is checked once.** Every kind of topic is authorized on join:
-a thread by its definition's `read` policy, a record by whether `resolve` would
-hand it to the caller, a list by the resource type that owns its name, and an
-app-declared topic by the definition whose `parse` claims it and whose `access`
-admits the caller. A name nobody claims is refused.
-
-A record that becomes unreadable later, such as one
-moved to another tenant or a revoked share, keeps reaching a socket that joined
-while it was readable, until that socket leaves. Closing this is the session
-contract's job: re-authorizing on a principal change or expiry.
+**Live sockets are re-checked only when asked.** Every kind of topic is
+authorized on join: a thread by its definition's `read` policy, a record by
+whether `resolve` would hand it to the caller, a list by the resource type that
+owns its name, and an app-declared topic by the definition whose `parse` claims
+it and whose `access` admits the caller. `Session.revalidate` re-runs those
+checks, dropping what is now refused and telling the client which topic so it
+can forget what it held. `node-ws` asks the host's `validateSession` on a timer
+and on demand, and `runtime.revalidateSessions({ orgId?, userId? })` reaches
+every process. What Noda does not do is know _when_ access changed: an app that
+revokes a share or changes a role must call `revalidateSessions`, or wait for
+the next periodic check. A record a socket is watching stays delivered between
+those points.
 → `docs/ideas/auth-ideas.md`
 
 **Schema versioning.** Measured for queued invocations: a job accepted under one

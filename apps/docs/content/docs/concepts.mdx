@@ -181,3 +181,23 @@ The client appends entries and removes leavers. It reads again instead when it c
 entry correctly: a further page is still unread, or the list is already owed a read. A list kept
 in a particular order needs a read to place new entries. A list that nobody has read yet takes its
 entries from its first read.
+
+## When access changes
+
+A join is checked when it happens. After that, Noda re-checks a live socket when asked:
+
+```ts
+attachNodeSockets(noda, {
+  // false ends the socket; a principal carries on as that identity; true carries on.
+  validateSession: async (principal) => sessions.stillValid(principal),
+  revalidateEveryMs: 60_000,
+})
+
+// After changing what someone may see — a role, a membership, a share:
+await noda.runtime.revalidateSessions({ userId })
+```
+
+Every topic the socket holds is checked again as the current identity. Each one now refused is
+dropped, and the client is sent a `forbidden` error naming the topic, so it forgets the record,
+list or thread it held for it. `revalidateSessions` is broadcast, so it reaches the sockets of
+every process, not only the one that handled the change.

@@ -358,6 +358,26 @@ export class NormalizedCache {
   }
 
   /**
+   * Drop a record this client may no longer see, without a tombstone: it was
+   * not deleted, and if access returns, the next read must be able to show it.
+   */
+  forgetEntity(ref: ResourceRefWire): void {
+    const key = entityKey(ref)
+    if (!this.entities.delete(key)) return
+    this.afterChange(key, { membershipChanged: true })
+  }
+
+  /** Drop a list this client may no longer see, back to unread. */
+  forgetCollection(name: string): void {
+    const previous = this.collections.get(name)
+    if (!previous) return
+    this.collections.set(name, { refs: undefined, stale: false, revision: previous.revision + 1 })
+    this.reindex(name, previous.refs, [])
+    this.resolved.delete(name)
+    this.notify(this.collectionListeners.get(name))
+  }
+
+  /**
    * v1 does not try to maintain arbitrary filtered membership (brief §22):
    * mark stale and let the consumer answer with a canonical read.
    */

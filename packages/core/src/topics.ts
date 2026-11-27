@@ -34,6 +34,8 @@ export interface TopicScheme {
    * separation is enforced rather than assumed.
    */
   control(threadId: string): Topic
+  /** Where processes are told to re-check their live sockets. A control topic. */
+  sessionControl(): Topic
   /** Whether a topic belongs to the control plane. */
   isControl(topic: Topic): boolean
 }
@@ -61,6 +63,7 @@ export const defaultTopicScheme: TopicScheme = {
     return rest.length > 0 ? { name, key: rest.join('/') } : { name }
   },
   control: (threadId) => `control/thread/${threadId}`,
+  sessionControl: () => 'control/sessions',
   isControl: (topic) => topic.startsWith('control/'),
 }
 

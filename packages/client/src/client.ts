@@ -733,6 +733,16 @@ export class Client<A extends App<any>> {
    * Wire payloads are untrusted until validated against the part schema the app
    * declared (brief §26). An invalid part is dropped rather than rendered.
    */
+  /** Drop whatever is held for a topic this client may no longer observe. */
+  private forgetTopic(topic: string): void {
+    const resource = this.topics.resourceOf?.(topic)
+    if (resource) return this.cache.forgetEntity(resource)
+    const collection = this.topics.collectionOf?.(topic)
+    if (collection) return this.cache.forgetCollection(collection.name)
+    const threadId = this.topics.threadIdOf?.(topic)
+    if (threadId) this.inOrder(threadId, () => this.setThreadState(threadId, emptyThreadState()))
+  }
+
   /** Run `work` after everything already queued for this thread. */
   private inOrder(threadId: string, work: () => void | Promise<void>): void {
     const previous = this.threadWork.get(threadId) ?? Promise.resolve()
@@ -852,6 +862,11 @@ export class Client<A extends App<any>> {
         break
       }
       case 'error':
+        // Access to a topic was refused or revoked: what this client holds
+        // for it may be exactly what it must no longer show.
+        if (frame.topic && (frame.code === 'forbidden' || frame.code === 'unauthorized')) {
+          this.forgetTopic(frame.topic)
+        }
         // The socket stays usable; the consumer decides what to surface.
         this.options.onError?.(new Error(`${frame.code}: ${frame.message}`))
         break
