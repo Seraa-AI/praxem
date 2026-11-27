@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createClient, httpTransport } from '@noda/client'
 import type { CollectionHandle, RealtimeStatus, RealtimeTransport } from '@noda/client'
-import { createNoda, createSession, defineApp, silentSink } from '@noda/core'
-import type { Noda, Principal, Session } from '@noda/core'
+import { createNoda, createSession, defineApp, memoryStorage, silentSink } from '@noda/core'
+import type { Noda, Principal, Session, Storage } from '@noda/core'
 import type { ServerFrame } from '@noda/protocol'
-import { completeConnection, integrationsHosts, startConnection } from './host'
+import { completeConnection, integrationRoute, integrationsHosts, startConnection } from './host'
 import { calendarPlugin, integrationsPlugin, knowledgePlugin, legacyCrmPlugin } from './plugins'
 import type { Connection } from './plugins'
 import { approvals, connectionTable, eventMirror, fakeGoogle, pendingConnections } from './services'
@@ -34,13 +34,16 @@ afterEach(async () => {
   await Promise.all(open.splice(0).map((noda) => noda.close()))
 })
 
-async function harness(options: { role?: 'start' | 'work' } = {}) {
+async function harness(options: { role?: 'start' | 'work'; storage?: Storage } = {}) {
   const polls: Array<{ run: () => Promise<void>; ms: number }> = []
   let current = alice
   const noda = createNoda({
     app,
     log: silentSink,
     singleton: false,
+    // Two harnesses given one storage share a backplane and an idempotency
+    // store, as two workers on one Redis do.
+    storage: options.storage ?? memoryStorage(),
     principal: () => current,
     extensionHosts: integrationsHosts({
       plugins: app.plugins,
@@ -56,10 +59,17 @@ async function harness(options: { role?: 'start' | 'work' } = {}) {
     await noda.start()
   }
 
+  let held: Promise<void> = Promise.resolve()
   const realtime = inProcessRealtime(noda, () => current)
   const client = createClient<typeof app>({
     http: httpTransport('http://test/api', {
-      fetch: (input, init) => noda.handler(new Request(input, init)),
+      // The server answers at once; delivery waits while responses are held,
+      // which is a response in flight across whatever the test does next.
+      fetch: async (input, init) => {
+        const response = await noda.handler(new Request(input, init))
+        await held
+        return response
+      },
     }),
     realtime,
   })
@@ -72,11 +82,25 @@ async function harness(options: { role?: 'start' | 'work' } = {}) {
     realtime,
     polls,
     as: (principal: Principal) => void (current = principal),
-    /** The whole OAuth round trip, through the host routes. */
+    /** Holds every HTTP response until the returned function is called. */
+    holdResponses: () => {
+      let release = () => {}
+      held = new Promise<void>((resolve) => (release = resolve))
+      return () => {
+        release()
+        held = Promise.resolve()
+      }
+    },
+    /** The whole OAuth round trip, from the browser that began it. */
     connect: async (principal: Principal, account: string) => {
-      const { url } = startConnection(noda.runtime, principal, 'google-calendar')
+      const { url, nonce } = startConnection(noda.runtime, principal, 'google-calendar')
       const state = new URL(url).searchParams.get('state') ?? ''
-      await completeConnection(noda.runtime, { state, code: `code-for-${account}` })
+      await completeConnection(noda.runtime, {
+        state,
+        code: `code-for-${account}`,
+        nonce,
+        principal,
+      })
     },
   }
 }
@@ -166,7 +190,7 @@ describe('Seraa integrations on Noda', () => {
     // Someone else's agreement is not this person's.
     await runtime.invoke(
       'integrations.approve',
-      { callId: 'call_1', actionId: 'google-calendar.createEvent' },
+      { callId: 'call_1', actionId: 'google-calendar.createEvent', input: create },
       { principal: bob },
     )
     await expect(asAgent('call_1')).rejects.toMatchObject({ code: 'forbidden' })
@@ -175,6 +199,7 @@ describe('Seraa integrations on Noda', () => {
     await client.actions['integrations.approve']({
       callId: 'call_2',
       actionId: 'google-calendar.createEvent',
+      input: create,
     })
     await expect(asAgent('call_2')).resolves.toMatchObject({ output: { title: create.title } })
     await expect(asAgent('call_2')).rejects.toMatchObject({ code: 'forbidden' })
@@ -183,7 +208,7 @@ describe('Seraa integrations on Noda', () => {
     await expect(
       runtime.invoke(
         'integrations.approve',
-        { callId: 'call_3', actionId: 'google-calendar.createEvent' },
+        { callId: 'call_3', actionId: 'google-calendar.createEvent', input: create },
         { principal: alice, surface: 'agent' },
       ),
     ).rejects.toMatchObject({ code: 'forbidden' })
@@ -331,6 +356,201 @@ describe('Seraa integrations on Noda', () => {
 
     realtime.connect()
     await until(() => connections.current()?.length === 1)
+  })
+})
+
+describe('what has to hold under pressure', () => {
+  const createEvent = 'google-calendar.createEvent'
+
+  it('approval integrity: a person approves these arguments, not just this action', async () => {
+    const { runtime, client, connect } = await harness()
+    await connect(alice, 'alice@firm.test')
+    const asAgent = (title: string) =>
+      runtime.invoke(
+        createEvent,
+        { title },
+        {
+          principal: alice,
+          surface: 'agent',
+          trace: { callId: 'call_args' },
+        },
+      )
+
+    // What the person saw, spelled with a key the schema drops.
+    await client.actions['integrations.approve']({
+      callId: 'call_args',
+      actionId: createEvent,
+      input: { title: 'Mention, 10am', note: 'ignored' },
+    })
+
+    // The approved call id with different arguments is a different call.
+    await expect(asAgent('Withdraw the appeal')).rejects.toMatchObject({ code: 'forbidden' })
+    // The arguments the person saw run, however the agent spelled them.
+    await expect(asAgent('Mention, 10am')).resolves.toMatchObject({
+      output: { title: 'Mention, 10am' },
+    })
+  })
+
+  it('concurrent execution: two calls racing for one approval, one runs', async () => {
+    const { runtime, client, connect } = await harness()
+    await connect(alice, 'alice@firm.test')
+    const input = { title: 'File submissions' }
+    await client.actions['integrations.approve']({
+      callId: 'call_race',
+      actionId: createEvent,
+      input,
+    })
+
+    const call = () =>
+      runtime.invoke(createEvent, input, {
+        principal: alice,
+        surface: 'agent',
+        trace: { callId: 'call_race' },
+      })
+    const outcomes = await Promise.allSettled([call(), call(), call()])
+
+    expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1)
+    expect(fakeGoogle().events('alice@firm.test')).toHaveLength(1)
+  })
+
+  it('connection revocation: a tool list fetched before is refused after', async () => {
+    const { runtime, client, connect } = await harness()
+    await connect(alice, 'alice@firm.test')
+    const before = await runtime.tools({ principal: alice })
+    const listEvents = before.find((tool) => tool.id === 'google-calendar.listEvents')
+    expect(listEvents).toBeDefined()
+
+    const [connection] = (
+      await runtime.invoke<Connection[]>('integrations.connections', undefined, {
+        principal: alice,
+      })
+    ).output
+    await client.actions['integrations.disconnect']({ id: connection?.id ?? '' })
+
+    // The descriptor still exists in the model's hands; calling it goes back
+    // through the guards, which now refuse.
+    await expect(listEvents?.call(undefined)).rejects.toMatchObject({ code: 'forbidden' })
+    const after = (await runtime.tools({ principal: alice })).map((tool) => tool.id)
+    expect(after).not.toContain('google-calendar.listEvents')
+  })
+
+  it('distributed workers: two workers reading one batch apply it once', async () => {
+    const storage = memoryStorage()
+    const one = await harness({ role: 'work', storage })
+    const two = await harness({ role: 'work', storage })
+    await one.connect(alice, 'alice@firm.test')
+
+    fakeGoogle().addEvent('alice@firm.test', { id: 'evt_dup', title: 'Ruling' })
+    // Both read before either has committed — the window the cursor alone cannot close.
+    await Promise.all([one.polls[0]?.run(), two.polls[0]?.run()])
+
+    expect(eventMirror().rows.filter((row) => row.id === 'evt_dup')).toHaveLength(1)
+
+    // A later change to the same item is a new batch, and is applied.
+    fakeGoogle().addEvent('alice@firm.test', { id: 'evt_dup', title: 'Ruling, amended' })
+    await one.polls[0]?.run()
+    expect(eventMirror().rows.find((row) => row.id === 'evt_dup')?.title).toBe('Ruling, amended')
+  })
+
+  it('OAuth: state is single-use, expires, and is bound to the browser and person that began it', async () => {
+    const { runtime } = await harness()
+    const begin = () => {
+      const { url, nonce } = startConnection(runtime, alice, 'google-calendar')
+      return { state: new URL(url).searchParams.get('state') ?? '', nonce }
+    }
+    const finish = (state: string, nonce: string | undefined, principal = alice) =>
+      completeConnection(runtime, { state, code: 'code-for-alice@firm.test', nonce, principal })
+    const connections = async () =>
+      (await runtime.invoke('integrations.connections', undefined, { principal: alice })).output
+
+    // A browser that did not begin it: no cookie, or another one.
+    const first = begin()
+    await expect(finish(first.state, undefined)).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(finish(first.state, 'someone-elses')).rejects.toMatchObject({ code: 'forbidden' })
+    // The right cookie, but signed in as somebody else.
+    await expect(finish(first.state, first.nonce, bob)).rejects.toMatchObject({ code: 'forbidden' })
+    expect(await connections()).toEqual([])
+
+    // The browser that began it finishes it, once.
+    await finish(first.state, first.nonce)
+    await expect(finish(first.state, first.nonce)).rejects.toMatchObject({ code: 'forbidden' })
+    expect(await connections()).toHaveLength(1)
+
+    // A consent screen left open too long.
+    const stale = begin()
+    const pending = pendingConnections().get(stale.state)
+    if (pending) pending.expiresAt = Date.now() - 1
+    await expect(finish(stale.state, stale.nonce)).rejects.toMatchObject({ code: 'forbidden' })
+    expect(pendingConnections().has(stale.state)).toBe(false)
+    expect(await connections()).toHaveLength(1)
+  })
+
+  it('OAuth routes: the nonce travels as a cookie, and the callback needs it', async () => {
+    const { runtime } = await harness()
+    const get = (path: string, cookie?: string) =>
+      integrationRoute(
+        runtime,
+        new Request(`http://test/api${path}`, cookie ? { headers: { cookie } } : {}),
+        alice,
+      )
+
+    const started = await get('/integrations/google-calendar/connect')
+    const consent = new URL(started?.headers.get('location') ?? '')
+    const setCookie = started?.headers.get('set-cookie') ?? ''
+    expect(setCookie).toMatch(/^noda_oauth_nonce=[^;]+; .*HttpOnly.*SameSite=Lax/)
+    const state = consent.searchParams.get('state') ?? ''
+    const callback = `/integrations/callback?state=${state}&code=code-for-alice@firm.test`
+
+    await expect(get(callback)).rejects.toMatchObject({ code: 'forbidden' })
+    const done = await get(callback, setCookie.split(';')[0])
+    expect(done?.status).toBe(302)
+    expect(done?.headers.get('set-cookie')).toContain('Max-Age=0')
+  })
+
+  it('organization isolation: a response that left before a reset is not applied after', async () => {
+    const { client, connect, as, holdResponses } = await harness()
+    await connect(alice, 'alice@firm.test')
+    const connections = connectionsOf(client)
+
+    // Two requests leave as org A, and are still in flight at the switch.
+    const release = holdResponses()
+    const read = connections.refetch()
+    const call = client.actions['integrations.connections'](undefined)
+    await settle()
+    as({ orgId: 'org_b', userId: 'alice' })
+    client.reset()
+    release()
+    await Promise.allSettled([read, call])
+
+    // Neither org A answer reached the cache the org B screen reads from.
+    expect(connections.get()).toBeUndefined()
+    const [held] = connectionTable().rows
+    expect(client.cache.getEntity({ type: 'connection', id: held?.id ?? '' })).toBeUndefined()
+    expect(await connections.refetch()).toEqual([])
+  })
+
+  it('error recovery: the provider accepted it and our write failed — a retry does not duplicate it', async () => {
+    const { runtime, connect, polls } = await harness({ role: 'work' })
+    await connect(alice, 'alice@firm.test')
+    const create = (requestKey: string) =>
+      runtime.invoke(createEvent, { title: 'Directions hearing' }, { principal: alice, requestKey })
+
+    eventMirror().faults = 1
+    await expect(create('intent_1')).rejects.toMatchObject({ code: 'action_failed' })
+    expect(fakeGoogle().events('alice@firm.test')).toHaveLength(1)
+    expect(eventMirror().rows).toHaveLength(0)
+
+    // The same intent again: Google returns the event it already made.
+    await create('intent_1')
+    expect(fakeGoogle().events('alice@firm.test')).toHaveLength(1)
+    expect(eventMirror().rows).toHaveLength(1)
+
+    // Nobody retries: the watcher finds our own create in the feed and repairs the copy.
+    eventMirror().faults = 1
+    await expect(create('intent_2')).rejects.toMatchObject({ code: 'action_failed' })
+    expect(eventMirror().rows).toHaveLength(1)
+    await polls[0]?.run()
+    expect(eventMirror().rows).toHaveLength(2)
   })
 })
 

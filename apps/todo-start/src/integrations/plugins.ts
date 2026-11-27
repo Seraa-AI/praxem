@@ -4,19 +4,23 @@ import {
   definePlugin,
   errors,
   resourceStore,
+  type Action,
   type AnyPlugin,
   type Guard,
   type Service,
+  validate,
 } from '@noda/core'
 import { z } from 'zod'
 import { exposure, integration } from './contract'
 import {
   approvals,
   connectionTable,
+  fingerprintOf,
   fakeGoogle,
   pendingConnections,
   type ConnectionTable,
   type FakeGoogle,
+  type EventMirror,
   type MirroredEvent,
   type PendingConnection,
 } from './services'
@@ -35,8 +39,8 @@ export const CalendarSchema = z.object({ id: z.string(), name: z.string() })
 export const EventSchema = z.object({ id: z.string(), account: z.string(), title: z.string() })
 export type CalendarEvent = z.infer<typeof EventSchema>
 
-function eventStore(mirror: MirroredEvent[], orgId: string) {
-  const mine = () => mirror.filter((row) => row.orgId === orgId)
+function eventStore(mirror: EventMirror, orgId: string) {
+  const mine = () => mirror.rows.filter((row) => row.orgId === orgId)
   const toEvent = ({ id, account, title }: MirroredEvent): CalendarEvent => ({ id, account, title })
   return resourceStore<typeof EventSchema, CalendarEvent, void, CalendarEvent>(
     'event',
@@ -47,7 +51,11 @@ function eventStore(mirror: MirroredEvent[], orgId: string) {
       },
       list: async () => mine().map(toEvent),
       create: async (data) => {
-        mirror.push({ ...data, orgId })
+        if (mirror.faults > 0) {
+          mirror.faults -= 1
+          throw new Error('event mirror refused the write')
+        }
+        mirror.rows.push({ ...data, orgId })
         return data
       },
       update: async (id, patch) => {
@@ -57,8 +65,8 @@ function eventStore(mirror: MirroredEvent[], orgId: string) {
         return toEvent(row)
       },
       delete: async (id) => {
-        const index = mirror.findIndex((row) => row.orgId === orgId && row.id === id)
-        if (index >= 0) mirror.splice(index, 1)
+        const index = mirror.rows.findIndex((row) => row.orgId === orgId && row.id === id)
+        if (index >= 0) mirror.rows.splice(index, 1)
       },
     },
     { serves: EventSchema },
@@ -80,7 +88,7 @@ const googleAccount = createContextProvider(({ principal }) => {
 export const calendarPlugin = definePlugin({
   id: 'google-calendar',
   store:
-    (services: { mirror: Service<MirroredEvent[]> }) =>
+    (services: { mirror: Service<EventMirror> }) =>
     ({ principal }) => ({
       events: eventStore(services.mirror(), principal.orgId),
     }),
@@ -148,7 +156,14 @@ export const calendarPlugin = definePlugin({
         }),
       ],
       execute: async (input, ctx) => {
-        const created = ctx.google.api.createEvent(ctx.google.account, input.title)
+        // The intent's key, stable across retries of this call. Google keeps
+        // the first event made under it, so a retry after our own write failed
+        // finds that event instead of creating a second one.
+        const created = ctx.google.api.createEvent(
+          ctx.google.account,
+          input.title,
+          ctx.execution.idempotencyKey,
+        )
         return ctx.store.events.create({ ...created, account: ctx.google.account })
       },
     }),
@@ -284,6 +299,9 @@ function connectionStore(table: ConnectionTable, orgId: string, userId: string) 
  * definitions, so the catalogue cannot list a plugin the app does not install.
  */
 export function createIntegrationsPlugin(providers: readonly AnyPlugin[]) {
+  const providerActions = providers.flatMap((plugin) =>
+    Object.values(plugin.actions).filter(isAction),
+  )
   const offered = providers.flatMap((plugin) => {
     const contract = integration.get(plugin)
     return contract && contract.offered !== false ? [{ plugin, contract }] : []
@@ -338,7 +356,7 @@ export function createIntegrationsPlugin(providers: readonly AnyPlugin[]) {
         guards: [hostOnly],
         execute: async (input, ctx) => {
           const pending = pendingConnections().get(input.state)
-          if (!pending || !sameCaller(pending, ctx.principal)) {
+          if (!pending || !sameCaller(pending, ctx.principal) || pending.expiresAt <= Date.now()) {
             throw errors.forbidden('That connection was not started by this person.')
           }
           pendingConnections().delete(input.state)
@@ -359,18 +377,34 @@ export function createIntegrationsPlugin(providers: readonly AnyPlugin[]) {
         },
       }),
       approve: action({
-        describe: 'Agree to one call an agent proposed, so it may run once.',
-        input: z.object({ callId: z.string(), actionId: z.string() }),
+        describe: 'Agree to one call an agent proposed, with its arguments, so it may run once.',
+        input: z.object({ callId: z.string(), actionId: z.string(), input: z.unknown() }),
         output: z.object({ approved: z.literal(true) }),
         guards: [personOnly],
-        execute: (input, ctx) => {
+        execute: async (input, ctx) => {
           if (!ctx.principal.userId) throw errors.unauthorized('Sign in to approve')
-          approvals().grant({ ...input, orgId: ctx.principal.orgId, userId: ctx.principal.userId })
+          const target = providerActions.find((action) => action.id === input.actionId)
+          if (!target) throw errors.notFound(`No integration action ${input.actionId}`)
+          // Validated here as the call itself will validate it, so what is
+          // fingerprinted is what the action would receive — defaults applied,
+          // unknown keys gone — and not the spelling the agent happened to use.
+          const parsed = target.input ? await validate(target.input, input.input) : undefined
+          approvals().grant({
+            callId: input.callId,
+            actionId: input.actionId,
+            orgId: ctx.principal.orgId,
+            userId: ctx.principal.userId,
+            fingerprint: fingerprintOf(parsed),
+          })
           return { approved: true }
         },
       }),
     }),
   })
+}
+
+function isAction(value: unknown): value is Action {
+  return typeof value === 'object' && value !== null && 'kind' in value && value.kind === 'action'
 }
 
 function sameCaller(pending: PendingConnection, principal: { orgId: string; userId?: string }) {

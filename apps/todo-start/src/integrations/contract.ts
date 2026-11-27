@@ -35,8 +35,12 @@ export interface ConnectionDriver {
 /** How a provider's changes reach us: find what changed, then apply it through `sync`. */
 export interface Watcher {
   pollEveryMinutes: number
-  /** Item ids changed on this account since the last read, and how to move past them. */
-  discover(account: string): Promise<{ items: string[]; commit: () => void }>
+  /**
+   * Item ids changed on this account since the last read, and how to move past
+   * them. `cursor` names this batch — Gmail's `historyId`, a Graph delta token —
+   * so two workers reading the same changes apply them once.
+   */
+  discover(account: string): Promise<{ items: string[]; cursor: string; commit: () => void }>
 }
 
 /** What Seraa's `PluginImplementation` carries that has no other home in Noda. */

@@ -9,7 +9,13 @@ import {
   type Runtime,
 } from '@noda/core'
 import { exposure, integration, integrationServer } from './contract'
-import { approvals, connectionTable, pendingConnections } from './services'
+import {
+  PENDING_CONNECTION_TTL_MS,
+  approvals,
+  connectionTable,
+  fingerprintOf,
+  pendingConnections,
+} from './services'
 
 /**
  * A surface may reach only an action that surface was offered.
@@ -59,6 +65,8 @@ const approvedByAPerson =
         actionId: invocation.id,
         orgId: principal.orgId,
         userId: principal.userId,
+        // `input` here is already validated, as it was when the person approved.
+        fingerprint: fingerprintOf(ctx.input),
       })
     if (!approved) {
       throw new RuntimeError('forbidden', `${invocation.id} needs confirming before it runs`)
@@ -118,11 +126,25 @@ async function pollOnce(runtime: Runtime, plugin: AnyPlugin): Promise<void> {
   for (const row of connectionTable().rows.filter((row) => row.pluginId === plugin.id)) {
     const changed = await watcher.discover(row.account)
     if (changed.items.length === 0) continue
-    await runtime.invoke(
-      `${plugin.id}.sync`,
-      { account: row.account, items: changed.items },
-      { principal: { orgId: row.orgId, userId: row.userId, channel: 'host' } },
-    )
+    try {
+      await runtime.invoke(
+        `${plugin.id}.sync`,
+        { account: row.account, items: changed.items },
+        {
+          principal: { orgId: row.orgId, userId: row.userId, channel: 'host' },
+          // Every worker that read this batch names it the same way, so the
+          // runtime's claim lets one apply it and hands the rest its result.
+          // Without a shared idempotency store (Redis in production) this
+          // deduplicates within a process only.
+          requestKey: `watch:${plugin.id}:${row.id}:${changed.cursor}`,
+        },
+      )
+    } catch (error) {
+      // Another worker holds this batch. It will commit; reading again next
+      // pass is the safe way to find out whether it did.
+      if (error instanceof RuntimeError && error.code === 'conflict' && error.retryable) continue
+      throw error
+    }
     // Moved past only once applied, so a failed apply is read again next pass.
     changed.commit()
   }
@@ -132,20 +154,35 @@ async function pollOnce(runtime: Runtime, plugin: AnyPlugin): Promise<void> {
 // OAuth: host routes, as in Seraa, around a plugin's connection driver
 // ---------------------------------------------------------------------------
 
-/** Begin connecting a plugin; returns where to send the browser. */
+/**
+ * Begin connecting a plugin. Returns where to send the browser, and the nonce
+ * to set on it as a cookie: the callback requires it back.
+ */
 export function startConnection(
   runtime: Runtime,
   principal: Principal,
   pluginId: string,
-): { url: string } {
+): { url: string; nonce: string } {
   const plugin = runtime.app.plugins.find((candidate: AnyPlugin) => candidate.id === pluginId)
   const driver = plugin ? integrationServer.of(plugin, runtime)?.connection : undefined
   if (!driver || !principal.userId) {
     throw new RuntimeError('not_found', `${pluginId} has nothing to connect`)
   }
+  const pending = pendingConnections()
+  const now = Date.now()
+  // Abandoned consent screens would otherwise accumulate for the life of the process.
+  for (const [state, entry] of pending) if (entry.expiresAt <= now) pending.delete(state)
+
   const state = `state_${crypto.randomUUID()}`
-  pendingConnections().set(state, { orgId: principal.orgId, userId: principal.userId, pluginId })
-  return driver.start({ state })
+  const nonce = crypto.randomUUID()
+  pending.set(state, {
+    orgId: principal.orgId,
+    userId: principal.userId,
+    pluginId,
+    nonce,
+    expiresAt: now + PENDING_CONNECTION_TTL_MS,
+  })
+  return { ...driver.start({ state }), nonce }
 }
 
 /**
@@ -155,7 +192,14 @@ export function startConnection(
  */
 export async function completeConnection(
   runtime: Runtime,
-  params: { state: string; code: string },
+  params: {
+    state: string
+    code: string
+    /** From the cookie on the browser that came back. */
+    nonce: string | undefined
+    /** Whoever that browser is signed in as. */
+    principal: Principal
+  },
 ): Promise<void> {
   const pending = pendingConnections().get(params.state)
   const plugin = runtime.app.plugins.find(
@@ -163,6 +207,19 @@ export async function completeConnection(
   )
   const driver = plugin ? integrationServer.of(plugin, runtime)?.connection : undefined
   if (!pending || !driver) throw new RuntimeError('forbidden', 'Unknown or finished connection')
+  if (pending.expiresAt <= Date.now()) {
+    pendingConnections().delete(params.state)
+    throw new RuntimeError('forbidden', 'That connection took too long; start it again')
+  }
+  // Checked before the code is exchanged: a browser that did not begin this
+  // round trip must not cause a grant to be redeemed, even one we then discard.
+  if (
+    params.nonce !== pending.nonce ||
+    params.principal.orgId !== pending.orgId ||
+    params.principal.userId !== pending.userId
+  ) {
+    throw new RuntimeError('forbidden', 'That connection was started somewhere else')
+  }
   const { account } = await driver.complete({ code: params.code })
   await runtime.invoke(
     'integrations.record',
@@ -193,12 +250,35 @@ export async function integrationRoute(
     await completeConnection(runtime, {
       state: url.searchParams.get('state') ?? '',
       code: url.searchParams.get('code') ?? '',
+      nonce: cookie(request, NONCE_COOKIE),
+      principal,
     })
-    return Response.redirect(new URL('/', url), 302)
+    // Spent either way: a nonce is good for one round trip.
+    return redirect(new URL('/', url).toString(), `${NONCE_COOKIE}=; ${COOKIE_SCOPE}; Max-Age=0`)
   }
 
   const connect = /^\/integrations\/([^/]+)\/connect$/.exec(path)
   if (!connect?.[1]) return undefined
-  const { url: consent } = startConnection(runtime, principal, decodeURIComponent(connect[1]))
-  return Response.redirect(consent, 302)
+  const started = startConnection(runtime, principal, decodeURIComponent(connect[1]))
+  return redirect(
+    started.url,
+    `${NONCE_COOKIE}=${started.nonce}; ${COOKIE_SCOPE}; Max-Age=${PENDING_CONNECTION_TTL_MS / 1000}`,
+  )
+}
+
+const NONCE_COOKIE = 'noda_oauth_nonce'
+// Lax, so the provider's top-level redirect back still carries it.
+const COOKIE_SCOPE = 'Path=/; HttpOnly; Secure; SameSite=Lax'
+
+function redirect(location: string, setCookie: string): Response {
+  return new Response(null, { status: 302, headers: { location, 'set-cookie': setCookie } })
+}
+
+/** One cookie's value from a request, or `undefined`. */
+export function cookie(request: Request, name: string): string | undefined {
+  for (const pair of (request.headers.get('cookie') ?? '').split(';')) {
+    const [key, ...value] = pair.trim().split('=')
+    if (key === name) return value.join('=')
+  }
+  return undefined
 }
