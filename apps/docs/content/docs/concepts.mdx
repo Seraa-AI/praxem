@@ -100,6 +100,17 @@ declare module '@noda/core' {
 const canRefund: Guard = ({ principal }) => principal.capabilities.includes('billing.refund')
 ```
 
+A topic you declare yourself is joinable once it can be recognised and has a policy:
+
+```ts
+board: defineTopic({
+  params: z.object({ boardId: z.string() }),
+  key: ({ boardId }) => `boards/${boardId}`,
+  parse: (topic) => (topic.startsWith('boards/') ? { boardId: topic.slice(7) } : undefined),
+  access: ({ principal, params }) => boardsOf(principal.orgId).includes(params.boardId),
+})
+```
+
 A guard sees no input. A rule that depends on the input, such as "an admin of the organization this
 input names", belongs in middleware, which runs once the input is validated.
 
@@ -113,8 +124,10 @@ carries the record.
 | `resource/<type>/<id>` | `resolve` would return that record to this caller: guards, middleware, store scope and `canRead` |
 | `collection/<name>`    | a resource type owns the name, and that type's guards and `canWatch` admit the caller            |
 | `thread/<id>`          | the thread definition's `read` policy admits the caller                                          |
+| an app-declared topic  | a `defineTopic` with `parse` claims the name, and its `access` admits the caller                 |
 
-A resource without `resolve` cannot be watched, and a list no resource owns cannot be joined.
+A resource without `resolve` cannot be watched, a list no resource owns cannot be joined, and a topic
+no definition claims is refused.
 `${type}.list` is always the type's. Any other name a store invalidates has to be declared:
 
 ```ts

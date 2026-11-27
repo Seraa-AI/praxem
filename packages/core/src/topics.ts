@@ -1,4 +1,5 @@
 import type { Topic } from '@noda/protocol'
+import type { Principal } from './context'
 import type { InferIn, InferOut, StandardSchemaV1 } from './schema'
 
 /**
@@ -73,6 +74,30 @@ export interface TopicDefinition<S extends StandardSchemaV1 | undefined> {
   /** Builds the routing key. The app decides the string entirely. */
   key: (params: S extends StandardSchemaV1 ? InferOut<S> : void) => Topic
   describe?: string
+  /**
+   * The inverse of `key`: for a topic with params, the params a topic string
+   * names, or `undefined` when it is not this topic; for one without, whether
+   * the string is this topic. Needed for a client to join it — a join arrives
+   * as a string, and without this nothing can say which topic it is or for what.
+   */
+  parse?: (topic: Topic) => TopicParse<S>
+  /**
+   * Who may join it over the socket, given the params `parse` read and
+   * validated. Without one, no client may: a topic carries whatever the app
+   * publishes to it, and an app-chosen name says nothing about whose it is.
+   * The server can publish to it either way.
+   */
+  access?: (context: TopicAccessContext<S>) => boolean | Promise<boolean>
+}
+
+/** What `parse` returns: params, or for a topic without params, whether it matched. */
+export type TopicParse<S extends StandardSchemaV1 | undefined> = S extends StandardSchemaV1
+  ? InferIn<S> | undefined
+  : boolean
+
+export interface TopicAccessContext<S extends StandardSchemaV1 | undefined> {
+  principal: Principal
+  params: S extends StandardSchemaV1 ? InferOut<S> : void
 }
 
 export interface TopicBuilder<
@@ -85,6 +110,8 @@ export interface TopicBuilder<
   readonly params: S
   readonly describe: string | undefined
   readonly key: (params: S extends StandardSchemaV1 ? InferOut<S> : void) => Topic
+  readonly parse: ((topic: Topic) => TopicParse<S>) | undefined
+  readonly access: ((context: TopicAccessContext<S>) => boolean | Promise<boolean>) | undefined
   readonly _params: S extends StandardSchemaV1 ? InferIn<S> : void
 }
 
@@ -112,6 +139,8 @@ export function defineTopic<S extends StandardSchemaV1 | undefined = undefined>(
     params: definition.params as S,
     describe: definition.describe,
     key: definition.key,
+    parse: definition.parse,
+    access: definition.access,
   } as TopicBuilder<S, string>
 }
 

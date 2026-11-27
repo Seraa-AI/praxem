@@ -532,10 +532,8 @@ export class Runtime {
 
     const threadId = this.topics.threadIdOf(topic)
 
-    // An app-declared topic. Its key is the app's own vocabulary and no
-    // declaration says whose it is yet — see TODO.md, "Custom topics authorize
-    // nothing".
-    if (threadId === undefined) return true
+    // An app-declared topic, or nothing anyone declared.
+    if (threadId === undefined) return this.canWatchTopic(principal, topic)
 
     const thread = await this.threadStore.get(threadId)
 
@@ -548,6 +546,37 @@ export class Runtime {
     if (!definition) return true
 
     return definition.access.read({ thread, principal })
+  }
+
+  /**
+   * An app-declared topic is joinable only through a definition that claims
+   * it (`parse`) and admits this caller (`access`). A name nobody claims is
+   * refused: it is not a resource, a list or a thread, and an unrecognised
+   * string is not a reason to start forwarding whatever is published to it.
+   */
+  private async canWatchTopic(principal: Principal, topic: Topic): Promise<boolean> {
+    for (const builder of Object.values(this.app.topics)) {
+      const parsed: unknown = builder.parse?.(topic)
+      // Params for a topic that has them; `true` for one that does not.
+      if (parsed === undefined || parsed === false) continue
+      if (!builder.access) return false
+      let params: unknown = builder.params ? parsed : undefined
+      if (builder.params) {
+        try {
+          params = await validate(builder.params, parsed)
+        } catch (error) {
+          if (error instanceof ValidationError) return false
+          throw error
+        }
+      }
+      try {
+        return await builder.access({ principal, params })
+      } catch (error) {
+        if (isRefusal(error)) return false
+        throw error
+      }
+    }
+    return false
   }
 
   /**
