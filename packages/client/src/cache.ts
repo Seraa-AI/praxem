@@ -1,4 +1,4 @@
-import type { ResourceRefWire, ResourceVersion } from '@noda/protocol'
+import type { CollectionEntryWire, ResourceRefWire, ResourceVersion } from '@noda/protocol'
 
 /**
  * Normalized entity store (brief §10).
@@ -310,6 +310,49 @@ export class NormalizedCache {
       ...(write.nextCursor === undefined ? {} : { nextCursor: write.nextCursor }),
     })
     this.reindex(name, previous?.refs, keys)
+    this.resolved.delete(name)
+    this.notify(this.collectionListeners.get(name))
+  }
+
+  /**
+   * Apply who joined and left a list, when the server could say exactly.
+   *
+   * The records land first, through the one door, so a version older than one
+   * already held is refused exactly as any projection would be. Membership is
+   * only edited where an edit is the truth: a list not yet read gets the
+   * entries from its first read; a list already owed a read, or one with an
+   * unread further page that a new entry might belong after, is read again
+   * instead of guessed at. Otherwise entries are appended and leavers removed.
+   *
+   * The revision moves either way, so a read that left before this change
+   * cannot land after it and put the old membership back.
+   */
+  mergeCollection(name: string, added: CollectionEntryWire[], removed: ResourceRefWire[]): void {
+    for (const entry of added) {
+      this.applyProjection({
+        ref: entry.resource,
+        value: entry.data,
+        ...(entry.version !== undefined ? { version: entry.version } : {}),
+      })
+    }
+
+    const state = this.collections.get(name)
+    if (!state?.refs) return
+    if (state.stale || (added.length > 0 && state.nextCursor !== undefined)) {
+      this.invalidateCollection(name)
+      return
+    }
+
+    const leaving = new Set(removed.map(entityKey))
+    const kept = state.refs.filter((key) => !leaving.has(key))
+    const present = new Set(kept)
+    const joining = added
+      .map((entry) => entityKey(entry.resource))
+      .filter((key) => !present.has(key))
+    const keys = [...kept, ...joining]
+
+    this.collections.set(name, { ...state, refs: keys, revision: state.revision + 1 })
+    this.reindex(name, state.refs, keys)
     this.resolved.delete(name)
     this.notify(this.collectionListeners.get(name))
   }

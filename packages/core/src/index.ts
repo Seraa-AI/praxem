@@ -122,6 +122,7 @@ export type {
   BoundResourceStore,
   BoundStore,
   Change,
+  CollectionEntry,
   ResourceStore,
   StoreRecord,
   StoreRegistry,

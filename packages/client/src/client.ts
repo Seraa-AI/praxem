@@ -353,6 +353,8 @@ export class Client<A extends App<any>> {
     for (const change of changes ?? []) {
       if (change.kind === 'updated') this.project(change.resource, change.data, change.version)
       else if (change.kind === 'deleted') this.cache.deleteEntity(change.resource, change.version)
+      else if (change.added || change.removed)
+        this.cache.mergeCollection(change.collection, change.added ?? [], change.removed ?? [])
       else this.cache.invalidateCollection(change.collection)
     }
   }
@@ -769,6 +771,9 @@ export class Client<A extends App<any>> {
         break
       case 'collection.invalidated':
         this.cache.invalidateCollection(frame.collection)
+        break
+      case 'collection.changed':
+        this.cache.mergeCollection(frame.collection, frame.added ?? [], frame.removed ?? [])
         break
       case 'thread.event': {
         void this.applyThreadFrame(frame.threadId, frame.event, frame.cursor)

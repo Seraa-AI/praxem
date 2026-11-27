@@ -25,6 +25,13 @@ export type Cursor = string
  */
 export type ResourceVersion = string | number
 
+/** A record joining a list, carried with the list change so no read is needed. */
+export interface CollectionEntryWire {
+  resource: ResourceRefWire
+  data: unknown
+  version?: ResourceVersion
+}
+
 /** What a thread is doing right now. */
 export interface ThreadStatusWire {
   /** Whether a turn is executing in this thread, anywhere. */
@@ -151,6 +158,22 @@ export type ServerFrame =
    */
   | { t: 'resource.invalidated'; resource: ResourceRefWire }
   | { t: 'collection.invalidated'; collection: string; key?: string }
+  /**
+   * Who joined and left this list, with the records that joined.
+   *
+   * Sent instead of `collection.invalidated` only for a list its store declared
+   * mergeable — one whose membership is the same for everyone allowed to watch
+   * it, so the entry can travel on the topic without a per-reader read. A
+   * client holding the list applies it; one that cannot place an entry (a
+   * further page is unread) reads again instead.
+   */
+  | {
+      t: 'collection.changed'
+      collection: string
+      key?: string
+      added?: CollectionEntryWire[]
+      removed?: ResourceRefWire[]
+    }
   | { t: 'error'; code: ErrorCode; message: string; topic?: Topic }
 
 export interface WireError {

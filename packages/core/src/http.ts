@@ -1,10 +1,11 @@
 import { statusForCode } from '@noda/protocol'
+import type { CollectionEntryWire } from '@noda/protocol'
 import { spreadIf } from './optional'
 import type { Principal } from './context'
 import type { Runtime } from './runtime'
 import type { ResourceListInput } from './resource'
 import type { Change } from './store'
-import { RuntimeError, toWireError } from './runtime'
+import { RuntimeError, toEntryWire, toWireError } from './runtime'
 
 /** What an action call reports back about the resources it touched. */
 export type WireChange =
@@ -15,7 +16,13 @@ export type WireChange =
       version?: string | number
     }
   | { kind: 'deleted'; resource: { type: string; id: string }; version?: string | number }
-  | { kind: 'collection'; collection: string }
+  | {
+      kind: 'collection'
+      collection: string
+      /** Present for a mergeable list: apply these rather than reading again. */
+      added?: CollectionEntryWire[]
+      removed?: { type: string; id: string }[]
+    }
 
 /**
  * HTTP retrieves canonical state and runs ordinary request/response actions
@@ -133,7 +140,12 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
 function wireChanges(changes: Change[]): WireChange[] {
   return changes.map((change) =>
     change.kind === 'collection'
-      ? { kind: 'collection', collection: change.collection }
+      ? {
+          kind: 'collection',
+          collection: change.collection,
+          ...spreadIf('added', change.added?.map(toEntryWire)),
+          ...spreadIf('removed', change.removed),
+        }
       : change.kind === 'deleted'
         ? {
             kind: 'deleted',
