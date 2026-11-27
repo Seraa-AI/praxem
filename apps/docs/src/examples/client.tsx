@@ -1,4 +1,4 @@
-// Quoted in the README under "On the client". Type-checked in CI.
+// Included by content/docs/getting-started.mdx. Type-checked with the docs app.
 import { createClient, httpTransport, websocketTransport } from '@noda/client'
 import { createNodaHooks, NodaProvider } from '@noda/react'
 import type { z } from 'zod'

@@ -25,113 +25,18 @@ who may take part, and which action answers a message written in words. A thread
 definition is a kind of interactive work; a thread is one durable instance of
 it, so a resource does not own a thread merely because work can happen on it.
 
-## Standing it up
+## Getting started
 
-A plugin declares resources and actions; an app composes plugins; `createNoda`
-serves it. The app's type is the only contract the client needs.
+The documentation lives in [`apps/docs`](./apps/docs) and is deployed from `main`. Its
+[getting started](./apps/docs/content/docs/getting-started.mdx) page builds a plugin, an app, a
+server and a typed client in two files —
+[`server.ts`](./apps/docs/src/examples/server.ts) and
+[`client.tsx`](./apps/docs/src/examples/client.tsx) — which are type-checked with the site, so the
+code it shows always compiles.
 
-```ts
-import {
-  createNoda,
-  defineApp,
-  definePlugin,
-  defineResource,
-  resourceStore,
-  type ResourceStore,
-} from '@noda/core'
-import { redis } from '@noda/redis'
-import { z } from 'zod'
-
-export const TodoSchema = z.object({
-  id: z.string(),
-  title: z.string(),
-  done: z.boolean(),
-  updatedAt: z.string(), // read as the version: newer projections replace older ones
-})
-type Todo = z.infer<typeof TodoSchema>
-
-// Your data layer: anything with get / list / create / update / delete.
-declare const todoTable: ResourceStore<Todo, void, { title: string }>
-
-const todos = definePlugin({
-  id: 'todos',
-  store: () => () => ({ todos: resourceStore('todo', todoTable, { serves: TodoSchema }) }),
-  resources: { todo: defineResource({ schema: TodoSchema }) },
-  actions: (action) => ({
-    list: action({
-      effect: 'read',
-      returns: 'todo',
-      execute: (_input, ctx) => ctx.store.todos.list(),
-    }),
-    create: action({
-      describe: 'Add a todo.',
-      input: z.object({ title: z.string().min(1) }),
-      output: TodoSchema,
-      execute: (input, ctx) => ctx.store.todos.create(input),
-    }),
-  }),
-})
-
-export const app = defineApp({ plugins: [todos] })
-export type App = typeof app
-
-// `null` is in memory and says so at boot; a URL is Redis.
-export const noda = createNoda({ app, storage: redis(process.env.REDIS_URL ?? null) })
-
-// Mount `noda.routes.GET` / `noda.routes.POST` under `/api` in your framework,
-// and attach the socket upgrade to your Node server:
-//   attachNodeSockets(noda).attach(server)   // from @noda/node-ws
+```bash
+pnpm --filter docs dev    # the docs on :8010
 ```
-
-`null` storage is in memory and says so at boot; a URL is Redis. There is no
-third state where half of it is durable.
-
-## On the client
-
-```tsx
-import { createClient, httpTransport, websocketTransport } from '@noda/client'
-import { createNodaHooks, NodaProvider } from '@noda/react'
-import type { z } from 'zod'
-import { TodoSchema, type App } from './server'
-
-export const client = createClient<App>({
-  http: httpTransport('/api'),
-  realtime: websocketTransport('/_ai'),
-  // Projections are validated: a partial payload never overwrites a full record.
-  resources: { todo: TodoSchema },
-})
-
-const { useAction, useCollection } = createNodaHooks<App>()
-
-function Todos() {
-  // The element type is given by hand for now; inferring it from the action is
-  // part of the cache-policy work.
-  const todos = useCollection<z.infer<typeof TodoSchema>>('todos', { action: 'todos.list' })
-  const create = useAction('todos.create')
-
-  return (
-    <ul>
-      {todos.data?.map((todo) => (
-        <li key={todo.id}>{todo.title}</li>
-      ))}
-      <li>
-        <button onClick={() => void create.run({ title: 'Buy milk' })}>Add</button>
-      </li>
-    </ul>
-  )
-}
-
-export function Root() {
-  return (
-    <NodaProvider client={client}>
-      <Todos />
-    </NodaProvider>
-  )
-}
-```
-
-Both blocks are [`examples/quickstart`](./examples/quickstart), type-checked in
-CI against the packages, so they cannot drift from the API.
 
 ## Workspace
 
@@ -144,6 +49,7 @@ CI against the packages, so they cannot drift from the API.
 | `packages/node-ws`  | `@noda/node-ws`  | Node `/_ai` upgrade handling and socket sessions          |
 | `packages/redis`    | `@noda/redis`    | Redis-backed storage: thread log, backplane, outbox, keys |
 | `apps/todo-start`   | `todo-start`     | Reference app on TanStack Start + Node                    |
+| `apps/docs`         | `docs`           | Documentation site, deployed to DigitalOcean App Platform |
 
 ```bash
 pnpm install

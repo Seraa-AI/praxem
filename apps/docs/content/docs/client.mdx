@@ -1,0 +1,39 @@
+---
+title: The client cache
+description: One canonical copy of every resource, guarded by its version.
+---
+
+`@noda/client` keeps a normalized cache: at most one snapshot per resource identity, replaced only
+by a strictly newer server version. Collections never own resource data; they hold references.
+
+## Versions
+
+A resource's version is read from a `version` field, then `updatedAt`, or from what its definition
+declares. Versions must increase per identity; they do not need to be numbers — an ISO timestamp
+orders correctly as a string.
+
+- A projection older than, or equal to, what the cache holds is ignored.
+- A delete leaves a versioned tombstone, so a slow update cannot resurrect a deleted record.
+- An unversioned write cannot overwrite a versioned record, because it cannot be ordered against
+  it.
+- After a failed mutation the server tells the client what it touched. Those records are marked
+  stale — still shown, not trusted — and the next read repairs them, even at the version they
+  already had.
+
+## Completeness
+
+Pass resource schemas to `createClient({ resources })` and every projection is validated: a
+summary payload that shares an id with a full record is dropped rather than allowed to overwrite
+it with a narrower one.
+
+## Collections
+
+A collection is a named membership list plus the action that resolves it. When the server says its
+membership may have changed — an entity created, deleted or moved — the collection is marked stale
+and refetched. Every handle for one collection shares its in-flight read.
+
+## Live updates
+
+The client joins resource and collection topics while something is subscribed, and leaves when
+nothing is. Membership is reference-counted and survives reconnects: after a drop the client
+rejoins what is still wanted, resuming threads from their last cursor.

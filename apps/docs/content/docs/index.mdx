@@ -1,0 +1,46 @@
+---
+title: Introduction
+description: Noda is the application around AI — actions, resources, threads, typed parts and realtime projection.
+---
+
+<Callout type="warn">
+  Noda is **pre-1.0**. On `0.x`, a minor version may break the API. Pin an exact version and read
+  the changelog before upgrading.
+</Callout>
+
+AI SDKs solve inference. Noda solves the application around it: the actions a user or a model can
+take, the resources they change, the durable conversation the work happens in, and keeping every
+open client up to date while it does.
+
+Noda does **not** provide models, model routing, prompts, agents, embeddings or vector stores, and
+never imports one. Bring your own model stack and inject it as a facility.
+
+## The model
+
+| Primitive    | What it is                                                 |
+| ------------ | ---------------------------------------------------------- |
+| **Resource** | What exists, with a stable identity and a version          |
+| **Action**   | A self-contained unit of domain work                       |
+| **Thread**   | The durable interaction around that work                   |
+| **Part**     | Typed content rendered inside a message                    |
+| **Topic**    | A live projection scope                                    |
+| **Context**  | The facilities available while an action executes          |
+| **Plugin**   | A unit of domain capability that declares all of the above |
+
+## Packages
+
+| Package          | What it is                                                     |
+| ---------------- | -------------------------------------------------------------- |
+| `@noda/core`     | Plugins, actions, resources, parts, threads, projection        |
+| `@noda/protocol` | Wire frames, codec, error codes                                |
+| `@noda/client`   | Typed client, normalized cache, topics, thread state           |
+| `@noda/react`    | Provider, hooks, typed part rendering                          |
+| `@noda/node-ws`  | Node WebSocket upgrade handling and socket sessions            |
+| `@noda/redis`    | Redis storage: thread log, backplane, outbox, idempotency keys |
+
+All six are released together at one version.
+
+<Cards>
+  <Card title="Getting started" href="/docs/getting-started" />
+  <Card title="Concepts" href="/docs/concepts" />
+</Cards>

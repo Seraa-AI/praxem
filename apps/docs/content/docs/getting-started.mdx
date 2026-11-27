@@ -1,0 +1,44 @@
+---
+title: Getting started
+description: A plugin, an app, a server and a client, in two files.
+---
+
+```bash
+pnpm add @noda/core @noda/redis @noda/client @noda/react zod ioredis
+```
+
+Any [Standard Schema](https://standardschema.dev) validator works; these examples use zod.
+
+## The server
+
+A plugin declares resources and actions. An app composes plugins. `createNoda` serves it. The
+app's type is the only contract the client needs.
+
+<include lang="ts" meta='title="server.ts"'>
+  ../../src/examples/server.ts
+</include>
+
+`null` storage is in memory and says so at boot; a URL is Redis. There is no third state where half
+of it is durable.
+
+## The client
+
+<include lang="tsx" meta='title="client.tsx"'>
+  ../../src/examples/client.tsx
+</include>
+
+`import type { App }` is a type-only import, so no server code reaches the browser bundle. Every
+action and resource the client offers is inferred from it.
+
+<Callout>
+  Both files are type-checked with this site, against the packages in the repository, so the code on
+  this page always compiles.
+</Callout>
+
+## Running it
+
+Mount `noda.routes.GET` and `noda.routes.POST` under `/api` in your framework, and attach the
+socket upgrade to your Node server with `attachNodeSockets(noda).attach(server)` from
+`@noda/node-ws`. The reference app,
+[`apps/todo-start`](https://github.com/Seraa-AI/noda/tree/main/apps/todo-start), does both on
+TanStack Start.
