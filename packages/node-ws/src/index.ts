@@ -47,6 +47,8 @@ export interface NodeWebSocketOptions {
   maxBufferedBytes?: number
   /** Passed to each session. See `SessionOptions.maxHeldFrames`. */
   maxHeldFrames?: number
+  /** Passed to each session. See `SessionOptions.maxFramesInFlight`. */
+  maxFramesInFlight?: number
   /**
    * Is this socket's session still good, and as whom?
    *
@@ -192,6 +194,9 @@ export function attachNodeSockets(
       principal,
       send,
       ...(options.maxHeldFrames !== undefined ? { maxHeldFrames: options.maxHeldFrames } : {}),
+      ...(options.maxFramesInFlight !== undefined
+        ? { maxFramesInFlight: options.maxFramesInFlight }
+        : {}),
       overloaded: drop,
     })
 

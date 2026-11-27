@@ -36,13 +36,57 @@ export interface HttpHandlerOptions {
   prefix?: string
   /** Observe failures with their stack; the response body stays terse. */
   onError?: (error: unknown, context: { actionId?: string }) => void
+  /**
+   * Requests this handler works on at once. Past it, a request is answered
+   * immediately with 503 `overloaded`, retryable, and a `Retry-After`.
+   *
+   * Without a ceiling, a process past its capacity accepts everything and
+   * gets slower for everyone until callers time out — and a timed-out
+   * mutation is one the caller cannot tell happened or not. A deliberate
+   * refusal is cheap, says to come back, and leaves nothing ambiguous.
+   * Defaults to `DEFAULT_MAX_IN_FLIGHT`; `Infinity` turns it off.
+   */
+  maxInFlight?: number
 }
+
+/** See `HttpHandlerOptions.maxInFlight`. */
+export const DEFAULT_MAX_IN_FLIGHT = 1_024
+
+/** How long an overloaded caller is told to wait. */
+const OVERLOADED_RETRY_MS = 1_000
 
 export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions = {}) {
   const prefix = options.prefix ?? '/api'
   const resolvePrincipal = options.principal ?? (() => ({ orgId: 'default' }))
+  const maxInFlight = options.maxInFlight ?? DEFAULT_MAX_IN_FLIGHT
+  let inFlight = 0
 
   return async function handle(request: Request): Promise<Response> {
+    // Refused before the body is read or the principal resolved: under
+    // overload, the refusal is the one thing that must stay cheap.
+    if (inFlight >= maxInFlight) {
+      return json(
+        {
+          error: {
+            code: 'overloaded',
+            message: 'The server is at capacity; try again shortly.',
+            retryable: true,
+            retryAfterMs: OVERLOADED_RETRY_MS,
+          },
+        },
+        statusForCode('overloaded'),
+        { 'retry-after': String(Math.ceil(OVERLOADED_RETRY_MS / 1000)) },
+      )
+    }
+    inFlight++
+    try {
+      return await serve(request)
+    } finally {
+      inFlight--
+    }
+  }
+
+  async function serve(request: Request): Promise<Response> {
     const url = new URL(request.url)
     const path = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : url.pathname
 

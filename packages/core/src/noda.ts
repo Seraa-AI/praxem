@@ -100,6 +100,8 @@ export interface NodaOptions {
   /** Path prefix the HTTP surface is mounted under. Defaults to `/api`. */
   prefix?: string
   onError?: HttpHandlerOptions['onError']
+  /** HTTP requests worked on at once before refusing with 503. See `HttpHandlerOptions.maxInFlight`. */
+  maxInFlight?: number
   /**
    * Where log records go, for this deployment only.
    *
@@ -422,6 +424,7 @@ export function createNoda(options: NodaOptions): Noda {
     principal,
     prefix: options.prefix ?? '/api',
     ...spreadIf('onError', options.onError),
+    ...spreadIf('maxInFlight', options.maxInFlight),
   })
 
   const lifecycle = new Lifecycle()

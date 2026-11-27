@@ -30,7 +30,16 @@ export interface SessionOptions {
    * from its cursors, which is the recovery a dropped buffer needs.
    */
   overloaded?: (reason: string) => void
+  /**
+   * Frames from this socket handled at once. Past it, a frame is refused with
+   * `overloaded` rather than queued, so one socket flooding `thread.send`
+   * cannot take the process with it. Defaults to `DEFAULT_MAX_FRAMES_IN_FLIGHT`.
+   */
+  maxFramesInFlight?: number
 }
+
+/** See `SessionOptions.maxFramesInFlight`. */
+export const DEFAULT_MAX_FRAMES_IN_FLIGHT = 256
 
 /** See `SessionOptions.maxHeldFrames`. */
 export const DEFAULT_MAX_HELD_FRAMES = 10_000
@@ -40,6 +49,7 @@ export class Session {
   /** Joins still in flight, so two frames for one topic cannot both subscribe. */
   private readonly joining = new Map<Topic, Promise<void>>()
   private closed = false
+  private framesInFlight = 0
 
   /** Who this socket speaks for. Replaced by `revalidate` when the host says it changed. */
   private principal: Principal
@@ -94,6 +104,24 @@ export class Session {
     // that can no longer receive anything.
     if (this.closed) return
 
+    if (this.framesInFlight >= (this.options.maxFramesInFlight ?? DEFAULT_MAX_FRAMES_IN_FLIGHT)) {
+      this.options.send({
+        t: 'error',
+        code: 'overloaded',
+        message: `Too many frames in flight on this connection; "${frame.t}" was not handled.`,
+        ...('topic' in frame ? { topic: frame.topic } : {}),
+      })
+      return
+    }
+    this.framesInFlight++
+    try {
+      await this.dispatch(frame)
+    } finally {
+      this.framesInFlight--
+    }
+  }
+
+  private async dispatch(frame: ClientFrame): Promise<void> {
     switch (frame.t) {
       case 'topic.join':
         return this.join(frame.topic, frame.cursor)
