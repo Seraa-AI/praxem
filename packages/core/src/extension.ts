@@ -40,6 +40,7 @@ export interface ExtensionDefinition<
   S extends StandardSchemaV1,
   T extends ExtensionTarget,
   Public extends JsonValue,
+  Server = never,
 > {
   /**
    * Namespaced and stable — `seraa.integration`, never `integration`.
@@ -71,6 +72,108 @@ export interface ExtensionDefinition<
    * serving requests with the rule silently absent.
    */
   requiresHost?: boolean
+  /**
+   * The server-only half each attachment may carry, as a `serverBinding<T>()`.
+   *
+   * For behaviour that differs per plugin and must never reach a browser — an
+   * OAuth driver, a watcher, a webhook decoder. Kept apart from the payload:
+   * it is not validated, frozen or projected, and it is built from the app's
+   * services rather than imported, so a plugin cannot open a connection the
+   * application never declared. Plugin-level only.
+   */
+  server?: ServerBinding<Server>
+}
+
+/**
+ * What a payload's server half is built from: the app's services, typed by the
+ * parameter annotation exactly as a plugin's `store` is, so `defineApp` refuses
+ * an app that does not open what the binding needs.
+ */
+export interface ServerAttachment<Server, Requires extends object> {
+  server: (services: Requires) => Server
+}
+
+/** Only an extension that declares a server half, attached to plugins, takes one. */
+type ServerArgs<Server, T extends ExtensionTarget, Requires extends object> = [Server] extends [
+  never,
+]
+  ? []
+  : [Exclude<T, 'plugin'>] extends [never]
+    ? [server?: ServerAttachment<Server, Requires>]
+    : []
+
+/** One plugin's server half, held until something first asks for it. */
+interface Binder<Server> {
+  // Method syntax on purpose: the factory was typed by its own `Requires`, and
+  // what calls it holds only the app's services as a whole.
+  build(services: object): Server
+}
+
+/** Anything holding the app a binding is resolved against: a `Runtime`. */
+export interface ServicesSource {
+  readonly app: { readonly services: object }
+}
+
+/**
+ * The type of an extension's server half, and the only way to read it.
+ *
+ * ```ts
+ * export const integrationServer = serverBinding<IntegrationServer>()
+ * export const integration = definePluginExtension({ id, schema, server: integrationServer })
+ *
+ * // in a host adapter, holding the runtime:
+ * integrationServer.of(plugin, runtime)?.watcher
+ * ```
+ *
+ * A value of its own rather than a method on the extension, so an extension
+ * can still be held as "some extension" without its server type in the way.
+ */
+export interface ServerBinding<Server> {
+  readonly kind: 'server-binding'
+  /**
+   * The plugin's server half, built from this runtime's services on first
+   * read and kept for as long as those services are. `undefined` when the
+   * plugin attached the extension without one.
+   *
+   * Read it from a lifecycle hook or a request, not at module scope: building
+   * may touch a service that only opens at `start()`.
+   */
+  of(plugin: AnyPlugin, source: ServicesSource): Server | undefined
+  /** Records an attachment's factory. Called by the extension, not by applications. */
+  hold(attachment: object, binder: Binder<Server>): void
+  /** Associates a held attachment with the plugin it was registered on. */
+  register(attachment: object, plugin: object): void
+}
+
+export function serverBinding<Server>(): ServerBinding<Server> {
+  const held = new WeakMap<object, Binder<Server>>()
+  const onPlugin = new WeakMap<object, Binder<Server>>()
+  // Keyed by the services object, so two runtimes over one app share a binding
+  // and two apps with different services never do.
+  const built = new WeakMap<object, WeakMap<object, Server>>()
+
+  return {
+    kind: 'server-binding',
+    hold: (attachment, binder) => void held.set(attachment, binder),
+    register: (attachment, plugin) => {
+      const binder = held.get(attachment)
+      if (binder) onPlugin.set(plugin, binder)
+    },
+    of: (plugin, source) => {
+      const binder = onPlugin.get(plugin)
+      if (!binder) return undefined
+      const services = source.app.services
+      let forServices = built.get(services)
+      if (!forServices) {
+        forServices = new WeakMap()
+        built.set(services, forServices)
+      }
+      if (forServices.has(plugin)) return forServices.get(plugin)
+      const server = binder.build(services)
+      forServices.set(plugin, server)
+      return server
+    },
+  }
 }
 
 export interface Extension<
@@ -78,9 +181,16 @@ export interface Extension<
   S extends StandardSchemaV1 = StandardSchemaV1,
   T extends ExtensionTarget = ExtensionTarget,
   Public extends JsonValue = JsonValue,
+  Server = never,
 > {
-  /** Attaches a payload. Validated in `definePlugin`, or at start when the schema is async. */
-  (payload: InferIn<S>): ExtensionAttachment<T>
+  /**
+   * Attaches a payload, and its server half when the extension declares one.
+   * Validated in `definePlugin`, or at start when the schema is async.
+   */
+  <Requires extends object = Record<never, never>>(
+    payload: InferIn<S>,
+    ...server: ServerArgs<Server, T, Requires>
+  ): ExtensionAttachment<T, Requires>
   readonly kind: 'extension'
   readonly id: Id
   readonly schema: S
@@ -95,11 +205,29 @@ export interface Extension<
 
 export type AnyExtension = Extension<string, StandardSchemaV1, any, any>
 
+/** A server half is refused, in the types, on an extension that targets more than plugins. */
+type ServerOnPlugins<T extends ExtensionTarget, Server> = [Server] extends [never]
+  ? unknown
+  : [Exclude<T, 'plugin'>] extends [never]
+    ? unknown
+    : { server: never }
+
 /** An extension payload waiting to be attached to a plugin, action or resource. */
-export interface ExtensionAttachment<T extends ExtensionTarget = ExtensionTarget> {
+export interface ExtensionAttachment<
+  T extends ExtensionTarget = ExtensionTarget,
+  Requires extends object = Record<never, never>,
+> {
   readonly kind: 'extension-attachment'
   readonly extension: AnyExtension
   readonly payload: unknown
+  /** Hands the server half, if any, to the plugin it is registered on. */
+  readonly register?: (plugin: object) => void
+  /**
+   * Phantom and contravariant: the services this attachment's server half was
+   * typed against. A plugin's attachments combine into an intersection, which
+   * `defineApp` requires the app to open. Never populated.
+   */
+  readonly _requires?: (services: Requires) => void
   /**
    * Phantom and contravariant, so an attachment fits a slot only if its
    * extension supports that target: an `'action'`-only extension in a plugin's
@@ -185,7 +313,10 @@ export function definePluginExtension<
   S extends StandardSchemaV1,
   T extends ExtensionTarget = 'plugin',
   Public extends JsonValue = never,
->(definition: ExtensionDefinition<Id, S, T, Public>): Extension<Id, S, T, Public> {
+  Server = never,
+>(
+  definition: ExtensionDefinition<Id, S, T, Public, Server> & ServerOnPlugins<T, Server>,
+): Extension<Id, S, T, Public, Server> {
   if (!NAMESPACED.test(definition.id)) {
     throw new Error(
       `Extension id "${definition.id}" must be namespaced, like "acme.${definition.id}", ` +
@@ -200,11 +331,26 @@ export function definePluginExtension<
     }
   }
 
-  const extension = ((payload: unknown) => ({
-    kind: 'extension-attachment',
-    extension,
-    payload,
-  })) as unknown as Extension<Id, S, T, Public>
+  const binding = definition.server
+  if (binding && targets.some((target) => target !== 'plugin')) {
+    throw new Error(
+      `Extension "${definition.id}" declares a server half, which only a plugin can carry; ` +
+        'its targets must be ["plugin"].',
+    )
+  }
+
+  const extension = ((payload: unknown, server?: ServerAttachment<Server, object>) => {
+    const attachment = {
+      kind: 'extension-attachment',
+      extension,
+      payload,
+      ...(binding && server
+        ? { register: (plugin: object) => binding.register(attachment, plugin) }
+        : {}),
+    }
+    if (binding && server) binding.hold(attachment, { build: server.server })
+    return attachment
+  }) as unknown as Extension<Id, S, T, Public, Server>
 
   const lookup = (target: object): Entry | undefined => entriesOf(target)?.get(definition.id)
 
@@ -262,11 +408,11 @@ function entriesOf(target: object): Map<string, Entry> | undefined {
  * with the declaration named. An async schema cannot, and leaves a pending
  * entry for `validateExtensions` to await before the app serves anything.
  */
-export function registerExtensions(
+export function registerExtensions<T extends ExtensionTarget, Requires extends object>(
   kind: ExtensionTarget,
   target: object,
   identity: string,
-  attachments: readonly ExtensionAttachment<any>[] | undefined,
+  attachments: readonly ExtensionAttachment<T, Requires>[] | undefined,
 ): void {
   if (!attachments || attachments.length === 0) return
   if (entriesOf(target)) {
@@ -296,6 +442,9 @@ export function registerExtensions(
     if (entries.has(extension.id)) {
       throw new ExtensionError(extension.id, identity, 'is attached more than once')
     }
+    // Server halves are held by the extension's binding, not in `entries`, so
+    // nothing that reads payloads — `get`, a projection — can reach one.
+    if (kind === 'plugin') attachment.register?.(target)
 
     const result = extension.schema['~standard'].validate(payload)
     if (result instanceof Promise) {
