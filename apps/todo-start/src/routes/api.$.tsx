@@ -1,4 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
+import { integrationRoute } from '../integrations/host'
+import { principalFor } from '../server/principal'
 import { noda } from '../server/runtime'
 
 /**
@@ -12,7 +14,10 @@ import { noda } from '../server/runtime'
 export const Route = createFileRoute('/api/$')({
   server: {
     handlers: {
-      GET: ({ request }) => noda.routes.GET(request),
+      // The OAuth round trip is a host route, as in Seraa; everything else is Noda's.
+      GET: async ({ request }) =>
+        (await integrationRoute(noda.runtime, request, principalFor(request))) ??
+        noda.routes.GET(request),
       POST: ({ request }) => noda.routes.POST(request),
     },
   },
