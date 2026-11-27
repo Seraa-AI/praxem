@@ -190,7 +190,12 @@ describe('Process roles', () => {
     // consumes — which is the whole distinction the roles name.
     const running = noda.work({ signals: [], signal: new AbortController().signal })
     await noda.runtime.schedule('notes.touch', {}, {}, { principal })
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    // Until it has run, with a deadline, rather than a fixed sleep that a busy
+    // event loop under parallel test load can outlast.
+    const deadline = Date.now() + 2_000
+    while (ran.length === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 1))
+    }
 
     expect(ran).toEqual(['executed'])
     await noda.close()
