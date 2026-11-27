@@ -97,6 +97,13 @@ export interface ClientOptions {
   resources?: Record<string, StandardSchemaV1>
   /** Called when a frame fails validation or the server reports an error. */
   onError?: (error: Error) => void
+  /**
+   * Whether a reconnect marks everything stale, so what is still being watched
+   * reads again. Defaults to `true`: projections published while the socket
+   * was down never arrived, and without this a list stays behind until
+   * something else happens to touch it.
+   */
+  refetchOnReconnect?: boolean
 }
 
 export interface ResourceHandle<T> {
@@ -110,8 +117,20 @@ export interface ResourceHandle<T> {
 export interface CollectionHandle<T> {
   get(): T[] | undefined
   isStale(): boolean
-  /** Refetch over HTTP — v1 answers invalidation with a canonical read (§10). */
+  /**
+   * Refetch over HTTP — v1 answers invalidation with a canonical read (§10).
+   * For a paginated collection this reads the first page again and replaces
+   * the membership: the cursors of later pages may no longer be valid once
+   * membership has changed, so they are not replayed.
+   */
   refetch(): Promise<T[]>
+  /**
+   * Read the next page and append it, skipping identities already present.
+   * Does nothing when there is no further page. Paginated collections only.
+   */
+  fetchMore(): Promise<void>
+  /** Whether a paginated collection has a page after the ones it holds. */
+  hasMore(): boolean
   subscribe(listener: (value: T[] | undefined, stale: boolean) => void): () => void
 }
 
@@ -135,6 +154,18 @@ export interface CollectionSource<T> {
   action: string
   input?: unknown | undefined
   keyOf?: ((entity: T) => string) | undefined
+  /**
+   * The action returns one page, `{ items, nextCursor? }`, and accepts a
+   * `cursor` alongside `input`. The collection keeps the cursor for
+   * `fetchMore`, and the items are its membership.
+   */
+  paginated?: boolean | undefined
+}
+
+/** One page of a paginated collection, as its action returns it. */
+export interface CollectionPage<T> {
+  items: T[]
+  nextCursor?: string
 }
 
 export class Client<A extends App<any>> {
@@ -150,7 +181,7 @@ export class Client<A extends App<any>> {
     Set<(event: ThreadEvent, cursor: string) => void>
   >()
 
-  private readonly collectionReads = new Map<string, Promise<unknown[]>>()
+  private readonly collectionReads = new Map<string, Promise<void>>()
 
   constructor(private readonly options: ClientOptions) {
     this.topics = options.topics ?? defaultTopicScheme
@@ -159,9 +190,15 @@ export class Client<A extends App<any>> {
     if (options.realtime) {
       this.topicManager = new TopicManager(options.realtime)
       options.realtime.onFrame((frame) => this.applyFrame(frame))
+      let opened = false
       options.realtime.onStatus((status) => {
+        if (status !== 'open') return
+        // Anything published while the socket was down never arrived. The first
+        // open has nothing to have missed; every later one might.
+        if (opened && options.refetchOnReconnect !== false) this.cache.invalidateAll()
+        opened = true
         // A fresh socket has no memberships; restore them from the last cursors.
-        if (status === 'open') this.topicManager?.rejoinAll()
+        this.topicManager?.rejoinAll()
       })
     }
   }
@@ -198,6 +235,9 @@ export class Client<A extends App<any>> {
           input: unknown,
           callOptions?: { signal?: AbortSignal; requestKey?: string },
         ) => {
+          // Captured before the request leaves. A response that comes back after
+          // `reset` describes the previous principal's data and is not applied.
+          const epoch = this.cache.epoch
           try {
             const response = await this.options.http.call(id, input, {
               ...callOptions,
@@ -207,15 +247,21 @@ export class Client<A extends App<any>> {
               // same intent I sent before" — which only the caller can know.
               requestKey: callOptions?.requestKey ?? this.newRequestKey(),
             })
-            this.applyChanges(response.changes)
-            this.applyResources(response.resources)
+            if (this.cache.epoch === epoch) {
+              this.applyChanges(response.changes)
+              this.applyResources(response.resources)
+            }
             return response.data
           } catch (error) {
             // A failed mutation says what it touched. Whatever this client holds
             // for those was formed against a state that may have been rolled
             // back, and it cannot tell which — so it stops trusting them rather
             // than guessing, and reads again.
-            if (error instanceof ActionCallError && error.invalidate) {
+            if (
+              error instanceof ActionCallError &&
+              error.invalidate &&
+              this.cache.epoch === epoch
+            ) {
               this.repair(error.invalidate)
             }
             throw error
@@ -406,26 +452,30 @@ export class Client<A extends App<any>> {
    */
   collection<T>(name: string, source: CollectionSource<T>): CollectionHandle<T> {
     // Every handle for one name shares its in-flight read: two components
-    // mounting the same list send one request, not one each.
-    const refetch = (): Promise<T[]> => {
-      const inFlight = this.collectionReads.get(name)
-      if (inFlight) return inFlight as Promise<T[]>
-      const request = read().finally(() => {
-        if (this.collectionReads.get(name) === request) this.collectionReads.delete(name)
+    // mounting the same list send one request, not one each. Shared by page
+    // too, so a refetch and a `fetchMore` racing each other are not merged.
+    const shared = (key: string, run: () => Promise<void>): Promise<void> => {
+      const inFlight = this.collectionReads.get(key)
+      if (inFlight) return inFlight
+      const request = run().finally(() => {
+        if (this.collectionReads.get(key) === request) this.collectionReads.delete(key)
       })
-      this.collectionReads.set(name, request)
+      this.collectionReads.set(key, request)
       return request
     }
 
-    const read = async (): Promise<T[]> => {
-      // Captured before the request leaves: if an invalidation lands while it
-      // is in flight, this response describes a membership that is already
-      // known to be out of date and must not mark the collection fresh.
+    const read = async (cursor: string | undefined): Promise<void> => {
+      // Both captured before the request leaves. A revision that moved means
+      // an invalidation landed while it was in flight, so this membership is
+      // already known to be out of date. An epoch that moved means `reset`
+      // happened, and nothing in this response belongs in the cache at all.
       const startedAt = this.cache.revisionOf(name)
-      const response = await this.options.http.call(source.action, source.input)
-      this.applyChanges(response.changes)
-      const data = response.data as T[]
+      const epoch = this.cache.epoch
+      const input = source.paginated ? withCursor(source.input, cursor) : source.input
+      const response = await this.options.http.call(source.action, input)
+      if (this.cache.epoch !== epoch) return
 
+      this.applyChanges(response.changes)
       // Envelopes already carry identity and version, so an action that
       // declares `returns` needs no `type` or `keyOf` from the caller.
       const envelopes = response.resources ?? []
@@ -433,26 +483,62 @@ export class Client<A extends App<any>> {
       // the records it named wrong — so they are normalized either way.
       this.applyResources(envelopes)
 
-      if (this.cache.revisionOf(name) !== startedAt) return data
+      if (this.cache.revisionOf(name) !== startedAt) return
+
+      const page = source.paginated ? pageOf(source.action, response.data) : undefined
+      const items = page ? page.items : response.data
+      const write = {
+        mode: cursor === undefined ? ('replace' as const) : ('append' as const),
+        nextCursor: page?.nextCursor,
+      }
 
       if (envelopes.length > 0 && !source.type) {
         this.cache.writeCollectionRefs(
           name,
           envelopes.map((envelope) => ({ type: envelope.type, id: envelope.id })),
+          undefined,
+          write,
         )
-        return data
+        return
       }
 
+      if (!Array.isArray(items)) {
+        throw new Error(
+          `Collection "${name}": "${source.action}" returned ${typeof items}, not a list. ` +
+            'Declare `returns` on the action, or pass `paginated: true` if it returns a page.',
+        )
+      }
       const keyOf =
         source.keyOf ?? ((entity: T) => String((entity as Record<string, unknown>)['id']))
-      this.cache.writeCollection(name, source.type ?? '', data, (entity) => keyOf(entity as T))
-      return data
+      this.cache.writeCollection(
+        name,
+        source.type ?? '',
+        items,
+        (entity) => keyOf(entity as T),
+        write,
+      )
+    }
+
+    const refetch = async (): Promise<T[]> => {
+      await shared(name, () => read(undefined))
+      return this.cache.readCollection<T>(name) ?? []
+    }
+
+    const fetchMore = async (): Promise<void> => {
+      if (!source.paginated) {
+        throw new Error(`Collection "${name}" is not paginated; pass \`paginated: true\`.`)
+      }
+      const cursor = this.cache.getCollection(name).nextCursor
+      if (cursor === undefined) return
+      await shared(`${name}\u0000${cursor}`, () => read(cursor))
     }
 
     return {
       get: () => this.cache.readCollection<T>(name),
       isStale: () => this.cache.getCollection(name).stale,
       refetch,
+      fetchMore,
+      hasMore: () => this.cache.getCollection(name).nextCursor !== undefined,
       subscribe: (listener) => {
         const leave = this.topicManager?.join(this.topics.collection(name))
         const emit = () =>
@@ -465,6 +551,32 @@ export class Client<A extends App<any>> {
         }
       },
     }
+  }
+
+  /**
+   * Forget everything this client knows, for a change of principal.
+   *
+   * Signing out or switching organization must not leave the previous
+   * identity's records on screen, in a list that refetches into the new one,
+   * or in a response that lands a moment later. So: the cache is emptied and
+   * its epoch advanced, which makes every in-flight read discard its result;
+   * thread state and resume cursors are dropped; and the socket reconnects,
+   * because its session was authenticated as the previous principal. Topic
+   * memberships still wanted are rejoined under the new one.
+   *
+   * Watchers are notified, so mounted views fall back to their loading state
+   * and read again.
+   */
+  reset(): void {
+    this.cache.reset()
+    this.collectionReads.clear()
+    this.topicManager?.forgetCursors()
+    const threadIds = [...this.threads.keys()]
+    this.threads.clear()
+    for (const threadId of threadIds) {
+      for (const listener of this.threadListeners.get(threadId) ?? []) listener(emptyThreadState())
+    }
+    this.options.realtime?.reconnect?.()
   }
 
   thread(threadId: string): ThreadHandle {
@@ -641,4 +753,32 @@ function toPendingPart(part: OutboundPart, index: number): MessagePartWire {
   if (part.type === 'text') return { id, name: 'text', data: { text: part.text } }
   if (part.type === 'resource') return { id, name: 'resource', data: part.resource }
   return { id, name: 'command', data: { action: part.action, input: part.input } }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** A paginated collection's input, with the cursor of the page to read. */
+function withCursor(input: unknown, cursor: string | undefined): unknown {
+  if (cursor === undefined) return input
+  if (input === undefined) return { cursor }
+  if (isRecord(input)) return { ...input, cursor }
+  throw new Error('A paginated collection needs an object input, so a cursor can be added to it.')
+}
+
+/** The page a paginated action returned, checked rather than assumed. */
+function pageOf(action: string, data: unknown): { items: unknown[]; nextCursor?: string } {
+  if (!isRecord(data) || !Array.isArray(data['items'])) {
+    throw new Error(
+      `"${action}" is used as a paginated collection but did not return { items, nextCursor? }.`,
+    )
+  }
+  const nextCursor = data['nextCursor']
+  if (nextCursor !== undefined && nextCursor !== null && typeof nextCursor !== 'string') {
+    throw new Error(`"${action}" returned a nextCursor that is not a string.`)
+  }
+  return typeof nextCursor === 'string'
+    ? { items: data['items'], nextCursor }
+    : { items: data['items'] }
 }

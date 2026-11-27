@@ -172,14 +172,40 @@ export interface RealtimeTransport {
   onStatus(handler: (status: RealtimeStatus) => void): () => void
   readonly status: RealtimeStatus
   connect(): void
+  /**
+   * Drop the current socket and open a fresh one now.
+   *
+   * A socket session is authenticated when it connects, so after the principal
+   * changes the old one still speaks for the previous user. Frames it had
+   * queued are discarded rather than sent under the new identity, and nothing
+   * the old socket receives after this is delivered. Optional: a transport
+   * without it leaves reconnection to the host.
+   */
+  reconnect?(): void
   close(): void
 }
 
 export type RealtimeStatus = 'idle' | 'connecting' | 'open' | 'closed'
 
+/**
+ * The part of a WebSocket this transport uses. The browser's `WebSocket` fits,
+ * and so does any implementation with the same four handlers and two methods,
+ * which is what lets Node and tests supply their own.
+ */
+export interface WebSocketLike {
+  onopen: ((event: Event) => void) | null
+  onmessage: ((event: MessageEvent) => void) | null
+  onclose: ((event: CloseEvent) => void) | null
+  onerror: ((event: Event) => void) | null
+  send(data: string): void
+  close(): void
+}
+
+export type WebSocketConstructor = new (url: string) => WebSocketLike
+
 export interface WebSocketTransportOptions {
   /** Injected so Node and browser both work, and tests can fake it. */
-  WebSocketImpl?: typeof WebSocket
+  WebSocketImpl?: WebSocketConstructor
   /** Backoff for reconnects, in ms. */
   retryDelays?: number[]
 }
@@ -188,14 +214,14 @@ export function websocketTransport(
   url: string,
   options: WebSocketTransportOptions = {},
 ): RealtimeTransport {
-  const Impl = options.WebSocketImpl ?? globalThis.WebSocket
+  const Impl: WebSocketConstructor = options.WebSocketImpl ?? globalThis.WebSocket
   const retryDelays = options.retryDelays ?? [250, 500, 1000, 2000, 5000]
   const frameHandlers = new Set<(frame: ServerFrame) => void>()
   const statusHandlers = new Set<(status: RealtimeStatus) => void>()
   /** Frames sent while the socket was down; flushed on open. */
   const pending: ClientFrame[] = []
 
-  let socket: WebSocket | undefined
+  let socket: WebSocketLike | undefined
   let status: RealtimeStatus = 'idle'
   let attempt = 0
   let closedByUser = false
@@ -254,6 +280,24 @@ export function websocketTransport(
       statusHandlers.add(handler)
       return () => statusHandlers.delete(handler)
     },
+    reconnect() {
+      if (closedByUser) return
+      if (timer) clearTimeout(timer)
+      const previous = socket
+      socket = undefined
+      pending.length = 0
+      if (previous) {
+        // Detached before closing, so a late frame or the close event from the
+        // old session cannot reach a handler or schedule a second connect.
+        previous.onmessage = null
+        previous.onclose = null
+        previous.onerror = null
+        previous.close()
+      }
+      attempt = 0
+      setStatus('closed')
+      connect()
+    },
     close() {
       closedByUser = true
       if (timer) clearTimeout(timer)
@@ -306,6 +350,14 @@ export class TopicManager {
   /** Remember how far a topic has been consumed, so a reconnect resumes there. */
   rememberCursor(topic: Topic, cursor: string): void {
     this.cursors.set(topic, cursor)
+  }
+
+  /**
+   * Forget how far every topic was consumed. After a change of principal the
+   * old cursors describe someone else's threads.
+   */
+  forgetCursors(): void {
+    this.cursors.clear()
   }
 
   /** Re-join everything after a reconnect, resuming from the last cursor. */

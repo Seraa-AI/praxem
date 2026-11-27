@@ -6,13 +6,14 @@ export type {
   NestedActionCallers,
   ClientOptions,
   CollectionHandle,
+  CollectionPage,
   CollectionSource,
   ResourceHandle,
   ThreadHandle,
 } from './client'
 
 export { NormalizedCache, entityKey } from './cache'
-export type { CollectionState, EntityKey, EntityRecord, Projection } from './cache'
+export type { CollectionState, CollectionWrite, EntityKey, EntityRecord, Projection } from './cache'
 
 export { ActionCallError, TopicManager, httpTransport, websocketTransport } from './transport'
 export type {
@@ -21,6 +22,8 @@ export type {
   HttpTransportOptions,
   RealtimeStatus,
   RealtimeTransport,
+  WebSocketConstructor,
+  WebSocketLike,
   WebSocketTransportOptions,
 } from './transport'
 
