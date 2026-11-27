@@ -1,0 +1,27 @@
+---
+title: Storage and processes
+description: In memory for development, Redis when it has to survive a restart or a second process.
+---
+
+```ts
+import { redis } from '@noda/redis'
+
+createNoda({ app, storage: redis(process.env.REDIS_URL ?? null) })
+```
+
+`null` is in memory and says so at boot. A URL is Redis — the thread log, the cross-process
+backplane, the projection outbox and idempotency claims. There is no third state where half of it
+is durable.
+
+To share a connection, pass your own ioredis client instead of a URL. Versions 5 and 6 are both
+supported, and Noda leaves a client it did not open open.
+
+## One process, or two
+
+The same app can serve and consume in one process, or split into a web process that serves and
+enqueues and a worker that executes. Which one a process is, is decided at its entry point; the
+app graph does not change.
+
+Work queued for later is claimed under a lease that renews while the action runs. A process that
+dies mid-run leaves a claim that expires, and the work is delivered again rather than lost. The
+reference app runs five crash scenarios against this with real processes ended by `SIGKILL`.

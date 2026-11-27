@@ -1,0 +1,39 @@
+---
+title: Errors and retries
+description: What a client is told when something fails, and whether trying again can help.
+---
+
+## What reaches a client
+
+Only a message the application chose is public: a `RuntimeError`, including the `errors.*`
+helpers, and input validation failures. Anything else an action throws — a driver error, a library
+exception, a bug — reaches the client as `action_failed` with a generic message. Its text can carry
+a host, a table or a credential, so it stays on the server: the runtime logs it as
+`invocation.failed`, and a server-side caller of `runtime.invoke` finds it on `error.cause`.
+
+```ts
+import { errors } from '@noda/core'
+
+throw errors.notFound('No note with that id.') // the client reads this, with a 404
+```
+
+| Helper                | Code           |
+| --------------------- | -------------- |
+| `errors.notFound`     | `not_found`    |
+| `errors.unauthorized` | `unauthorized` |
+| `errors.forbidden`    | `forbidden`    |
+| `errors.badRequest`   | `bad_request`  |
+| `errors.conflict`     | `conflict`     |
+
+## Whether to retry
+
+A refusal says whether repeating it can help. `retryable` is defaulted per code and overridden
+where the code cannot decide: a request key reused for different arguments is never going to
+succeed, while one held by a live attempt is free the moment that attempt ends. `undefined` means
+the runtime does not know, and the caller's own policy stands.
+
+When a refusal has a known expiry it also carries `retryAfterMs`, and over HTTP a `Retry-After`
+header, so a caller can wait the right amount rather than spend an attempt.
+
+The runtime never retries an action itself. Before commit, retry the work; after commit, retry the
+projection — never the action.
