@@ -203,7 +203,7 @@ nothing and stays raw data.
 
 Half of this is now enforced. A store declares the schema it serves —
 `memoryStore('todos', { resourceType: 'todo', serves: TodoSchema, … })` — and a
-row narrower than that schema is a compile error at the store. A row *wider*
+row narrower than that schema is a compile error at the store. A row _wider_
 than it still compiles, which is the case the rule exists to permit.
 
 **Departure: the check is at the store, not at `definePlugin`.** Tying `Stores`
@@ -254,7 +254,7 @@ Not removed: a transaction runner that spans an inference call. That is item 6.
   refusing an app that does not open them. A plugin that imported its own
   database client decided where the connection came from, which is how two
   plugins end up holding two pools the application never declared and the
-  runtime cannot close. The annotation on the store's parameter *is* the
+  runtime cannot close. The annotation on the store's parameter _is_ the
   declaration, so it cannot drift from the use.
 
 ---
@@ -317,14 +317,14 @@ Settled since this was written:
 
 ## The order it landed in
 
-| # | item | state |
-| - | ---- | ----- |
-| 1 | Services and lifecycle | built — `defineService`, `services`, ordered `storage → host → services → runners → app → plugins → consumers` |
-| 2 | `principal` to `defineApp` | built — `createNoda({ principal })` overrides |
-| 3 | The job driver to `defineApp` | built as `runners`, plural, keyed by execution class |
-| 4 | Roles | built — `start()` / `run()` / `work()`, and `noda.role` |
-| 5 | The store/resource relationship | built at the store, via `serves` |
-| 6 | The invocation-oriented transaction | **not built** — decided, see below |
+| #   | item                                | state                                                                                                          |
+| --- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| 1   | Services and lifecycle              | built — `defineService`, `services`, ordered `storage → host → services → runners → app → plugins → consumers` |
+| 2   | `principal` to `defineApp`          | built — `createNoda({ principal })` overrides                                                                  |
+| 3   | The job driver to `defineApp`       | built as `runners`, plural, keyed by execution class                                                           |
+| 4   | Roles                               | built — `start()` / `run()` / `work()`, and `noda.role`                                                        |
+| 5   | The store/resource relationship     | built at the store, via `serves`                                                                               |
+| 6   | The invocation-oriented transaction | **not built** — decided, see below                                                                             |
 
 Item 6 is last for the reason given when this was written: it changes what the
 runtime promises rather than where a thing is declared, and it wants the

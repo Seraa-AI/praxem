@@ -62,7 +62,7 @@ replayed without the input meeting the installed schema at all. Nothing to do.
     10:30  deploy v2
     11:00  the job executes
 
-At 10:00 the runtime said *I have accepted this as `todos.create@1`*. At 11:00 it
+At 10:00 the runtime said _I have accepted this as `todos.create@1`_. At 11:00 it
 should execute against v1 semantics. `Job` carries `actionId`, `input`,
 `principal`, `trace` and `thread` — and no version, so it cannot.
 
@@ -74,7 +74,7 @@ and ends. Without a pause there is no continuation state, no checkpoint and no
 partially-produced effects to carry across a deploy.
 
 Which retires a distinction that would otherwise have been necessary — between
-migrating an *input* and migrating a *continuation*, because input compatibility
+migrating an _input_ and migrating a _continuation_, because input compatibility
 does not imply execution compatibility. That remains true, and it now has no
 subject in Noda. If a pause ever returns, the distinction returns with it.
 
@@ -83,7 +83,7 @@ subject in Noda. If a pause ever returns, the distinction returns with it.
 Not the schema. An invocation carrying a serialized Zod object is the wrong
 abstraction and ties durable data to a validator's internal representation.
 
-Persist contract *identity*:
+Persist contract _identity_:
 
 ```ts
 {
@@ -100,8 +100,8 @@ mistake — changing a contract without bumping its version:
       installed fingerprint BBB
     Increment the action version.
 
-That guard is worth wanting and is not free: comparing a fingerprint *across
-deploys* means somewhere durable that remembers version 3 was AAA, which is a
+That guard is worth wanting and is not free: comparing a fingerprint _across
+deploys_ means somewhere durable that remembers version 3 was AAA, which is a
 registry. `noda-plugin-registry-and-versioning.md` §1 already notes that plugin
 ids are never checked for uniqueness and that this becomes a real
 last-write-wins bug the moment anything is keyed by them. A fingerprint registry
@@ -113,7 +113,7 @@ is exactly such a thing, and should not be built before that is.
 validates against it, and records it. The version becomes part of the
 invocation's durable identity, not a lookup performed later.
 
-**At restoration**, the runtime resolves the *persisted* version — or migrates
+**At restoration**, the runtime resolves the _persisted_ version — or migrates
 from it — rather than asking whether today's schema happens to accept yesterday's
 input.
 
@@ -155,7 +155,7 @@ the contract under which Noda accepted responsibility.
 
 - Actions gain a `version`, which every existing action has to acquire.
 - `Job` gains `actionVersion`, and `schedule` records the version in force.
-- The runtime resolves an action *by version*, so more than one version of an
+- The runtime resolves an action _by version_, so more than one version of an
   action has to be reachable at once — which is a registry question, not a
   validation one, and the largest hidden cost here.
 - A migration chain per action, and somewhere to declare it.

@@ -21,7 +21,9 @@ function Todos() {
 
   return (
     <ul>
-      {todos.data?.map((todo) => <li key={todo.id}>{todo.title}</li>)}
+      {todos.data?.map((todo) => (
+        <li key={todo.id}>{todo.title}</li>
+      ))}
       <li>
         <button onClick={() => void create.run({ title: 'Buy milk' })}>Add</button>
       </li>

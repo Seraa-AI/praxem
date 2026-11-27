@@ -100,8 +100,12 @@ export const BOUND = Symbol.for('noda.boundStore')
  * `export const app = defineApp(...)` cannot name a `unique symbol` key that
  * appears inline in another package's type (TS4023). It can name an interface.
  */
-export interface BoundResourceStore<T, Query = unknown, Create = T, Patch = Partial<T>>
-  extends ResourceStore<T, Query, Create, Patch> {
+export interface BoundResourceStore<
+  T,
+  Query = unknown,
+  Create = T,
+  Patch = Partial<T>,
+> extends ResourceStore<T, Query, Create, Patch> {
   readonly [BOUND]: BoundStore
 }
 

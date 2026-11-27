@@ -22,13 +22,13 @@ Five things landed that the first version of this note either worked around or
 got wrong. They are listed here because most of the revisions below are
 consequences of them.
 
-| Landed                              | What it changes here                                                                 |
-| ----------------------------------- | ------------------------------------------------------------------------------------ |
-| `defineService`, `services` on `defineApp` | A Postgres pool has somewhere to live. So does a CRDT server — §10                |
-| `runners`, plural, by execution class | Temporal stops being "the queue" and becomes one class beside another — §12          |
-| Roles: `start` / `run` / `work` / `mount` | The blog is **one process** on day one. The worker tier is a later entry point — §13 |
-| `serves` on a store                 | The row/resource split is compile-checked, so §3 can rely on it rather than hope       |
-| The execution journal, **decided**  | The approval gate has a named destination instead of an interim with no future — §16 |
+| Landed                                     | What it changes here                                                                 |
+| ------------------------------------------ | ------------------------------------------------------------------------------------ |
+| `defineService`, `services` on `defineApp` | A Postgres pool has somewhere to live. So does a CRDT server — §10                   |
+| `runners`, plural, by execution class      | Temporal stops being "the queue" and becomes one class beside another — §12          |
+| Roles: `start` / `run` / `work` / `mount`  | The blog is **one process** on day one. The worker tier is a later entry point — §13 |
+| `serves` on a store                        | The row/resource split is compile-checked, so §3 can rely on it rather than hope     |
+| The execution journal, **decided**         | The approval gate has a named destination instead of an interim with no future — §16 |
 
 Two things also went the other way. `memoryStore` is gone, so "it works in memory
 until you need a database" is no longer available to this design: the reference
@@ -48,17 +48,17 @@ this app writes:
 | ----------------------------------------------------- | -------------------------------------------------------------------------------- |
 | Two windows see the same record change                | resource projection at the commit boundary (`store.ts`, `runtime.projectChange`) |
 | A list refreshes when a record joins or leaves it     | derived collection membership (`resourceStore({ collections })`)                 |
-| A store cannot serve less than its resource promises  | `serves` (`store.ts`), compile-checked                                            |
+| A store cannot serve less than its resource promises  | `serves` (`store.ts`), compile-checked                                           |
 | An AI's edits are ordinary edits                      | `descriptor.call` goes through `invoke` (`tools.ts`, `server/agent.ts`)          |
 | A conversation about the work, durable and replayable | threads, cursors, `readFrom` (`thread-runtime.ts`, `session.ts`)                 |
 | Streaming without quadratic log growth                | text deltas (`ThreadWriter.text`)                                                |
 | Live status that leaves no trace                      | transient parts (`definePart({ transient: true })`)                              |
 | Two turns never interleave, across processes          | the turn lease and its fence (`ThreadStore.acquireTurn`, `renewTurn`)            |
-| A stop that survives a lost notification              | durable cancellation generation (`requestCancellation`)                           |
+| A stop that survives a lost notification              | durable cancellation generation (`requestCancellation`)                          |
 | Scheduled work runs as the person who scheduled it    | `Job.principal` captured at schedule time (`jobs.ts`)                            |
 | A retried delivery does not run the work twice        | the job id becomes the request key (`idempotency.ts`)                            |
-| Who may read or add to a conversation                 | `ThreadAccessPolicy`, enforced by `canObserve` (`session.ts`)                     |
-| A pool that opens once and closes once                | `defineService` (`service.ts`)                                                    |
+| Who may read or add to a conversation                 | `ThreadAccessPolicy`, enforced by `canObserve` (`session.ts`)                    |
+| A pool that opens once and closes once                | `defineService` (`service.ts`)                                                   |
 | Which process consumes what                           | the entry point, and nowhere else (`noda.ts`, `ProcessRole`)                     |
 
 So the design work is concentrated in four places: **a document model that
@@ -94,7 +94,7 @@ That invariant now has a name and a rule:
 > **A resource schema is a projection contract, not a table definition. The
 > store's job is to be a total function from row to resource.**
 
-The row is *meant* to be wider. `serves` on a store makes half of that a compile
+The row is _meant_ to be wider. `serves` on a store makes half of that a compile
 error — a store that cannot produce every field its resource promises is rejected
 where the mistake is, rather than on a client that can only name the type that
 failed validation. A row wider than the schema still compiles, which is the case
@@ -152,8 +152,8 @@ never on the **resource**.
 for "related posts", the moderation score, the last exported render hash.
 
 `scheduledFor` and `runId` are on the resource for the reason `todos.schedule`
-puts `scheduledFor` on the Todo: *anything a user can observe about a run belongs
-to the resource*, so the countdown appears in every open window, survives a
+puts `scheduledFor` on the Todo: _anything a user can observe about a run belongs
+to the resource_, so the countdown appears in every open window, survives a
 reload, and disappears because the post changed rather than because a component
 knew about a timer.
 
@@ -174,7 +174,7 @@ proves who holds it — the block's embedding, and the CRDT document id if §10'
 optional editing service is in play.
 
 That split is the projection contract earning its keep on the first resource that
-needs it. The other author must see *that* a paragraph is claimed, which is why
+needs it. The other author must see _that_ a paragraph is claimed, which is why
 `claimedBy` is on the resource; nobody may see the token that would let them
 release someone else's claim, which is why it is not.
 
@@ -297,7 +297,11 @@ export const app = defineApp({
 })
 
 // runtime.ts — what the deployment decides, and nothing else
-export const noda = createNoda({ app, storage: redis(process.env.REDIS_URL ?? null), prefix: '/api' })
+export const noda = createNoda({
+  app,
+  storage: redis(process.env.REDIS_URL ?? null),
+  prefix: '/api',
+})
 ```
 
 `principal` is on the app because the app's rules are written against what it
@@ -350,37 +354,37 @@ The default is `mutate`, so only reads are marked.
 
 ### `blog`
 
-| action            | effect | input                                        | notes                                                                |
-| ----------------- | ------ | -------------------------------------------- | -------------------------------------------------------------------- |
-| `list`            | read   | `{ status?, authorId? }`                     | `returns: 'post'`                                                    |
-| `get`             | read   | `{ post: ref }`                              | `errors.notFound`, not a 500                                         |
-| `blocks`          | read   | `{ post: ref }`                              | ordered by `rank`                                                    |
-| `create`          | mutate | `{ title, origin? }`                         | post + first block + thread id, in one store call — §11              |
-| `updateMeta`      | mutate | `{ post: ref, title?, excerpt?, slug? }`     | refuses a slug change once `publishedAt` is set                      |
-| `insertBlock`     | mutate | `{ post: ref, after?: blockId, kind, text }` | computes `rank` between neighbours                                   |
-| `updateBlock`     | mutate | `{ block: ref, text, expectedVersion }`      | §10                                                                  |
-| `moveBlock`       | mutate | `{ block: ref, after?: blockId }`            | one field                                                            |
-| `deleteBlock`     | mutate | `{ block: ref, expectedVersion }`            |                                                                      |
-| `claimBlock`      | mutate | `{ block: ref, seconds }`                    | soft claim; §10                                                      |
-| `publish`         | mutate | `{ post: ref }`                              | its own committed transition; §11                                    |
-| `unpublish`       | mutate | `{ post: ref }`                              |                                                                      |
-| `archive`         | mutate | `{ post: ref }`                              |                                                                      |
-| `delete`          | mutate | `{ post: ref }`                              | refuses while `published`; soft at the store; §11                    |
-| `schedulePublish` | mutate | `{ post: ref, at }`                          | writes `scheduledFor`, schedules on the `durable` runner             |
-| `reply`           | mutate | `{ text }`                                   | the thread's message action; the agent                               |
+| action            | effect | input                                        | notes                                                    |
+| ----------------- | ------ | -------------------------------------------- | -------------------------------------------------------- |
+| `list`            | read   | `{ status?, authorId? }`                     | `returns: 'post'`                                        |
+| `get`             | read   | `{ post: ref }`                              | `errors.notFound`, not a 500                             |
+| `blocks`          | read   | `{ post: ref }`                              | ordered by `rank`                                        |
+| `create`          | mutate | `{ title, origin? }`                         | post + first block + thread id, in one store call — §11  |
+| `updateMeta`      | mutate | `{ post: ref, title?, excerpt?, slug? }`     | refuses a slug change once `publishedAt` is set          |
+| `insertBlock`     | mutate | `{ post: ref, after?: blockId, kind, text }` | computes `rank` between neighbours                       |
+| `updateBlock`     | mutate | `{ block: ref, text, expectedVersion }`      | §10                                                      |
+| `moveBlock`       | mutate | `{ block: ref, after?: blockId }`            | one field                                                |
+| `deleteBlock`     | mutate | `{ block: ref, expectedVersion }`            |                                                          |
+| `claimBlock`      | mutate | `{ block: ref, seconds }`                    | soft claim; §10                                          |
+| `publish`         | mutate | `{ post: ref }`                              | its own committed transition; §11                        |
+| `unpublish`       | mutate | `{ post: ref }`                              |                                                          |
+| `archive`         | mutate | `{ post: ref }`                              |                                                          |
+| `delete`          | mutate | `{ post: ref }`                              | refuses while `published`; soft at the store; §11        |
+| `schedulePublish` | mutate | `{ post: ref, at }`                          | writes `scheduledFor`, schedules on the `durable` runner |
+| `reply`           | mutate | `{ text }`                                   | the thread's message action; the agent                   |
 
 ### `editorial`
 
-| action             | effect | notes                                                                               |
-| ------------------ | ------ | ----------------------------------------------------------------------------------- |
-| `generateDraft`    | mutate | Writes a post and its blocks from a brief. The unattended entry point               |
-| `review`           | mutate | Produces a `review` resource plus findings; narrates into the workspace thread      |
-| `suggest`          | mutate | Creates `suggestion` rows for a block or a range; the AI's normal way to touch text |
-| `acceptSuggestion` | mutate | The only path from a suggestion to a block                                          |
-| `rejectSuggestion` | mutate |                                                                                     |
-| `approve`          | mutate | `in_review → approved`; the human gate                                              |
-| `requestChanges`   | mutate | `in_review → draft`, with the review attached                                       |
-| `regenerateExcerpt`| mutate | Small, retriable, nobody waits — the `background` class in one action               |
+| action              | effect | notes                                                                               |
+| ------------------- | ------ | ----------------------------------------------------------------------------------- |
+| `generateDraft`     | mutate | Writes a post and its blocks from a brief. The unattended entry point               |
+| `review`            | mutate | Produces a `review` resource plus findings; narrates into the workspace thread      |
+| `suggest`           | mutate | Creates `suggestion` rows for a block or a range; the AI's normal way to touch text |
+| `acceptSuggestion`  | mutate | The only path from a suggestion to a block                                          |
+| `rejectSuggestion`  | mutate |                                                                                     |
+| `approve`           | mutate | `in_review → approved`; the human gate                                              |
+| `requestChanges`    | mutate | `in_review → draft`, with the review attached                                       |
+| `regenerateExcerpt` | mutate | Small, retriable, nobody waits — the `background` class in one action               |
 
 ### `publicBlog`
 
@@ -429,7 +433,7 @@ reaches whoever is watching now and is absent from every replay, so a thread rea
 back in six months does not contain "Ama is typing".
 
 `draftDelta` transient and `suggestion` durable is the same distinction one level
-up: the *watching* of a model writing is live-only; the *proposal it produced* is
+up: the _watching_ of a model writing is live-only; the _proposal it produced_ is
 the record. Reading the thread later should show what was proposed and what was
 done with it, not a replay of the typing.
 
@@ -453,7 +457,7 @@ One thread definition, `blog.workspace`, declared on the `blog` plugin:
 
 **One thread per post, and this one is legitimate.** The rule is that a resource
 does not own a thread merely because work can happen on it — but this thread is
-*the conversation between two authors and a model about this draft*, which has no
+_the conversation between two authors and a model about this draft_, which has no
 other home and no meaning detached from the post. The post carries `threadId` the
 way a Todo does.
 
@@ -483,7 +487,7 @@ projections apply immediately.
 
 This is not optimistic layering — nothing unacknowledged enters the cache, so the
 one-door invariant in `cache.ts` holds. It is a view refusing to re-render from
-canonical state it is actively superseding, which is a decision the *view* is
+canonical state it is actively superseding, which is a decision the _view_ is
 entitled to make. It is stated as a rule because the alternative is folklore.
 
 **3. Version-checked writes.** `updateBlock` takes `expectedVersion` and compares
@@ -531,7 +535,7 @@ export const documents = defineService({
 })
 ```
 
-**The boundary, if it is added:** the CRDT holds the *in-flight* text of a block
+**The boundary, if it is added:** the CRDT holds the _in-flight_ text of a block
 being co-edited. It is authoritative for keystrokes and for nothing else. On idle
 or blur, the block is committed through `blog.updateBlock`, and from that moment
 the canonical resource is authoritative again — for publishing, review,
@@ -539,7 +543,7 @@ suggestions, search, and every tool the agent can call.
 
 That is the same shape as `draftDelta` versus `suggestion`, one level down: a live
 buffer with no durability requirement, and a durable record produced from it at a
-commit. Which is the argument for it — it does not introduce a new *kind* of
+commit. Which is the argument for it — it does not introduce a new _kind_ of
 answer, only a new place the existing answer applies.
 
 **Three things it must not become.** It must not hold the canonical text, because
@@ -575,7 +579,7 @@ Four decisions.
 
 **Publish is idempotent by request key.** It sets `publishedAt` only if unset, so
 a retried publish — from a workflow activity, a double click, a redelivery —
-lands once. `publishedAt` records *when it first became public*, and a re-publish
+lands once. `publishedAt` records _when it first became public_, and a re-publish
 that moved it would silently rewrite history the RSS feed already emitted.
 
 **Delete is soft at the store and refused at the domain.** Two separate rules,
@@ -617,7 +621,7 @@ Three consequences this design has to answer for, rather than inherit silently.
 **`blog.create` writes a post and its first block.** If the second write fails,
 under the invocation boundary the first stands. Here that is fine and needs no
 compensation: a post with zero blocks is a valid empty draft, and the editor
-inserts one on open. Where it would *not* be fine, the answer is to make both
+inserts one on open. Where it would _not_ be fine, the answer is to make both
 writes one **store call** — `posts.createWithFirstBlock` — so the store's own
 transaction covers them and the runtime never sees it. That is the rule: atomicity
 across writes is expressed inside a store call, not around an action.
@@ -633,7 +637,7 @@ its own invocation, its own commit, its own projection, and a failed step leaves
 recorded failure rather than a silent rollback.
 
 **Nested invocations are their own atoms**, which under this boundary is what a
-nested invocation *is* rather than a leak. That is what makes §14 read at two
+nested invocation _is_ rather than a leak. That is what makes §14 read at two
 levels: the pipeline narrates the sequence, each step narrates its own detail.
 
 ---
@@ -650,12 +654,12 @@ defaultRunner: 'background',
 ```
 
 | class        | driver   | what belongs on it                                                              |
-| ------------ | -------- | -------------------------------------------------------------------------------- |
-| `background` | BullMQ   | excerpt regeneration, link checking, image derivatives, webmention delivery      |
-| `durable`    | Temporal | the editorial pipeline, a publish scheduled for next Tuesday, the approval wait  |
+| ------------ | -------- | ------------------------------------------------------------------------------- |
+| `background` | BullMQ   | excerpt regeneration, link checking, image derivatives, webmention delivery     |
+| `durable`    | Temporal | the editorial pipeline, a publish scheduled for next Tuesday, the approval wait |
 
-**The rule for choosing, stated so it is not vibes:** *must this work survive a
-deploy, and does something wait on it for longer than a retry window?* A publish
+**The rule for choosing, stated so it is not vibes:** _must this work survive a
+deploy, and does something wait on it for longer than a retry window?_ A publish
 scheduled for next week must — a queue entry is not a promise that survives four
 releases. An excerpt regeneration need not; if it is lost, the next edit
 regenerates it.
@@ -664,7 +668,7 @@ Schedule sites say the class:
 
 ```ts
 await ctx.schedule(publish, { post }, { runner: 'durable', delayMs, key })
-await ctx.schedule(regenerateExcerpt, { post }, { key })   // default: background
+await ctx.schedule(regenerateExcerpt, { post }, { key }) // default: background
 ```
 
 `defaultRunner` is required once there is more than one, checked at `defineApp` —
@@ -721,16 +725,16 @@ mechanisms agreeing, which is the point of the key being one value.
 
 ### The layering, and the one rule that must not break
 
-| layer             | owns                                                               |
-| ----------------- | ------------------------------------------------------------------ |
-| Noda action       | one unit of domain work, and every guarantee around it             |
-| Temporal workflow | the durable sequence between units, and waiting                    |
-| Temporal activity | exactly one `runtime.runJob` / `invoke` call, and nothing else     |
+| layer             | owns                                                           |
+| ----------------- | -------------------------------------------------------------- |
+| Noda action       | one unit of domain work, and every guarantee around it         |
+| Temporal workflow | the durable sequence between units, and waiting                |
+| Temporal activity | exactly one `runtime.runJob` / `invoke` call, and nothing else |
 
 No activity contains business logic; no workflow touches the runtime. That keeps
 workflow code deterministic and keeps every guarantee an action has from being
 bypassed by the thing scheduling it. **An action returns a result, never a
-continuation** — a workflow *is* the continuation, and it lives outside.
+continuation** — a workflow _is_ the continuation, and it lives outside.
 
 The retry rule, because Temporal's defaults would violate "never retry an action
 after commit":
@@ -759,7 +763,7 @@ run id off the post and cancels it.
 
 ### Heartbeats and the turn lease
 
-A generation activity that streams for two minutes heartbeats to Temporal *and*
+A generation activity that streams for two minutes heartbeats to Temporal _and_
 renews the thread's turn lease. One timer, one number: an activity that heartbeats
 but lets the lease lapse is precisely the double-execution the lease exists to
 prevent, with both processes believing they are the one. If `renewTurn` returns
@@ -836,7 +840,7 @@ overnight" is worthless — the morning's open tab would show nothing until relo
 `GeneratePostWorkflow(brief, principal)`, on the `durable` class:
 
 1. **activity** `editorial.generateDraft` — creates the post (`origin:
-   'generated'`, `status: 'draft'`), its blocks, and its workspace thread.
+'generated'`, `status: 'draft'`), its blocks, and its workspace thread.
    Narrates into that thread, so the transcript opens with how the draft came to
    exist. Keyed on the brief id, so a retry does not produce two posts.
 2. **activity** `editorial.review` — reads the blocks, produces a `review`
@@ -852,7 +856,7 @@ overnight" is worthless — the morning's open tab would show nothing until relo
 Step 4 is where the `durable` class earns its name over `background`: a queue
 models "run this later"; it does not model "wait, possibly for a week, for a
 person, and survive four deploys in between". A delayed job cannot represent that
-state; a row plus a poller can, badly. A workflow *is* that state.
+state; a row plus a poller can, badly. A workflow _is_ that state.
 
 **Two levels of narration.** The pipeline writes to the post's workspace thread —
 "drafting", "reviewed, three findings", "waiting on you". Each step's detail goes
@@ -864,7 +868,7 @@ commits to `{ id, number, epoch }` on the context. `generateDraft` on attempt 2
 should not create a second post, and should not pay for a second model call it
 already made: the attempt id is what it passes as an idempotency key to the
 inference provider, and `attempt.number > 1` is where a "resume from what exists"
-branch goes. The runtime's job is to make the retry *visible*, not to prevent it —
+branch goes. The runtime's job is to make the retry _visible_, not to prevent it —
 so this is an action's decision, taken with information it now has.
 
 ---
@@ -874,12 +878,12 @@ so this is an action's decision, taken with information it now has.
 Worth settling now that the journal is decided, because two systems recording
 "what is running" is exactly how a product ends up with two answers.
 
-| question                                          | authoritative source        |
-| ------------------------------------------------- | --------------------------- |
-| Where is this pipeline in its sequence?           | Temporal's workflow history |
-| Did this action's outcome advance, and at what epoch? | Noda's execution journal |
-| What did the humans and the model actually say?   | the thread log              |
-| What is true about the post right now?            | the resource, from the store |
+| question                                              | authoritative source         |
+| ----------------------------------------------------- | ---------------------------- |
+| Where is this pipeline in its sequence?               | Temporal's workflow history  |
+| Did this action's outcome advance, and at what epoch? | Noda's execution journal     |
+| What did the humans and the model actually say?       | the thread log               |
+| What is true about the post right now?                | the resource, from the store |
 
 The boundary between the first two is exactly the activity. Temporal knows a
 sequence reached step 4; it does not know whether `editorial.review`'s outcome was
@@ -904,7 +908,7 @@ read that runs inline and never pauses writes nothing. Six journal events for
 
 ## 16. The approval gate, today and after the journal
 
-**The destination is now decided.** An approval is *an invocation that is paused*,
+**The destination is now decided.** An approval is _an invocation that is paused_,
 and the part in the thread is a **view** of it. `paused` / `resumed` become
 journal events; a reload reads execution state rather than a transcript; and the
 same shape covers a human approving what a schedule proposed, with no thread in
@@ -968,22 +972,22 @@ That last one is the difference between this design being demonstrable and being
 shippable. §18.
 
 If §9.6's document service is added, it gets a fifth layer that must not be a
-fifth *answer*: `onAuthenticate` asks the same question the thread policy does, by
+fifth _answer_: `onAuthenticate` asks the same question the thread policy does, by
 calling into the same runtime rather than reimplementing the rule.
 
 ---
 
 ## 18. What a reader sees when things go wrong
 
-| failure                                        | what happens                                                                                                                            |
-| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| Two authors edit one paragraph                 | The second gets a 409 and both texts, and chooses. Nothing is lost silently                                                             |
-| A suggestion is accepted after the block moved | Marked `stale`, not applied. The thread says so                                                                                         |
-| The generating activity dies mid-stream        | Temporal retries; the turn lease lapsed or was re-acquired, and the log refuses the superseded holder; transient `draftDelta` left no trace |
-| `blog.publish` commits, then the workflow dies | The post is published. A retry replays the first outcome through the idempotency store                                                  |
-| An action writes, then fails                   | The writes stand — the invocation is the boundary, not the database. `resource.invalidated` goes to the topics so every window re-reads  |
-| A post is deleted by accident                  | `deletedAt` is set; the row is recoverable by an operator. The client tombstones and stops rendering it                                  |
-| The database is unreachable at boot            | The process does not start, and says which variable to set                                                                              |
+| failure                                        | what happens                                                                                                                                      |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Two authors edit one paragraph                 | The second gets a 409 and both texts, and chooses. Nothing is lost silently                                                                       |
+| A suggestion is accepted after the block moved | Marked `stale`, not applied. The thread says so                                                                                                   |
+| The generating activity dies mid-stream        | Temporal retries; the turn lease lapsed or was re-acquired, and the log refuses the superseded holder; transient `draftDelta` left no trace       |
+| `blog.publish` commits, then the workflow dies | The post is published. A retry replays the first outcome through the idempotency store                                                            |
+| An action writes, then fails                   | The writes stand — the invocation is the boundary, not the database. `resource.invalidated` goes to the topics so every window re-reads           |
+| A post is deleted by accident                  | `deletedAt` is set; the row is recoverable by an operator. The client tombstones and stops rendering it                                           |
+| The database is unreachable at boot            | The process does not start, and says which variable to set                                                                                        |
 | A deploy lands mid-approval                    | Temporal survives it. The **thread log** may not, and the **journal** will refuse the resume rather than guess — §16, and schema versioning below |
 
 ---
@@ -1012,7 +1016,7 @@ calling into the same runtime rather than reimplementing the rule.
    it is filling in the `canObserve` branch for resources the way threads did,
    plus a read policy on a collection. This is the one that separates a demo from
    a product.
-2. **Schema versioning.** An approval that waits days *will* span a deploy. The
+2. **Schema versioning.** An approval that waits days _will_ span a deploy. The
    journal's `resume.refused` answers the invocation side; the **thread log** side
    is still open — a part whose schema changed makes a log that fails on replay,
    in a worker, possibly after an irreversible effect.
@@ -1028,7 +1032,7 @@ calling into the same runtime rather than reimplementing the rule.
    real hole, and this design declares exactly two. Needs per-runner option types
    threaded through `ctx.schedule`.
 5. **No snapshot boundary on resource join.** An edit landing between the HTTP
-   read and the topic join is missed, self-healing only on the *next* update. In a
+   read and the topic join is missed, self-healing only on the _next_ update. In a
    todo list that is a stale row; in an editor it is a lost paragraph until
    someone touches the block again.
 6. **No optimistic layering.** §9.2's focused-block rule is a view-level
