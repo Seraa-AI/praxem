@@ -1,5 +1,6 @@
 import type { ActionEffect } from './action'
 import type { ActionContext } from './context'
+import type { Surface } from './guard'
 
 /**
  * What is being invoked, for middleware that decides whether it may proceed.
@@ -16,16 +17,23 @@ export interface InvocationMeta {
   pluginId: string
   effect: ActionEffect
   describe: string | undefined
+  /** A person through an interface, or a model through a tool call. */
+  surface: Surface
 }
 
 /**
  * Middleware wraps an invocation. It runs before the work, may call it, and
  * sees what came back.
  *
- * Wrapping rather than vetoing is deliberate. A guard that only returns
+ * Wrapping rather than vetoing is deliberate. A predicate that only returns
  * true or false cannot time a call, attach a trace, log what an action decided,
  * release a lock in a `finally`, or replace a result with a cached one — and
  * every one of those turns up shortly after authorization does.
+ *
+ * Whether a caller may reach an action at all is a `Guard`'s question instead:
+ * guards run before input validation, and answer `can`, `tools` and
+ * `manifest` too, which a wrapper around the work cannot. Middleware remains
+ * the place for a rule that needs the parsed input.
  *
  * ```ts
  * const requireUser: Middleware = async (ctx, next) => {

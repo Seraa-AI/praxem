@@ -53,3 +53,52 @@ believing nothing happened while the database disagrees.
 | WebSocket | Threads, message parts, topic membership, resource updates, cancellation |
 
 One socket per client, many logical topics multiplexed over it.
+
+## Guards
+
+A guard decides whether a caller may reach an action at all. It is a predicate on who is asking
+and from where, declared on the app, a plugin or an action, and checked in that order.
+
+```ts
+const signedIn: Guard = ({ principal }) => principal.userId !== undefined
+const uiOnly: Guard = ({ invocation }) => invocation.surface === 'ui'
+
+definePlugin({
+  id: 'billing',
+  guards: [signedIn],
+  actions: (action) => ({
+    approve: action({ guards: [uiOnly], execute: ... }),
+  }),
+})
+```
+
+One rule answers every way of asking:
+
+| Asked by                         | What the guards decide                                         |
+| -------------------------------- | -------------------------------------------------------------- |
+| `invoke`                         | refuse with `forbidden`, before input validation or any claim  |
+| `runtime.can(principal, id)`     | whether to show the button                                     |
+| `runtime.tools()`, `ctx.tools()` | which tools a model is offered, asked as the `'agent'` surface |
+| `runtime.manifest(principal)`    | which actions a caller is told exist                           |
+| `runtime.projectExtensions(…)`   | which extension entries a caller sees                          |
+
+`invocation.surface` is `'ui'` or `'agent'`. A tool call is `'agent'`, and so is everything it
+invokes in turn and every job it schedules, so an agent cannot route around a UI-only rule by
+calling an action that calls it.
+
+Guards that tell user types or capabilities apart read them off the principal. The principal is
+widened once by the application, and every guard, resolver and job sees the wider type:
+
+```ts
+declare module '@noda/core' {
+  interface Principal {
+    kind: 'member' | 'party' | 'support'
+    capabilities: readonly string[]
+  }
+}
+
+const canRefund: Guard = ({ principal }) => principal.capabilities.includes('billing.refund')
+```
+
+A guard sees no input. A rule that depends on the input, such as "an admin of the organization this
+input names", belongs in middleware, which runs once the input is validated.

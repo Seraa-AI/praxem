@@ -582,8 +582,9 @@ dead process's claim from racing a retry budget it cannot win.
 
 ## 8f. Agent exposure
 
-`runtime.tools({ principal, thread, filter })` describes the app's actions for
-whatever agent stack the app picked. Two decisions carry the design:
+`await runtime.tools({ principal, thread, filter })` describes the app's actions
+for whatever agent stack the app picked, filtered by the guards as the `'agent'`
+surface. Two decisions carry the design:
 
 **Format-neutral.** `input` and `output` are the action's own Standard Schema
 values, not JSON Schema. Vercel AI SDK and Mastra both take schema objects and
@@ -657,7 +658,7 @@ reply: action.with(threadContext(todoParts)).with(agent)({
   execute: (input, ctx) =>
     ctx.thread.pipe(
       ctx.agent.reply(input.text, {
-        tools: ctx.tools(),
+        tools: await ctx.tools(),
         history: await ctx.transcript({ limit: 10 }),
         signal: ctx.signal,
         partId: ctx.thread.partId,
@@ -666,7 +667,7 @@ reply: action.with(threadContext(todoParts)).with(agent)({
 })
 ```
 
-`ctx.tools()` is this app's actions described for a model and bound to the
+`ctx.tools()` resolves to this app's actions described for a model and bound to the
 current invocation, so a tool call runs as the same principal and lands in the
 same message. `ctx.transcript()` is what was actually said, folded out of the
 durable log rather than taken from the client — the socket is not the database,

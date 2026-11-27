@@ -123,7 +123,8 @@ describe('plugin extensions', () => {
       output: [],
     })
     // The action manifest is the existing contract and does not grow.
-    expect(runtime.manifest().find((entry) => entry.id === 'google-calendar.list')).toEqual({
+    const manifest = await runtime.manifest({ orgId: 'default' })
+    expect(manifest.find((entry) => entry.id === 'google-calendar.list')).toEqual({
       id: 'google-calendar.list',
       describe: undefined,
       effect: 'read',

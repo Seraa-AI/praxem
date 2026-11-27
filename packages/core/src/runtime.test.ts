@@ -309,9 +309,9 @@ beforeEach(() => {
 })
 
 describe('actions', () => {
-  it('namespaces ids and reports each action effect, defaulting to mutate', () => {
+  it('namespaces ids and reports each action effect, defaulting to mutate', async () => {
     const { runtime } = setup()
-    expect(runtime.manifest()).toEqual([
+    expect(await runtime.manifest(principal)).toEqual([
       { id: 'notes.list', describe: 'Every note.', effect: 'read' },
       { id: 'notes.create', describe: undefined, effect: 'mutate' },
       { id: 'notes.run', describe: 'Work through a note, reporting progress.', effect: 'mutate' },
@@ -2907,7 +2907,8 @@ describe('Orchestrator facilities', () => {
       actions: (action) => ({
         look: action({
           execute: async (_input, ctx) => {
-            names = ctx.tools({ filter: (tool) => tool.id.startsWith('inspect.') }).map((t) => t.id)
+            const tools = await ctx.tools({ filter: (tool) => tool.id.startsWith('inspect.') })
+            names = tools.map((t) => t.id)
             return true
           },
         }),

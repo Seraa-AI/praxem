@@ -7,6 +7,7 @@ import type { TransactionHandle, TransactionRunner } from './transaction'
 import type { Resource, ResourceFactory } from './resource'
 import { createResourceFactory } from './resource'
 import type { StoreRecord } from './store'
+import type { Guard } from './guard'
 import type { Middleware } from './middleware'
 import { scopedPlugins } from './middleware'
 import type { TopicBuilder, TopicRecord } from './topics'
@@ -134,6 +135,11 @@ export interface PluginDefinition<
    */
   middleware?: readonly Middleware<{ store: Stores }>[]
   /**
+   * Who may reach anything this plugin exposes — every action and every
+   * discovery read — checked inside the app's guards and outside each action's.
+   */
+  guards?: readonly Guard[]
+  /**
    * Typed metadata for the plugin as a whole, from extensions that support
    * `'plugin'`. Validated here, read back with the extension's own `get`.
    */
@@ -175,6 +181,7 @@ export interface Plugin<
   readonly actions: Actions
   readonly threads: Threads
   readonly middleware: readonly Middleware<{ store: Stores }>[]
+  readonly guards: readonly Guard[]
   readonly extensions: readonly ExtensionAttachment<'plugin'>[]
   readonly onStart: LifecycleHooks['onStart']
   readonly onStop: LifecycleHooks['onStop']
@@ -250,6 +257,7 @@ export function definePlugin<
     id: definition.id,
     store: definition.store,
     middleware: definition.middleware ?? [],
+    guards: definition.guards ?? [],
     extensions: definition.extensions ?? [],
     resources,
     parts,
@@ -380,6 +388,14 @@ export interface AppDefinition<
    * that belong to the deployment rather than the application.
    */
   middleware?: readonly Middleware<any>[]
+  /**
+   * Who may reach anything in this app, checked before every plugin's guards.
+   *
+   * Guards decide *whether* a caller may reach an action; middleware wraps the
+   * work once they may. Exemptions are not offered here for the reason `scope`
+   * gives — a rule that needs one belongs on the plugins it covers.
+   */
+  guards?: readonly Guard[]
 }
 
 /**
@@ -503,6 +519,7 @@ export interface App<
   /** Which plugin declared each thread definition. */
   readonly pluginOfThread: Record<string, AnyPlugin>
   readonly middleware: readonly Middleware<any>[]
+  readonly guards: readonly Guard[]
   /**
    * Starts before every plugin's and stops after, the same nesting the app's
    * middleware already has: the outer thing opens first and closes last.
@@ -649,6 +666,7 @@ export function defineApp<
     pluginOfResource,
     pluginOfThread,
     middleware: definition.middleware ?? [],
+    guards: definition.guards ?? [],
     onStart: definition.onStart,
     onStop: definition.onStop,
     transactions: transactionsOf(definition.plugins),

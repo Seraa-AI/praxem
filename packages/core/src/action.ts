@@ -1,5 +1,6 @@
 import type { ActionContext, ContextProvider } from './context'
 import type { ExtensionAttachment } from './extension'
+import type { Guard } from './guard'
 import { spreadIf } from './optional'
 import type { Middleware } from './middleware'
 import type { InferIn, InferOut, StandardSchemaV1 } from './schema'
@@ -64,6 +65,12 @@ export interface ActionDefinition<
    * anything broader belongs on the plugin, where it cannot be forgotten.
    */
   use?: readonly Middleware<Facilities>[]
+  /**
+   * Who may reach this action, checked after the app's and the plugin's.
+   * Refused before input is validated, and consulted by `can`, `tools` and
+   * `manifest`, so what a caller is shown matches what they may call.
+   */
+  guards?: readonly Guard[]
   /**
    * Typed metadata for this action, from extensions that support `'action'`.
    * Carried and validated by Noda, interpreted by whoever defined it.

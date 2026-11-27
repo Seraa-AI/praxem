@@ -6,7 +6,25 @@ import type { StoreRegistry } from './store'
 import type { ThreadWriter, TranscriptMessage } from './thread'
 import type { ToolDescriptor, ToolsOptions } from './tools'
 
-/** Who the work is being done for. Deliberately minimal for the spike (brief §22). */
+/**
+ * Who the work is being done for.
+ *
+ * Minimal here and widened by the application, the way `JobOptions` is:
+ *
+ * ```ts
+ * declare module '@noda/core' {
+ *   interface Principal {
+ *     kind: 'member' | 'party' | 'support'
+ *     capabilities: readonly string[]
+ *   }
+ * }
+ * ```
+ *
+ * Declaration merging rather than a type parameter, because the principal
+ * crosses every layer — resolvers, guards, middleware, stores, jobs — and a
+ * plugin is written without knowing which app installs it. Widened once, every
+ * guard reads the app's own fields, checked, and the resolver must produce them.
+ */
 export interface Principal {
   orgId: string
   userId?: string
@@ -99,7 +117,7 @@ export interface RuntimeEnv {
    * already running inside is a cycle — one the reference app closed by
    * importing its own composition root from inside its agent.
    */
-  tools: (options?: Omit<ToolsOptions, 'principal' | 'thread'>) => ToolDescriptor[]
+  tools: (options?: Omit<ToolsOptions, 'principal' | 'thread'>) => Promise<ToolDescriptor[]>
   /**
    * What was said in this thread before now, from the durable log. Empty
    * outside a thread, which is the honest answer rather than an error.
