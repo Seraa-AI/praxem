@@ -40,10 +40,46 @@ and two different definitions of one id in an app are all refused.
 ## Publishing
 
 Nothing is public by default. `projectExtensions(app, { include })` returns only what each
-extension's `public` selector produced, refuses anything JSON would not carry unchanged, and lets
-the host decide which entries a given caller may see.
+extension's `public` selector produced, and refuses anything JSON would not carry unchanged.
+`runtime.projectExtensions(principal)` applies the guards too, so a caller sees entries only for
+what they can reach.
 
 ## Behaviour that must not be skipped
 
 An extension whose correctness depends on a host acting on it declares `requiresHost: true`. An app
 that attaches one fails `createNoda` unless the process lists a host for it in `extensionHosts`.
+
+## Host adapters
+
+A host is where a process binds an extension's behaviour, using hooks Noda already has:
+
+```ts
+createNoda({
+  app,
+  extensionHosts: [
+    {
+      extension: exposure,
+      // Reads the extension off the action; refuses an agent call to a UI-only action.
+      guards: [
+        ({ action, invocation }) =>
+          !action || (exposure.get(action)?.surfaces.includes(invocation.surface) ?? false),
+      ],
+    },
+    {
+      extension: watchers,
+      roles: ['worker', 'combined'], // not once per web replica
+      onStart: ({ runtime, signal }) => startWatching(runtime, signal),
+    },
+  ],
+})
+```
+
+| Contribution | Where it runs                                                                |
+| ------------ | ---------------------------------------------------------------------------- |
+| `guards`     | before the app's guards, on every invocation and discovery read              |
+| `middleware` | inside the deployment's middleware, outside the app's                        |
+| `onStart`    | after every plugin has started; `onStop` runs before any plugin stops        |
+| `roles`      | limits `onStart` and `onStop` to these process roles; every role when absent |
+
+Hosts apply in extension-id order, whatever order they are listed in. A host's guards can refuse a
+call and can never admit one that an app, plugin or action guard refused.

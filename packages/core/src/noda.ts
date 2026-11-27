@@ -2,7 +2,12 @@ import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import { spreadIf } from './optional'
 import type { Backplane } from './backplane'
 import type { Principal, PrincipalResolver } from './context'
-import { assertExtensionHosts, extensionSites, pendingExtensionValidation } from './extension'
+import {
+  assertExtensionHosts,
+  extensionSites,
+  orderedExtensionHosts,
+  pendingExtensionValidation,
+} from './extension'
 import type { ExtensionHost } from './extension'
 import { createRouteHandlers } from './http'
 import type { HttpHandlerOptions, RouteHandlers } from './http'
@@ -363,6 +368,7 @@ export function createNoda(options: NodaOptions): Noda {
   }
   const log = createLogger(sink)
   assertExtensionHosts(extensionSites(options.app), options.extensionHosts ?? [])
+  const hosts = orderedExtensionHosts(options.extensionHosts ?? [])
   const storage = options.storage ?? memoryStorage()
 
   if (!options.storage) {
@@ -399,7 +405,10 @@ export function createNoda(options: NodaOptions): Noda {
     runners: options.app.runners,
     ...spreadIf('defaultRunner', options.app.defaultRunner),
     log: sink,
-    ...spreadIf('middleware', options.middleware),
+    // The deployment's own middleware stays outermost; adapters bind inside it
+    // and outside the application, the way a deployment wraps what it hosts.
+    middleware: [...(options.middleware ?? []), ...hosts.flatMap((host) => host.middleware ?? [])],
+    guards: hosts.flatMap((host) => host.guards ?? []),
     ...spreadIf('topics', options.topics),
     ...spreadIf('projection', options.projection),
     ...spreadIf('newId', options.newId),
@@ -459,6 +468,24 @@ export function createNoda(options: NodaOptions): Noda {
       onStop: plugin.onStop,
     })),
   ]
+
+  /**
+   * Extension adapters' hooks, inside the app's and outside the consumers.
+   *
+   * Inside the plugins because an adapter binds what the app declared: a
+   * watcher started before the services it watches through would fail, and one
+   * stopped after them would act on a closed pool. Outside the consumers so a
+   * job never runs against an adapter that has not started.
+   */
+  function hostHooksFor(processRole: ProcessRole) {
+    return hosts
+      .filter((host) => !host.roles || host.roles.includes(processRole))
+      .map((host) => ({
+        name: `extension ${host.extension.id}`,
+        onStart: host.onStart,
+        onStop: host.onStop,
+      }))
+  }
 
   /**
    * Taking work off the queue, as the innermost lifecycle resource.
@@ -586,6 +613,7 @@ export function createNoda(options: NodaOptions): Noda {
           [
             { name: 'host', ...hooks },
             ...appHooks,
+            ...hostHooksFor(processRole),
             ...(processRole === 'server' ? [] : consumerHooksFor(selectedRunners)),
           ],
           (error, name) =>
