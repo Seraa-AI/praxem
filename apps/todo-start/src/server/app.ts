@@ -5,6 +5,19 @@ import { defineApp, scope, type Middleware } from '@noda/core'
 import { RuntimeError } from '@noda/core'
 import { sessionPlugin } from '../session/plugin'
 import { createTodosPlugin } from '../todos/plugin'
+import {
+  calendarPlugin,
+  integrationsPlugin,
+  knowledgePlugin,
+  legacyCrmPlugin,
+} from '../integrations/plugins'
+import {
+  approvals,
+  connectionTable,
+  eventMirror,
+  fakeGoogle,
+  pendingConnections,
+} from '../integrations/services'
 import { agent } from './agent'
 import { inference } from './inference'
 import { principalFor } from './principal'
@@ -60,12 +73,28 @@ const requireSession: Middleware = async (ctx, next) => {
 }
 
 export const app = defineApp({
-  plugins: [sessionPlugin, createTodosPlugin({ inference, agent })],
+  plugins: [
+    sessionPlugin,
+    createTodosPlugin({ inference, agent }),
+    // Seraa's integrations, shaped as Seraa declares them. In memory: they are
+    // here to hold Noda to Seraa's contract, and their tests are the point.
+    integrationsPlugin,
+    calendarPlugin,
+    knowledgePlugin,
+    legacyCrmPlugin,
+  ],
 
   // The long-lived things this application opens. The Todo store holds the
   // client but does not own its lifetime: the pool opens once here and closes
   // once, and a store factory called per invocation reaches it through `db()`.
-  services: { db },
+  services: {
+    db,
+    connections: connectionTable,
+    google: fakeGoogle,
+    mirror: eventMirror,
+    pending: pendingConnections,
+    approvals,
+  },
 
   // How a request becomes an identity, declared where the rules that read it
   // are. Every deployment of this app resolves it the same way; only a test

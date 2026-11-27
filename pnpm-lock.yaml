@@ -189,6 +189,9 @@ importers:
       vite:
         specifier: ^8.0.0
         version: 8.2.2(@types/node@22.20.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.1)
+      vitest:
+        specifier: ^2.1.8
+        version: 2.1.9(@types/node@22.20.1)(happy-dom@20.14.6)(lightningcss@1.33.0)
 
   packages/client:
     dependencies:

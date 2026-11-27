@@ -10,6 +10,7 @@
     "build": "prisma generate && vite build --configLoader bundle && vite build --config vite.worker.config.ts --configLoader bundle",
     "start": "srvx serve --prod --static=../client --entry=dist/server/server.js",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests",
     "clean": "rm -rf .output .nitro .tanstack dist .turbo",
     "worker": "node dist/worker/worker.js",
     "worker:dev": "tsx src/server/worker.ts",
@@ -51,7 +52,8 @@
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vite": "^8.0.0",
-    "prisma": "^7.10.0"
+    "prisma": "^7.10.0",
+    "vitest": "^2.1.8"
   },
   "engines": {
     "node": ">=20.12"

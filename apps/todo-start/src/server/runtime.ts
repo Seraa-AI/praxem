@@ -1,5 +1,6 @@
 import { createNoda, type Noda } from '@noda/core'
 import { redis } from '@noda/redis'
+import { integrationsHosts } from '../integrations/host'
 import { app } from './app'
 
 /**
@@ -22,6 +23,10 @@ export function createTodoNoda(): Noda {
     // No `runners` and no `principal`: both are the application's, declared in
     // `app.ts`. What is left here is what a deployment actually decides.
     prefix: '/api',
+
+    // What enforces the integrations' exposure and connection rules and runs
+    // their watchers. Required: `seraa.exposure` refuses to start without it.
+    extensionHosts: integrationsHosts({ plugins: app.plugins }),
 
     // No `log` either. The default sink already shows everything while
     // developing, drops `debug` in production, writes JSON where a collector is
