@@ -54,7 +54,8 @@
     "zod": "^3.24.1"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "provenance": true
   },
   "repository": {
     "type": "git",
