@@ -151,7 +151,8 @@ How the open decisions were settled:
 - **Identity is the id.** Ids must be namespaced (`a.b`). Payloads are stored on the declaration under `Symbol.for('noda.extensions')`, so a second copy of the defining package, or of core, reads the same entries. `defineApp` refuses two distinct definitions sharing an id.
 - **Host support** is declared on the process: `createNoda({ extensionHosts: [{ extension }] })`. An attached `requiresHost` extension without a host fails construction. Two hosts for one extension are refused. `ExtensionHost` currently carries only `extension`. Step 5 adapters extend that object.
 - **Public projection** is `projectExtensions(app, { include? })`. It includes only extensions with a `public` selector, checks each result is JSON-safe (refusing it, never coercing), and leaves `runtime.manifest()` unchanged. The `include` callback is where the host applies its caller's authorization.
-- **Not built yet:** server bindings, and host adapters contributing middleware or lifecycle hooks (step 5). Extension contract versions are also not represented yet.
+- **Host adapters (step 5)** extend `ExtensionHost` with `guards`, `middleware`, `onStart`/`onStop` and `roles`. Guards are checked before the app's and can only refuse. Middleware sits inside the deployment's and outside the app's. Hooks start after every plugin and stop before them, and `roles` keeps a watcher to the consuming processes. Hosts apply in extension-id order, so listing order decides nothing. Tests: [extension-host.test.ts](../../packages/core/src/extension-host.test.ts).
+- **Not built yet:** server bindings as a typed slot separate from metadata. An adapter closes over the services it needs instead. Extension contract versions are also not represented yet.
 
 Tests: [extension.test.ts](../../packages/core/src/extension.test.ts) and [extension.test-d.ts](../../packages/core/src/extension.test-d.ts).
 

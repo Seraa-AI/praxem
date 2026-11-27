@@ -256,6 +256,11 @@ export interface RuntimeOptions {
    * `defineApp`.
    */
   middleware?: readonly Middleware<any>[]
+  /**
+   * Host guards, checked before the app's. `createNoda` fills this from its
+   * extension hosts.
+   */
+  guards?: readonly Guard[]
 }
 
 export interface InvokeOptions {
@@ -1166,9 +1171,14 @@ export class Runtime {
     return { items, resources: this.envelopesOf(type, items) }
   }
 
-  /** App, then plugin, then action: the order middleware nests in, for the same reason. */
+  /** Host, app, plugin, action: the order middleware nests in, for the same reason. */
   private guardsOf(plugin: AnyPlugin, action?: Action): readonly Guard[] {
-    return [...this.app.guards, ...plugin.guards, ...(action?.guards ?? [])]
+    return [
+      ...(this.options.guards ?? []),
+      ...this.app.guards,
+      ...plugin.guards,
+      ...(action?.guards ?? []),
+    ]
   }
 
   /**

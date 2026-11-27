@@ -1,4 +1,8 @@
 import type { Action } from './action'
+import type { Guard } from './guard'
+import type { LifecycleHooks } from './lifecycle'
+import type { Middleware } from './middleware'
+import type { ProcessRole } from './noda'
 import type { AnyPlugin } from './plugin'
 import type { Resource } from './resource'
 import type { InferIn, InferOut, StandardSchemaV1 } from './schema'
@@ -105,9 +109,52 @@ export interface ExtensionAttachment<T extends ExtensionTarget = ExtensionTarget
   readonly _target?: (target: T) => void
 }
 
-/** Declares the host support an app is constructed with. Grows with host adapters. */
-export interface ExtensionHost {
+/**
+ * What a process does about an extension: the adapter that binds it to existing
+ * runtime hooks.
+ *
+ * Every contribution goes through a mechanism Noda already has — guards,
+ * middleware, lifecycle hooks — rather than a parallel engine, so an
+ * extension's behaviour meets the same ordering, rollback and authorization as
+ * anything written by hand. An adapter reads its extension's payloads with the
+ * extension's own `get`: a guard receives the action and plugin, and anything
+ * else can close over the app it was built for.
+ *
+ * Hosts are applied in extension-id order, never in the order they were
+ * listed, so reordering `extensionHosts` cannot change which middleware wraps
+ * which. Guards from every host must all admit a call, which makes their order
+ * irrelevant to the answer: an adapter can refuse, and can never grant what an
+ * app or plugin guard refused.
+ */
+export interface ExtensionHost extends LifecycleHooks {
   readonly extension: AnyExtension
+  /** Checked on every invocation and discovery read, before the app's guards. */
+  readonly guards?: readonly Guard[]
+  /**
+   * Wraps every invocation and discovery read, inside the deployment's
+   * middleware and outside the app's.
+   */
+  readonly middleware?: readonly Middleware[]
+  /**
+   * The process roles whose lifecycle runs this host's `onStart` and `onStop`.
+   * Every role when absent.
+   *
+   * A watcher or poller wants `['worker', 'combined']`: run in every role, it
+   * runs once per web replica as well, and each copy acts on the same events.
+   * Guards and middleware ignore this — a call is authorized the same way
+   * whichever process receives it.
+   *
+   * Hooks start after every plugin's and stop before them, so a watcher finds
+   * the app's services open and is gone before they close.
+   */
+  readonly roles?: readonly ProcessRole[]
+}
+
+/** Hosts in the one order they are applied in. */
+export function orderedExtensionHosts(hosts: readonly ExtensionHost[]): ExtensionHost[] {
+  return [...hosts].sort((a, b) =>
+    a.extension.id < b.extension.id ? -1 : a.extension.id > b.extension.id ? 1 : 0,
+  )
 }
 
 /** A payload that failed its schema, or an attachment that cannot stand. */
