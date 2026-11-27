@@ -75,6 +75,21 @@ export function createTodosPlugin({ inference, agent }: TodosPluginOptions) {
           // never has to filter holes out of a batch.
           return found.filter((todo): todo is Todo => todo !== null)
         },
+
+        // The lists a client may watch live, matching the names the store
+        // invalidates. A socket join of any other name is refused, so a list
+        // added to the store must be added here too.
+        collections: {
+          owns: (name) =>
+            name === 'todos.list' || name === 'todos.roots' || name.startsWith('todos.children:'),
+          // A parent's steps are watchable by whoever can read the parent. The
+          // store is scoped to the caller's organization, so another tenant's
+          // parent is simply not found.
+          canWatch: async ({ name }, ctx) => {
+            if (!name.startsWith('todos.children:')) return true
+            return (await ctx.store.todos.get(name.slice('todos.children:'.length))) !== null
+          },
+        },
       }),
     }),
 

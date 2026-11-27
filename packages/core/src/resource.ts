@@ -71,8 +71,42 @@ export interface ResourceDefinition<
     ids: string[],
     ctx: ActionContext<Facilities>,
   ) => Promise<InferOut<S>[]> | InferOut<S>[]
+  /**
+   * Whether this caller may read one record, beyond what `resolve` and `list`
+   * already scope.
+   *
+   * Applied wherever a record of this type is handed out by identity: `list`
+   * and `resolve` results are filtered by it, and a live subscription to the
+   * record's topic is refused unless `resolve` would return it. One rule, so a
+   * record cannot be hidden over HTTP and still be watched over the socket.
+   */
+  canRead?: (entity: InferOut<S>, ctx: ActionContext<Facilities>) => boolean | Promise<boolean>
+  /**
+   * The lists of this type a client may watch live, besides `${type}.list`,
+   * and who may watch each.
+   *
+   * A collection name is a routing key the app chose, so the runtime cannot
+   * tell whose list `todos.children:abc` is. A name no resource owns cannot
+   * be joined.
+   */
+  collections?: CollectionPolicy<Facilities>
   /** Typed metadata from extensions that support `'resource'`. */
   extensions?: readonly ExtensionAttachment<'resource'>[]
+}
+
+export interface CollectionPolicy<Facilities extends object> {
+  /** Whether a collection name is one of this type's. `${type}.list` always is. */
+  owns: (name: string) => boolean
+  /**
+   * Whether this caller may watch a list `owns` claimed. Defaults to anyone
+   * this type's guards admit to a `list`, which is right for a list scoped by the store and wrong
+   * for one named after something the caller may not see — a parent's
+   * children, say, where the parent decides.
+   */
+  canWatch?: (
+    collection: { name: string; key?: string },
+    ctx: ActionContext<Facilities>,
+  ) => boolean | Promise<boolean>
 }
 
 export interface Resource<
@@ -98,6 +132,10 @@ export interface Resource<
   readonly resolve:
     | ((ids: string[], ctx: ActionContext<Facilities>) => Promise<InferOut<S>[]> | InferOut<S>[])
     | undefined
+  readonly canRead:
+    | ((entity: InferOut<S>, ctx: ActionContext<Facilities>) => boolean | Promise<boolean>)
+    | undefined
+  readonly collections: CollectionPolicy<Facilities> | undefined
   readonly extensions: readonly ExtensionAttachment<'resource'>[]
   /** Phantom carrier for the entity type; never populated. */
   readonly _entity: InferOut<S>
@@ -117,6 +155,8 @@ export function defineResource<
     versionOf: versionReader(definition.version),
     list: definition.list,
     resolve: definition.resolve,
+    canRead: definition.canRead,
+    collections: definition.collections,
     extensions: definition.extensions ?? [],
   } as Resource<S, K, string, Facilities>
 }
