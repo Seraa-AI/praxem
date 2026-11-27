@@ -70,18 +70,13 @@ const TodoSchema = z.object({
   id: z.string(),
   title: z.string(),
   description: z.string().optional(),
-  status: z.enum([
-    "pending",
-    "running",
-    "completed",
-    "failed",
-  ]),
+  status: z.enum(['pending', 'running', 'completed', 'failed']),
   parentId: z.string().optional(),
   summary: z.string().optional(),
   scheduledFor: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
-});
+})
 ```
 
 `threadId` is intentionally absent.
@@ -107,8 +102,8 @@ Parts describe the execution experience:
 ```ts
 const todoParts = {
   progress: definePart({
-    describe: "Current Todo execution progress.",
-    retention: "latest",
+    describe: 'Current Todo execution progress.',
+    retention: 'latest',
     schema: z.object({
       todoId: z.string(),
       progress: z.number().min(0).max(1),
@@ -117,8 +112,8 @@ const todoParts = {
   }),
 
   result: definePart({
-    describe: "The durable result of executing a Todo.",
-    retention: "durable",
+    describe: 'The durable result of executing a Todo.',
+    retention: 'durable',
     schema: z.object({
       todoId: z.string(),
       summary: z.string(),
@@ -126,14 +121,14 @@ const todoParts = {
   }),
 
   failure: definePart({
-    describe: "Why Todo execution failed.",
-    retention: "durable",
+    describe: 'Why Todo execution failed.',
+    retention: 'durable',
     schema: z.object({
       todoId: z.string(),
       message: z.string(),
     }),
   }),
-};
+}
 ```
 
 `retention` is semantic:
@@ -153,15 +148,15 @@ The desired plugin should read approximately like this:
 ```ts
 export function createTodosPlugin({ inference }: TodosPluginOptions) {
   return definePlugin({
-    id: "todos",
+    id: 'todos',
 
     store: createTodoStore,
 
     resources: (resource) => ({
       todo: resource({
         schema: TodoSchema,
-        key: "id",
-        describe: "A unit of work to be done.",
+        key: 'id',
+        describe: 'A unit of work to be done.',
         list: listTodos,
         resolve: resolveTodos,
       }),
@@ -171,29 +166,27 @@ export function createTodosPlugin({ inference }: TodosPluginOptions) {
 
     actions: (action) => {
       const actions = {
-        list: action({ /* domain query */ }),
-        get: action({ /* domain lookup */ }),
-        create: action({ /* domain creation */ }),
-        setDescription: action({ /* domain transition */ }),
-        complete: action({ /* domain transition */ }),
-        reopen: action({ /* domain transition */ }),
-        move: action({ /* domain transition */ }),
-        delete: action({ /* domain transition */ }),
+        list: action({/* domain query */}),
+        get: action({/* domain lookup */}),
+        create: action({/* domain creation */}),
+        setDescription: action({/* domain transition */}),
+        complete: action({/* domain transition */}),
+        reopen: action({/* domain transition */}),
+        move: action({/* domain transition */}),
+        delete: action({/* domain transition */}),
 
-        start: action({ /* PENDING → RUNNING */ }),
-        finish: action({ /* RUNNING → COMPLETED */ }),
-        fail: action({ /* RUNNING → FAILED */ }),
+        start: action({/* PENDING → RUNNING */}),
+        finish: action({/* RUNNING → COMPLETED */}),
+        fail: action({/* RUNNING → FAILED */}),
 
-        schedule: action({ /* schedule execution */ }),
+        schedule: action({/* schedule execution */}),
 
-        execute: action
-          .with(threadContext(todoParts))
-          .with(inference)({ /* orchestration */ }),
-      };
+        execute: action.with(threadContext(todoParts)).with(inference)({/* orchestration */}),
+      }
 
-      return actions;
+      return actions
     },
-  });
+  })
 }
 ```
 
@@ -207,19 +200,17 @@ CRUD-like Actions should remain ordinary and unsurprising.
 
 ```ts
 const create = action({
-  describe: "Create a Todo.",
+  describe: 'Create a Todo.',
   input: CreateTodoSchema,
   output: z.object({ todo: TodoSchema }),
   returns: { todo: resources.todo },
 
   async execute(input, ctx) {
     if (input.parentId) {
-      const parent = await ctx.store.todos.require(input.parentId);
+      const parent = await ctx.store.todos.require(input.parentId)
 
       if (parent.parentId) {
-        throw errors.badRequest(
-          "A step cannot have steps of its own.",
-        );
+        throw errors.badRequest('A step cannot have steps of its own.')
       }
     }
 
@@ -229,9 +220,9 @@ const create = action({
         description: input.description,
         parentId: input.parentId,
       }),
-    };
+    }
   },
-});
+})
 ```
 
 There is no Thread creation. Noda observes the Resource mutation through its store integration and derives committed Resource and collection projections.
@@ -240,7 +231,7 @@ There is no Thread creation. Noda observes the Resource mutation through its sto
 
 ```ts
 const start = action({
-  describe: "Mark a Todo execution as running.",
+  describe: 'Mark a Todo execution as running.',
   input: TodoRefInput,
   output: z.object({ todo: TodoSchema }),
   returns: { todo: resources.todo },
@@ -248,12 +239,12 @@ const start = action({
   async execute({ todo }, ctx) {
     return {
       todo: await ctx.store.todos.update(todo.id, {
-        status: "running",
+        status: 'running',
         scheduledFor: undefined,
       }),
-    };
+    }
   },
-});
+})
 ```
 
 The only explanation needed is domain-level: execution has started.
@@ -262,9 +253,9 @@ The only explanation needed is domain-level: execution has started.
 
 ```ts
 const finish = action({
-  describe: "Record successful Todo execution.",
+  describe: 'Record successful Todo execution.',
   input: z.object({
-    todo: resourceRef("todo"),
+    todo: resourceRef('todo'),
     summary: z.string(),
   }),
   output: z.object({ todo: TodoSchema }),
@@ -273,21 +264,21 @@ const finish = action({
   async execute({ todo, summary }, ctx) {
     return {
       todo: await ctx.store.todos.update(todo.id, {
-        status: "completed",
+        status: 'completed',
         summary,
       }),
-    };
+    }
   },
-});
+})
 ```
 
 ### Fail
 
 ```ts
 const fail = action({
-  describe: "Record failed Todo execution.",
+  describe: 'Record failed Todo execution.',
   input: z.object({
-    todo: resourceRef("todo"),
+    todo: resourceRef('todo'),
     message: z.string(),
   }),
   output: z.object({ todo: TodoSchema }),
@@ -296,12 +287,12 @@ const fail = action({
   async execute({ todo, message }, ctx) {
     return {
       todo: await ctx.store.todos.update(todo.id, {
-        status: "failed",
+        status: 'failed',
         summary: message,
       }),
-    };
+    }
   },
-});
+})
 ```
 
 `start`, `finish`, and `fail` are separate because they are meaningful durable domain transitions—not because the plugin knows how nested transactions work.
@@ -311,64 +302,60 @@ const fail = action({
 The orchestration should express the Todo lifecycle and work experience:
 
 ```ts
-const execute = action
-  .with(threadContext(todoParts))
-  .with(inference)({
-    describe: "Execute a Todo and narrate the work.",
-    input: TodoRefInput,
-    output: z.object({
-      todo: TodoSchema,
-      summary: z.string(),
-    }),
-    returns: { todo: resources.todo },
+const execute = action.with(threadContext(todoParts)).with(inference)({
+  describe: 'Execute a Todo and narrate the work.',
+  input: TodoRefInput,
+  output: z.object({
+    todo: TodoSchema,
+    summary: z.string(),
+  }),
+  returns: { todo: resources.todo },
 
-    async execute(input, ctx) {
-      const { todo } = await ctx.invoke(actions.start, input);
+  async execute(input, ctx) {
+    const { todo } = await ctx.invoke(actions.start, input)
 
-      try {
-        const steps = await ctx.store.todos.list({
-          parentId: todo.id,
-        });
+    try {
+      const steps = await ctx.store.todos.list({
+        parentId: todo.id,
+      })
 
-        const summary = steps.length
-          ? await executeSteps(steps, ctx)
-          : await executeLeaf(todo, ctx);
+      const summary = steps.length ? await executeSteps(steps, ctx) : await executeLeaf(todo, ctx)
 
-        const completed = await ctx.invoke(actions.finish, {
-          todo: input.todo,
+      const completed = await ctx.invoke(actions.finish, {
+        todo: input.todo,
+        summary,
+      })
+
+      await ctx.thread.write(
+        todoParts.result({
+          todoId: todo.id,
           summary,
-        });
+        }),
+      )
 
-        await ctx.thread.write(
-          todoParts.result({
-            todoId: todo.id,
-            summary,
-          }),
-        );
-
-        return {
-          todo: completed.todo,
-          summary,
-        };
-      } catch (error) {
-        const message = publicErrorMessage(error);
-
-        await ctx.invoke(actions.fail, {
-          todo: input.todo,
-          message,
-        });
-
-        await ctx.thread.write(
-          todoParts.failure({
-            todoId: todo.id,
-            message,
-          }),
-        );
-
-        throw error;
+      return {
+        todo: completed.todo,
+        summary,
       }
-    },
-  });
+    } catch (error) {
+      const message = publicErrorMessage(error)
+
+      await ctx.invoke(actions.fail, {
+        todo: input.todo,
+        message,
+      })
+
+      await ctx.thread.write(
+        todoParts.failure({
+          todoId: todo.id,
+          message,
+        }),
+      )
+
+      throw error
+    }
+  },
+})
 ```
 
 The code communicates only domain and experience semantics:
@@ -398,16 +385,14 @@ async function executeSteps(steps: Todo[], ctx: ExecuteContext) {
         },
         { id: `step:${step.id}` },
       ),
-    );
+    )
 
     await ctx.invoke(actions.execute, {
       todo: resources.todo.ref(step.id),
-    });
+    })
   }
 
-  return `Ran ${steps.length} step${
-    steps.length === 1 ? "" : "s"
-  }.`;
+  return `Ran ${steps.length} step${steps.length === 1 ? '' : 's'}.`
 }
 ```
 
@@ -417,8 +402,8 @@ This produces one coherent transcript for the plan execution. If the product lat
 
 ```ts
 await ctx.invoke(actions.execute, input, {
-  work: "new-thread",
-});
+  work: 'new-thread',
+})
 ```
 
 This syntax is illustrative, not yet endorsed. Before adding it, Noda needs a concrete product case and a clear definition of new-root work. The default should be causal inheritance.
@@ -429,34 +414,34 @@ Provider integration remains application-owned and runtime-agnostic:
 
 ```ts
 async function executeLeaf(todo: Todo, ctx: ExecuteContext) {
-  const progressId = `todo:${todo.id}:progress`;
-  const answerId = `todo:${todo.id}:answer`;
-  let answered = false;
-  let summary = "";
+  const progressId = `todo:${todo.id}:progress`
+  const answerId = `todo:${todo.id}:answer`
+  let answered = false
+  let summary = ''
 
   await ctx.thread.write(
     todoParts.progress(
       {
         todoId: todo.id,
         progress: 0.05,
-        message: "Starting task",
+        message: 'Starting task',
       },
       { id: progressId },
     ),
-  );
+  )
 
-  const source = await ctx.inference.executeTodo(todo);
+  const source = await ctx.inference.executeTodo(todo)
 
   for await (const chunk of validatedChunks(source)) {
-    ctx.signal.throwIfAborted();
+    ctx.signal.throwIfAborted()
 
     switch (chunk.type) {
-      case "text":
-        await ctx.thread.text(chunk.delta, { id: answerId });
-        answered = true;
-        break;
+      case 'text':
+        await ctx.thread.text(chunk.delta, { id: answerId })
+        answered = true
+        break
 
-      case "progress":
+      case 'progress':
         if (!answered) {
           await ctx.thread.write(
             todoParts.progress(
@@ -467,17 +452,17 @@ async function executeLeaf(todo: Todo, ctx: ExecuteContext) {
               },
               { id: progressId },
             ),
-          );
+          )
         }
-        break;
+        break
 
-      case "result":
-        summary = chunk.summary;
-        break;
+      case 'result':
+        summary = chunk.summary
+        break
     }
   }
 
-  return summary;
+  return summary
 }
 ```
 
@@ -491,9 +476,9 @@ A typed semantic API is reasonable:
 
 ```ts
 const schedule = action({
-  describe: "Run a Todo later.",
+  describe: 'Run a Todo later.',
   input: z.object({
-    todo: resourceRef("todo"),
+    todo: resourceRef('todo'),
     runsAt: z.string().datetime(),
   }),
   output: z.object({
@@ -503,22 +488,22 @@ const schedule = action({
   returns: { todo: resources.todo },
 
   async execute(input, ctx) {
-    const todo = await ctx.store.todos.require(input.todo.id);
+    const todo = await ctx.store.todos.require(input.todo.id)
 
     const scheduled = await ctx.schedule(
       actions.execute,
       { todo: input.todo },
       { at: input.runsAt },
-    );
+    )
 
     return {
       todo: await ctx.store.todos.update(todo.id, {
         scheduledFor: input.runsAt,
       }),
       invocationId: scheduled.invocationId,
-    };
+    }
   },
-});
+})
 ```
 
 This is only acceptable if Noda guarantees that the scheduled Invocation and Todo transition commit together. The present sequence of enqueueing first and mutating second is a dual-write failure window.
@@ -627,19 +612,19 @@ Only projection delivery occurs afterward.
 
 ## 15. Runtime gaps exposed by the rewrite
 
-| Target developer experience | Current limitation | Required internal correction |
-|---|---|---|
-| Invoke an Action object | `ctx.invoke` accepts a string and returns `unknown` | Typed Action references and inferred input/output |
-| Child context inherits structurally | Thread inheritance can be manually overridden by `threadId` | Causal context object and explicit new-root semantics |
-| Child domain transitions remain durable | Correctness currently depends on transaction implementation knowledge | Defined child invocation commit and retry semantics |
-| Failed execution projects `Todo=failed` | Store mutation and ChangeSet can diverge on throw | Atomic mutation, invocation, and outbox commit |
-| Todo has no permanent Thread | Current schema stores `threadId` for every Todo | Invocation-to-Resource/Thread relationships in runtime state |
-| Progress has `latest` retention | Current API only has transient versus durable | Semantic Part retention and compaction |
-| Scheduling and Todo state agree | Queue submission and store update are two writes | Durable scheduled invocation in the commit adapter |
-| Retried parent does not repeat children | No structural child replay/fencing model | Durable child invocation identity |
-| Resource output is typed without strings | `returns` uses Resource type names | Resource definition references in declarations |
-| Store `require` is typed and standardized | Plugins repeat not-found checks | Optional Resource repository convenience, without hiding domain policy |
-| Thread output survives worker/process boundaries | Backplane exists but ordering and backpressure are incomplete | Ordered, bounded, resumable Thread delivery |
+| Target developer experience                      | Current limitation                                                    | Required internal correction                                           |
+| ------------------------------------------------ | --------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Invoke an Action object                          | `ctx.invoke` accepts a string and returns `unknown`                   | Typed Action references and inferred input/output                      |
+| Child context inherits structurally              | Thread inheritance can be manually overridden by `threadId`           | Causal context object and explicit new-root semantics                  |
+| Child domain transitions remain durable          | Correctness currently depends on transaction implementation knowledge | Defined child invocation commit and retry semantics                    |
+| Failed execution projects `Todo=failed`          | Store mutation and ChangeSet can diverge on throw                     | Atomic mutation, invocation, and outbox commit                         |
+| Todo has no permanent Thread                     | Current schema stores `threadId` for every Todo                       | Invocation-to-Resource/Thread relationships in runtime state           |
+| Progress has `latest` retention                  | Current API only has transient versus durable                         | Semantic Part retention and compaction                                 |
+| Scheduling and Todo state agree                  | Queue submission and store update are two writes                      | Durable scheduled invocation in the commit adapter                     |
+| Retried parent does not repeat children          | No structural child replay/fencing model                              | Durable child invocation identity                                      |
+| Resource output is typed without strings         | `returns` uses Resource type names                                    | Resource definition references in declarations                         |
+| Store `require` is typed and standardized        | Plugins repeat not-found checks                                       | Optional Resource repository convenience, without hiding domain policy |
+| Thread output survives worker/process boundaries | Backplane exists but ordering and backpressure are incomplete         | Ordered, bounded, resumable Thread delivery                            |
 
 ## 16. Internal implementation priorities
 

@@ -15,3 +15,6 @@ coverage/
 .env.local
 .DS_Store
 .gstack/
+
+# Copied in by each package's prepack so the tarball carries it (Apache-2.0 §4d).
+packages/*/NOTICE

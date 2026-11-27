@@ -74,7 +74,7 @@ export function resourceStore<
      */
     collections?: (entity: T) => readonly string[]
   },
-): ResourceStore<T, Query, Create, Patch> & { readonly [BOUND]: BoundStore } {
+): BoundResourceStore<T, Query, Create, Patch> {
   const collection = options.collection ?? `${resourceType}.list`
   const bound: BoundStore = {
     resourceType,
@@ -91,6 +91,23 @@ export function resourceStore<
 }
 
 export const BOUND = Symbol.for('noda.boundStore')
+
+/**
+ * A store bound to the resource type it serves.
+ *
+ * A named interface rather than an inline `& { [BOUND]: ... }`, because an app's
+ * type is inferred through its stores, and a consumer emitting declarations for
+ * `export const app = defineApp(...)` cannot name a `unique symbol` key that
+ * appears inline in another package's type (TS4023). It can name an interface.
+ */
+export interface BoundResourceStore<
+  T,
+  Query = unknown,
+  Create = T,
+  Patch = Partial<T>,
+> extends ResourceStore<T, Query, Create, Patch> {
+  readonly [BOUND]: BoundStore
+}
 
 export function boundStoreOf(value: unknown): BoundStore | undefined {
   return (value as Record<symbol, BoundStore | undefined>)?.[BOUND]

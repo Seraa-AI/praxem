@@ -196,7 +196,6 @@ These are review rules, not aspirations.
 > lifecycle stays narrow so a developer composes the wait they actually want
 > rather than inheriting one.
 
-
 An Action returns a result or throws. It never stores a durable continuation,
 waits for a future signal through Noda, or resumes from an internal step.
 

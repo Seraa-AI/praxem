@@ -1,7 +1,7 @@
 import type { Cursor, ThreadEvent } from '@noda/protocol'
 import { spreadIf } from '@noda/core'
 import type { ResumeFacts, Thread, ThreadStore } from '@noda/core'
-import type { RedisClient } from './client'
+import type { IoRedis } from './client'
 
 /**
  * The thread log on a Redis Stream.
@@ -92,7 +92,7 @@ export interface RedisThreadStoreOptions {
 }
 
 export function createRedisThreadStore(
-  client: RedisClient,
+  client: IoRedis,
   options: RedisThreadStoreOptions,
 ): ThreadStore {
   const { key } = options

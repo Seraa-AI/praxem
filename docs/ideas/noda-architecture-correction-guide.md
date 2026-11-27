@@ -264,7 +264,7 @@ An action is not merely a function registered with Noda. It is a declared domain
 Calling a normal TypeScript function such as `completeTodo()` is implementation logic. Calling:
 
 ```ts
-await ctx.invoke(actions.completeTodo, input);
+await ctx.invoke(actions.completeTodo, input)
 ```
 
 means:
@@ -280,7 +280,7 @@ Manual propagation is a runtime leak:
 ```ts
 await ctx.invoke(action, input, {
   threadId: ctx.threadId,
-});
+})
 ```
 
 If one action invokes another during work, Noda already knows the relevant execution context. The child invocation should automatically inherit the appropriate context, including actor, principal, organization, thread, root invocation, parent invocation, permissions, and trace.
@@ -306,22 +306,22 @@ Todo: RUNNING → FAILED
 The plugin author may therefore write:
 
 ```ts
-await ctx.invoke(actions.startTodo, input);
+await ctx.invoke(actions.startTodo, input)
 
 try {
-  const result = await performWork();
+  const result = await performWork()
 
   return ctx.invoke(actions.completeTodo, {
     ...input,
     result,
-  });
+  })
 } catch (error) {
   await ctx.invoke(actions.failTodo, {
     ...input,
     error,
-  });
+  })
 
-  throw error;
+  throw error
 }
 ```
 
@@ -455,11 +455,11 @@ The durable/live handoff is one of the load-bearing problems Noda exists to solv
 
 The architecture contains an important symmetry:
 
-| Concept | Durable side | Live side |
-|---|---|---|
-| Actions | store mutations | projection |
-| Threads | persisted work | topic/subscription |
-| Resources | durable read model | observation |
+| Concept   | Durable side       | Live side          |
+| --------- | ------------------ | ------------------ |
+| Actions   | store mutations    | projection         |
+| Threads   | persisted work     | topic/subscription |
+| Resources | durable read model | observation        |
 
 The difficult systems question is:
 
@@ -474,7 +474,7 @@ The Todo plugin should be the canonical test of whether Noda preserves its thesi
 ```ts
 const Todo = resource({
   schema: TodoSchema,
-});
+})
 
 const createTodo = action({
   input: CreateTodoSchema,
@@ -482,20 +482,20 @@ const createTodo = action({
   async run(ctx, input) {
     return Todo.create({
       title: input.title,
-      status: "pending",
-    });
+      status: 'pending',
+    })
   },
-});
+})
 
 const completeTodo = action({
   input: CompleteTodoSchema,
 
   async run(ctx, { id }) {
     return Todo.update(id, {
-      status: "completed",
-    });
+      status: 'completed',
+    })
   },
-});
+})
 ```
 
 A normal UI can call `completeTodo`; no thread is required.
@@ -651,12 +651,12 @@ Everything else should justify why it needs to cross that boundary.
 
 The correction is successful when a developer can build the Todo reference plugin by answering only these questions:
 
-| Concept | Developer question |
-|---|---|
-| Resource | What domain state exists? |
-| Action | What can users, agents, APIs, or systems do to it? |
-| Thread | What work requires an execution context? |
-| Part | What structured representation lets the client understand and interact with that work? |
+| Concept  | Developer question                                                                     |
+| -------- | -------------------------------------------------------------------------------------- |
+| Resource | What domain state exists?                                                              |
+| Action   | What can users, agents, APIs, or systems do to it?                                     |
+| Thread   | What work requires an execution context?                                               |
+| Part     | What structured representation lets the client understand and interact with that work? |
 
 They should not need to correctly answer:
 

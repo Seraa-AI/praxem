@@ -34,7 +34,7 @@ createNodaHost({
   context: {
     inference,
   },
-});
+})
 ```
 
 That exposes Noda's internal subsystems and permits incompatible combinations. It also forces every worker framework to repeat application wiring.
@@ -42,10 +42,9 @@ That exposes Noda's internal subsystems and permits incompatible combinations. I
 Instead, each process constructs the same configured Noda application and reconstructs an Invocation by identity:
 
 ```ts
-const invocation =
-  await getNoda().reconstruct(invocationId);
+const invocation = await getNoda().reconstruct(invocationId)
 
-return invocation.run();
+return invocation.run()
 ```
 
 The developer does not reconstruct `ctx`. Noda reconstructs the registered Action, current identity, context providers, stores, Thread writer, cancellation, tracing, and safe execution phase internally.
@@ -66,15 +65,11 @@ Application definition:
 
 ```ts
 export const app = defineApp({
-  id: "legal-app",
-  version: "1",
+  id: 'legal-app',
+  version: '1',
 
-  plugins: [
-    auth,
-    todos,
-    documents,
-  ],
-});
+  plugins: [auth, todos, documents],
+})
 ```
 
 Operational construction:
@@ -87,20 +82,17 @@ export function createNodaApplication() {
     persistence: redisPersistence({
       client: createRedis(),
     }),
-  });
+  })
 }
 ```
 
 Per-process singleton:
 
 ```ts
-let instance:
-  | ReturnType<typeof createNodaApplication>
-  | undefined;
+let instance: ReturnType<typeof createNodaApplication> | undefined
 
 export function getNoda() {
-  return instance ??=
-    createNodaApplication();
+  return (instance ??= createNodaApplication())
 }
 ```
 
@@ -134,7 +126,7 @@ createNoda({
   backplane,
   transactionRunner,
   projectionStore,
-});
+})
 ```
 
 Correctness depends on those facilities sharing compatible atomicity, cursor, fencing, and recovery semantics.
@@ -147,9 +139,9 @@ createNoda({
 
   persistence: redisPersistence({
     client: redis,
-    prefix: "legal-app",
+    prefix: 'legal-app',
   }),
-});
+})
 ```
 
 The cohesive Redis adapter internally supplies:
@@ -172,7 +164,7 @@ createNoda({
   persistence: postgresPersistence({
     db,
   }),
-});
+})
 ```
 
 An advanced adapter-author API may expose the underlying ports, but normal application setup should not.
@@ -185,13 +177,13 @@ The request-facing process prepares an Invocation:
 const invocation = await noda.prepare(
   todos.actions.execute,
   {
-    todo: Todo.ref("todo_42"),
+    todo: Todo.ref('todo_42'),
   },
   {
     principal,
     thread,
   },
-);
+)
 ```
 
 Preparation should:
@@ -216,9 +208,9 @@ The returned handle can remain small:
 
 ```ts
 interface PreparedInvocation<Output> {
-  id: string;
-  state: "ready";
-  readonly _output?: Output;
+  id: string
+  state: 'ready'
+  readonly _output?: Output
 }
 ```
 
@@ -230,46 +222,46 @@ Conceptually:
 
 ```ts
 interface InvocationRecord {
-  id: string;
+  id: string
 
   app: {
-    id: string;
-    version: string;
-    fingerprint: string;
-  };
+    id: string
+    version: string
+    fingerprint: string
+  }
 
   action: {
-    id: string;
-    version: string;
-  };
+    id: string
+    version: string
+  }
 
-  input: unknown;
-  context: SerializedInvocationContext;
+  input: unknown
+  context: SerializedInvocationContext
 
-  state: InvocationState;
+  state: InvocationState
 
-  rootInvocationId: string;
-  parentInvocationId?: string;
-  childKey?: string;
+  rootInvocationId: string
+  parentInvocationId?: string
+  childKey?: string
 
   activeAttempt?: {
-    id: string;
-    workerId: string;
-    fence: number;
-    leaseUntil: string;
-  };
+    id: string
+    workerId: string
+    fence: number
+    leaseUntil: string
+  }
 
-  output?: unknown;
-  error?: SerializedError;
+  output?: unknown
+  error?: SerializedError
 
   commit?: {
-    committedAt: string;
-    receipt: string;
-  };
+    committedAt: string
+    receipt: string
+  }
 
-  cancellationRequestedAt?: string;
-  createdAt: string;
-  updatedAt: string;
+  cancellationRequestedAt?: string
+  createdAt: string
+  updatedAt: string
 }
 ```
 
@@ -282,17 +274,17 @@ Serialize identity and durable references:
 ```ts
 interface SerializedInvocationContext {
   principalRef?: {
-    type: "user" | "service" | "system";
-    id: string;
-  };
+    type: 'user' | 'service' | 'system'
+    id: string
+  }
 
-  organizationId: string;
+  organizationId: string
 
   threadRef?: {
-    id: string;
-  };
+    id: string
+  }
 
-  attributes?: Record<string, JsonValue>;
+  attributes?: Record<string, JsonValue>
 }
 ```
 
@@ -330,15 +322,13 @@ When a process constructs the same App, it also constructs the same context-prov
 
 ```ts
 const todos = createTodosPlugin({
-  inference: createContextProvider(
-    ({ principal, signal }) => ({
-      inference: createInferenceClient({
-        principal,
-        signal,
-      }),
+  inference: createContextProvider(({ principal, signal }) => ({
+    inference: createInferenceClient({
+      principal,
+      signal,
     }),
-  ),
-});
+  })),
+})
 ```
 
 The model client is never stored in Redis. It is recreated in the process that executes the Invocation.
@@ -353,13 +343,10 @@ const connectionContext = defineInvocationContext({
 
   async resolve(value, env) {
     return {
-      connection:
-        await env.connections.get(
-          value.connectionId,
-        ),
-    };
+      connection: await env.connections.get(value.connectionId),
+    }
   },
-});
+})
 ```
 
 The plugin declares how a durable handle becomes a live facility. Arbitrary stored JSON must never be spread directly onto `ctx`.
@@ -423,10 +410,7 @@ A portable serialized envelope may be supported for disconnected hosts, but Invo
 Worker code:
 
 ```ts
-const invocation =
-  await getNoda().reconstruct(
-    invocationId,
-  );
+const invocation = await getNoda().reconstruct(invocationId)
 ```
 
 Reconstruction performs read-only validation and live binding:
@@ -457,17 +441,13 @@ Reconstruction itself should not claim a worker lease or execute domain code. Th
 
 ```ts
 interface ReconstructedInvocation<Output> {
-  readonly id: string;
-  readonly actionId: string;
-  readonly state: InvocationState;
+  readonly id: string
+  readonly actionId: string
+  readonly state: InvocationState
 
-  run(options?: {
-    signal?: AbortSignal;
-    workerId?: string;
-    leaseMs?: number;
-  }): Promise<Output>;
+  run(options?: { signal?: AbortSignal; workerId?: string; leaseMs?: number }): Promise<Output>
 
-  refresh(): Promise<ReconstructedInvocation<Output>>;
+  refresh(): Promise<ReconstructedInvocation<Output>>
 }
 ```
 
@@ -475,10 +455,7 @@ The handle must not expose raw Action execution:
 
 ```ts
 // Do not provide this.
-invocation.action.execute(
-  invocation.input,
-  invocation.ctx,
-);
+invocation.action.execute(invocation.input, invocation.ctx)
 ```
 
 It owns claiming, fencing, validation, authorization, context construction, execution, commit, projection, finalization, and result recovery.
@@ -489,15 +466,15 @@ The host controls when to attempt work. Noda controls how to advance it safely.
 
 ```ts
 type InvocationState =
-  | "prepared"
-  | "ready"
-  | "running"
-  | "committing"
-  | "committed"
-  | "finalizing"
-  | "completed"
-  | "failed"
-  | "cancelled";
+  | 'prepared'
+  | 'ready'
+  | 'running'
+  | 'committing'
+  | 'committed'
+  | 'finalizing'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
 ```
 
 The central retry boundary is:
@@ -520,27 +497,24 @@ Conceptually:
 ```ts
 async function run(invocation, options) {
   switch (invocation.state) {
-    case "completed":
-      return validatedStoredOutput(invocation);
+    case 'completed':
+      return validatedStoredOutput(invocation)
 
-    case "committed":
-    case "finalizing":
-      return finalize(invocation, options);
+    case 'committed':
+    case 'finalizing':
+      return finalize(invocation, options)
 
-    case "failed":
-      throw restoredFailure(invocation);
+    case 'failed':
+      throw restoredFailure(invocation)
 
-    case "cancelled":
-      throw restoredCancellation(invocation);
+    case 'cancelled':
+      throw restoredCancellation(invocation)
 
-    case "prepared":
-    case "ready":
-    case "running":
-    case "committing":
-      return executeRecoverably(
-        invocation,
-        options,
-      );
+    case 'prepared':
+    case 'ready':
+    case 'running':
+    case 'committing':
+      return executeRecoverably(invocation, options)
   }
 }
 ```
@@ -574,13 +548,10 @@ The host may retry attempts. Noda advances one durable Invocation.
 A worker must claim an attempt before domain execution:
 
 ```ts
-const claim = await persistence.invocations.claim(
-  invocationId,
-  {
-    workerId: "worker_a",
-    leaseMs: 30_000,
-  },
-);
+const claim = await persistence.invocations.claim(invocationId, {
+  workerId: 'worker_a',
+  leaseMs: 30_000,
+})
 ```
 
 The claim receives a monotonically increasing fence:
@@ -636,7 +607,7 @@ await commitAdapter.commit({
   output,
   changes,
   projections,
-});
+})
 ```
 
 There must not be a recoverable state in which domain data changed but the Invocation still appears safely executable.
@@ -738,9 +709,8 @@ External effects must use idempotency or reconciliation:
 ```ts
 await payments.charge({
   amount,
-  idempotencyKey:
-    ctx.invocation.effectKey("charge"),
-});
+  idempotencyKey: ctx.invocation.effectKey('charge'),
+})
 ```
 
 Conceptually:
@@ -780,11 +750,7 @@ parent Invocation ID
 Example:
 
 ```ts
-await ctx.invoke(
-  actions.executeStep,
-  { todo: step.ref },
-  { key: `step:${step.id}` },
-);
+await ctx.invoke(actions.executeStep, { todo: step.ref }, { key: `step:${step.id}` })
 ```
 
 The key expresses domain identity in a Resource-driven loop. It should not expose transaction or runner mechanics.
@@ -831,28 +797,18 @@ ctx.signal
 Normal request code remains convenient:
 
 ```ts
-const result = await noda.invoke(
-  todos.actions.complete,
-  input,
-  context,
-);
+const result = await noda.invoke(todos.actions.complete, input, context)
 ```
 
 Internally:
 
 ```ts
 async function invoke(action, input, context) {
-  const prepared = await noda.prepare(
-    action,
-    input,
-    context,
-  );
+  const prepared = await noda.prepare(action, input, context)
 
-  const invocation = await noda.reconstruct(
-    prepared.id,
-  );
+  const invocation = await noda.reconstruct(prepared.id)
 
-  return invocation.run();
+  return invocation.run()
 }
 ```
 
@@ -875,46 +831,30 @@ prepare → external host → reconstruct → run
 Caller:
 
 ```ts
-const invocation = await noda.prepare(
-  todos.actions.execute,
-  input,
-  context,
-);
+const invocation = await noda.prepare(todos.actions.execute, input, context)
 
-await temporalClient.workflow.start(
-  executeInvocationWorkflow,
-  {
-    workflowId: invocation.id,
-    taskQueue: "noda",
-    args: [invocation.id],
-  },
-);
+await temporalClient.workflow.start(executeInvocationWorkflow, {
+  workflowId: invocation.id,
+  taskQueue: 'noda',
+  args: [invocation.id],
+})
 ```
 
 Workflow:
 
 ```ts
-export async function executeInvocationWorkflow(
-  invocationId: string,
-) {
-  return executeInvocationActivity(
-    invocationId,
-  );
+export async function executeInvocationWorkflow(invocationId: string) {
+  return executeInvocationActivity(invocationId)
 }
 ```
 
 Activity:
 
 ```ts
-export async function executeInvocationActivity(
-  invocationId: string,
-) {
-  const invocation =
-    await getNoda().reconstruct(
-      invocationId,
-    );
+export async function executeInvocationActivity(invocationId: string) {
+  const invocation = await getNoda().reconstruct(invocationId)
 
-  return invocation.run();
+  return invocation.run()
 }
 ```
 
@@ -923,44 +863,34 @@ Database, model, network, and context resolution run inside the Activity environ
 ### BullMQ
 
 ```ts
-const invocation = await noda.prepare(
-  todos.actions.execute,
-  input,
-  context,
-);
+const invocation = await noda.prepare(todos.actions.execute, input, context)
 
-await queue.add("noda", {
+await queue.add('noda', {
   invocationId: invocation.id,
-});
+})
 ```
 
 Worker:
 
 ```ts
-new Worker("noda", async job => {
-  const invocation =
-    await getNoda().reconstruct(
-      job.data.invocationId,
-    );
+new Worker('noda', async (job) => {
+  const invocation = await getNoda().reconstruct(job.data.invocationId)
 
   return invocation.run({
     workerId: String(job.id),
-  });
-});
+  })
+})
 ```
 
 ### SQS or custom host
 
 ```ts
-const invocation =
-  await getNoda().reconstruct(
-    message.invocationId,
-  );
+const invocation = await getNoda().reconstruct(message.invocationId)
 
 await invocation.run({
   signal: shutdownSignal,
   workerId: consumerId,
-});
+})
 ```
 
 No Noda-specific wrapper around the host library is required.
@@ -998,30 +928,23 @@ interface Noda<App> {
     action: A,
     input: ActionInputOf<A>,
     context: PrepareContext,
-  ): Promise<PreparedInvocation<
-    ActionOutputOf<A>
-  >>;
+  ): Promise<PreparedInvocation<ActionOutputOf<A>>>
 
-  reconstruct<Output = unknown>(
-    invocationId: string,
-  ): Promise<ReconstructedInvocation<Output>>;
+  reconstruct<Output = unknown>(invocationId: string): Promise<ReconstructedInvocation<Output>>
 
   invoke<A extends Action>(
     action: A,
     input: ActionInputOf<A>,
     context: PrepareContext,
-  ): Promise<ActionOutputOf<A>>;
+  ): Promise<ActionOutputOf<A>>
 }
 ```
 
 Status and cancellation may be available through an Invocation namespace:
 
 ```ts
-await noda.invocations.get(invocationId);
-await noda.invocations.cancel(
-  invocationId,
-  { principal },
-);
+await noda.invocations.get(invocationId)
+await noda.invocations.cancel(invocationId, { principal })
 ```
 
 The core execution path remains `prepare`, `reconstruct`, and `run`.
@@ -1196,26 +1119,19 @@ Actions continue to orchestrate Actions. External hosts schedule attempts. Noda 
 Request process:
 
 ```ts
-const invocation = await noda.prepare(
-  todos.actions.execute,
-  input,
-  context,
-);
+const invocation = await noda.prepare(todos.actions.execute, input, context)
 
 await externalHost.enqueue({
   invocationId: invocation.id,
-});
+})
 ```
 
 Any worker process:
 
 ```ts
-const invocation =
-  await getNoda().reconstruct(
-    invocationId,
-  );
+const invocation = await getNoda().reconstruct(invocationId)
 
-return invocation.run();
+return invocation.run()
 ```
 
 The host asks, “Please attempt to advance `inv_123`.”
@@ -1223,4 +1139,3 @@ The host asks, “Please attempt to advance `inv_123`.”
 Noda asks, “What durable phase is `inv_123` in, and what is safe to do next?”
 
 That is the boundary that lets external hosts retry freely without endangering application domain state.
-
