@@ -721,9 +721,9 @@ describe('projection', () => {
 
   it('publishes nothing when an action fails without touching a store', async () => {
     const { runtime, frames } = setup()
-    await expect(runtime.invoke('notes.boom', { id: 'note_1' }, { principal })).rejects.toThrow(
-      'nope',
-    )
+    await expect(
+      runtime.invoke('notes.boom', { id: 'note_1' }, { principal }),
+    ).rejects.toMatchObject({ code: 'action_failed', cause: new Error('nope') })
     expect(frames).toEqual([])
   })
 })
@@ -1767,12 +1767,14 @@ describe('idempotency', () => {
     )
     const options = { principal, requestKey: 'charge-order-42' }
 
-    await expect(runtime.invoke('execution.inspect', undefined, options)).rejects.toThrow(
-      'retry me',
-    )
-    await expect(runtime.invoke('execution.inspect', undefined, options)).rejects.toThrow(
-      'retry me',
-    )
+    await expect(runtime.invoke('execution.inspect', undefined, options)).rejects.toMatchObject({
+      code: 'action_failed',
+      cause: new Error('retry me'),
+    })
+    await expect(runtime.invoke('execution.inspect', undefined, options)).rejects.toMatchObject({
+      code: 'action_failed',
+      cause: new Error('retry me'),
+    })
 
     expect(seen).toHaveLength(2)
     expect(seen[0]?.idempotencyKey).toMatch(/^noda_[a-f0-9]{64}$/)
@@ -2195,9 +2197,15 @@ describe('idempotency', () => {
     const runtime = withKeys()
     const options = { principal, requestKey: 'retry-me' }
 
-    await expect(runtime.invoke('notes.boom', { id: 'x' }, options)).rejects.toThrow('nope')
+    await expect(runtime.invoke('notes.boom', { id: 'x' }, options)).rejects.toMatchObject({
+      code: 'action_failed',
+      cause: new Error('nope'),
+    })
     // Not poisoned: the caller is expected to retry a failure.
-    await expect(runtime.invoke('notes.boom', { id: 'x' }, options)).rejects.toThrow('nope')
+    await expect(runtime.invoke('notes.boom', { id: 'x' }, options)).rejects.toMatchObject({
+      code: 'action_failed',
+      cause: new Error('nope'),
+    })
   })
 })
 

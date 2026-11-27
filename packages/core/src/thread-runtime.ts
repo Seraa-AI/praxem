@@ -3,7 +3,7 @@ import { spreadIf } from './optional'
 import type { Principal } from './context'
 import type { Thread, TurnLease } from './thread'
 import type { Runtime } from './runtime'
-import { RuntimeError } from './runtime'
+import { RuntimeError, toWireError } from './runtime'
 import { unrefIfPossible } from './timers'
 
 /**
@@ -364,13 +364,19 @@ export class ThreadRuntime {
         { lease: lease.value },
       )
     } catch (error) {
-      const failure =
-        error instanceof RuntimeError
-          ? { code: error.code, message: error.message }
-          : {
-              code: 'internal' as const,
-              message: error instanceof Error ? error.message : String(error),
-            }
+      // Broadcast to every subscriber of the thread, so it carries only what
+      // a client may see. An unclassified error is logged here instead.
+      if (!(error instanceof RuntimeError)) {
+        this.runtime.log.error(
+          'thread.turn-failed',
+          'A thread turn failed with an unclassified error.',
+          {
+            error,
+            threadId,
+          },
+        )
+      }
+      const failure = toWireError(error)
       await this.runtime.emitThreadEvent(
         threadId,
         { type: 'message.failed', messageId: assistantMessageId, error: failure },
