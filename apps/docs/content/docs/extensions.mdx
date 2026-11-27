@@ -83,3 +83,42 @@ createNoda({
 
 Hosts apply in extension-id order, whatever order they are listed in. A host's guards can refuse a
 call and can never admit one that an app, plugin or action guard refused.
+
+## Server halves
+
+Some behaviour belongs to one plugin, must never reach a browser, and differs from plugin to plugin:
+an OAuth driver, a watcher, a webhook decoder. An extension declares the type of that half, and
+each plugin supplies its own, built from the app's services:
+
+```ts
+export const integrationServer = serverBinding<IntegrationServer>()
+export const integration = definePluginExtension({
+  id: 'seraa.integration',
+  schema: IntegrationContract,
+  server: integrationServer,
+})
+
+definePlugin({
+  id: 'google-calendar',
+  extensions: [
+    integration(contract, {
+      server: (services: { tokens: Service<TokenStore> }) => ({
+        connection: googleOAuth(services.tokens),
+        watcher: calendarWatcher(services.tokens),
+      }),
+    }),
+  ],
+})
+
+// in a host adapter's onStart, or a host route:
+integrationServer.of(plugin, runtime)?.watcher
+```
+
+- The factory's parameter annotation is a requirement, the same as `store`'s. `defineApp` refuses
+  an app that does not open `tokens`.
+- It is built on first read and cached per set of services. Read it from a hook or a request, not
+  at module scope.
+- It is never validated, frozen or projected, and `integration.get(plugin)` returns only the
+  metadata.
+- Only plugins carry one. An extension that also targets actions or resources cannot declare
+  `server`.

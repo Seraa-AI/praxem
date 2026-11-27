@@ -61,6 +61,7 @@ export interface PluginDefinition<
   Actions extends ActionRecord,
   Threads extends ThreadRecord,
   Requires extends object,
+  ServerRequires extends object = Record<never, never>,
 > extends LifecycleHooks {
   id: Id
   /**
@@ -143,7 +144,7 @@ export interface PluginDefinition<
    * Typed metadata for the plugin as a whole, from extensions that support
    * `'plugin'`. Validated here, read back with the extension's own `get`.
    */
-  extensions?: readonly ExtensionAttachment<'plugin'>[]
+  extensions?: readonly ExtensionAttachment<'plugin', ServerRequires>[]
 }
 
 /** What a thread definition may reach for: everything already registered. */
@@ -182,7 +183,7 @@ export interface Plugin<
   readonly threads: Threads
   readonly middleware: readonly Middleware<{ store: Stores }>[]
   readonly guards: readonly Guard[]
-  readonly extensions: readonly ExtensionAttachment<'plugin'>[]
+  readonly extensions: readonly ExtensionAttachment<'plugin', Requires>[]
   readonly onStart: LifecycleHooks['onStart']
   readonly onStop: LifecycleHooks['onStop']
 }
@@ -201,9 +202,22 @@ export function definePlugin<
   Actions extends ActionRecord = Record<never, never>,
   Threads extends ThreadRecord = Record<never, never>,
   Requires extends object = Record<never, never>,
+  // What the extensions' server halves need, read off their factories the way
+  // `Requires` is read off `store`, and required of the app alongside it.
+  ServerRequires extends object = Record<never, never>,
 >(
-  definition: PluginDefinition<Id, Stores, Resources, Parts, Topics, Actions, Threads, Requires>,
-): Plugin<Id, Stores, Resources, Parts, Topics, Actions, Threads, Requires> {
+  definition: PluginDefinition<
+    Id,
+    Stores,
+    Resources,
+    Parts,
+    Topics,
+    Actions,
+    Threads,
+    Requires,
+    ServerRequires
+  >,
+): Plugin<Id, Stores, Resources, Parts, Topics, Actions, Threads, Requires & ServerRequires> {
   const resources = (
     typeof definition.resources === 'function'
       ? definition.resources(createResourceFactory<{ store: Stores }>())
@@ -252,7 +266,16 @@ export function definePlugin<
     assign(thread, 'id', `${definition.id}.${key}`)
   }
 
-  const plugin: Plugin<Id, Stores, Resources, Parts, Topics, Actions, Threads, Requires> = {
+  const plugin: Plugin<
+    Id,
+    Stores,
+    Resources,
+    Parts,
+    Topics,
+    Actions,
+    Threads,
+    Requires & ServerRequires
+  > = {
     kind: 'plugin',
     id: definition.id,
     store: definition.store,

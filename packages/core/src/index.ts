@@ -68,6 +68,7 @@ export {
   ExtensionError,
   definePluginExtension,
   projectExtensions,
+  serverBinding,
   validateExtensions,
 } from './extension'
 export type {
@@ -81,6 +82,9 @@ export type {
   ExtensionTargetOf,
   JsonValue,
   ProjectExtensionsOptions,
+  ServerAttachment,
+  ServerBinding,
+  ServicesSource,
 } from './extension'
 
 export { defineService } from './service'
