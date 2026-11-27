@@ -62,7 +62,7 @@
     "url": "git+https://github.com/Seraa-AI/noda.git",
     "directory": "packages/node-ws"
   },
-  "author": "The Noda Authors",
+  "author": "Seraa AI",
   "main": "./dist/index.cjs",
   "types": "./dist/index.d.ts",
   "engines": {

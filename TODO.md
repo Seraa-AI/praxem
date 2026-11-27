@@ -319,11 +319,11 @@ integration adapter itself. → `docs/ideas/noda-plugin-extensions.md`
 
 - `npm login`, and claim the `@noda` scope (claiming is free and separate from
   publishing).
-- Versions are `0.0.0` across all six packages — `@noda/redis` joined them.
-- The copyright holder in `NOTICE` reads "The Noda Authors" — replace with a
-  person or a company if this is going commercial.
-- Publish with `pnpm publish` rather than `npm publish`, or `workspace:*` deps
-  are not rewritten.
+- npm trusted publishing is configured per package and needs the package to
+  exist, so 0.1.0 goes out once with an `NPM_TOKEN` secret (or the packages are
+  created by hand), and is linked to `release.yml` after.
+- Versions and publishing are otherwise the release workflow's: merging the
+  "Version packages" PR publishes. → `.changeset/README.md`
 
 ---
 
