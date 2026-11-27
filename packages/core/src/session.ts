@@ -3,7 +3,7 @@ import { spreadIf } from './optional'
 import type { ClientFrame, ResumeMode, ServerFrame, Topic } from '@noda/protocol'
 import { selectResume } from './resume'
 import type { Subscription } from './backplane'
-import type { BackplaneMessage } from './backplane'
+import { isClientBound } from './backplane'
 import type { Principal } from './context'
 import type { Runtime } from './runtime'
 import type { ThreadRuntime } from './thread-runtime'
@@ -41,7 +41,52 @@ export class Session {
   private readonly joining = new Map<Topic, Promise<void>>()
   private closed = false
 
-  constructor(private readonly options: SessionOptions) {}
+  /** Who this socket speaks for. Replaced by `revalidate` when the host says it changed. */
+  private principal: Principal
+
+  constructor(private readonly options: SessionOptions) {
+    this.principal = options.principal
+  }
+
+  /** Who every frame on this socket currently executes as. */
+  get currentPrincipal(): Principal {
+    return this.principal
+  }
+
+  /**
+   * Ask again whether this socket may observe what it is subscribed to — as
+   * `principal`, when the host says the identity changed, or as it is.
+   *
+   * A join is authorized once, so without this a socket that joined while a
+   * record was readable keeps receiving it after a role change, a removed
+   * membership or a revoked share. Each topic now refused is unsubscribed and
+   * the client is told, naming the topic, so it can drop what it holds for
+   * it. A policy that cannot answer denies, as on a provisional join.
+   *
+   * Joins still in flight finish first, so none completes under the identity
+   * this is replacing. Returns the topics revoked.
+   */
+  async revalidate(principal?: Principal): Promise<Topic[]> {
+    if (principal) this.principal = principal
+    await Promise.all([...this.joining.values()].map((join) => join.catch(() => undefined)))
+    const revoked: Topic[] = []
+    for (const [topic, subscription] of [...this.subscriptions]) {
+      const allowed = await this.options.runtime
+        .canObserve(this.principal, topic)
+        .catch(() => false)
+      if (allowed || this.closed || this.subscriptions.get(topic) !== subscription) continue
+      subscription.close()
+      this.subscriptions.delete(topic)
+      revoked.push(topic)
+      this.options.send({
+        t: 'error',
+        code: 'forbidden',
+        message: `No longer allowed to observe "${topic}"`,
+        topic,
+      })
+    }
+    return revoked
+  }
 
   async handle(frame: ClientFrame): Promise<void> {
     // A frame can arrive after the socket went away — the transport has already
@@ -58,7 +103,7 @@ export class Session {
         await this.options.threads.send({
           threadId: frame.threadId,
           message: frame.message,
-          principal: this.options.principal,
+          principal: this.principal,
           ...spreadIf('definition', frame.definition),
         })
         return
@@ -70,7 +115,7 @@ export class Session {
         // nobody waits for is a refusal nobody hears.
         await this.options.threads.stop({
           threadId: frame.threadId,
-          principal: this.options.principal,
+          principal: this.principal,
         })
         return
       default:
@@ -148,7 +193,7 @@ export class Session {
     // Asked before anything is subscribed or replayed. Subscribing first and
     // checking after would already have opened the tap: a frame published in
     // that window reaches a caller the policy refuses.
-    if (!(await this.options.runtime.canObserve(this.options.principal, topic))) {
+    if (!(await this.options.runtime.canObserve(this.principal, topic))) {
       this.options.send({
         t: 'error',
         code: 'forbidden',
@@ -182,7 +227,7 @@ export class Session {
       // Control messages are addressed to processes, not to people. A session
       // must never forward one, which is why the backplane's type is wider than
       // what a client can be sent — the compiler asks the question here.
-      if (!isClientFrame(message)) return
+      if (!isClientBound(message)) return
       const frame = message
 
       if (!held) {
@@ -278,9 +323,7 @@ export class Session {
     // callback rather than the request/frame promise, so letting an exception
     // escape would also become an unhandled rejection while the tap stayed
     // open and buffered forever.
-    const allowed = await this.options.runtime
-      .canObserve(this.options.principal, topic)
-      .catch(() => false)
+    const allowed = await this.options.runtime.canObserve(this.principal, topic).catch(() => false)
 
     // Nothing goes out ahead of the join it belongs to — neither the frames nor
     // the refusal. A client that received either before `topic.ready` would be
@@ -363,9 +406,6 @@ export function createSession(options: SessionOptions): Session {
 
 /** Whether the replay already delivered this frame. */
 /** Anything the client understands. Control messages are deliberately not. */
-function isClientFrame(message: BackplaneMessage): message is ServerFrame {
-  return message.t !== 'thread.cancel'
-}
 
 function coveredBy(frame: ServerFrame, replayedThrough: string | undefined): boolean {
   if (!replayedThrough) return false

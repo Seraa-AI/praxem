@@ -47,6 +47,31 @@ export interface NodeWebSocketOptions {
   maxBufferedBytes?: number
   /** Passed to each session. See `SessionOptions.maxHeldFrames`. */
   maxHeldFrames?: number
+  /**
+   * Is this socket's session still good, and as whom?
+   *
+   * Return `false` to end it — logged out elsewhere, expired, credentials
+   * revoked — and the socket is closed (4401) after the client is told. Return
+   * a principal to carry on as that identity: roles or memberships changed.
+   * Return `true` to carry on as it is. Every outcome re-checks each topic the
+   * socket holds, and drops what is now refused.
+   *
+   * Asked every `revalidateEveryMs`, and whenever `revalidate` or
+   * `runtime.revalidateSessions` names this socket. The policy is yours: Noda
+   * does not decide what an expired session is.
+   */
+  validateSession?: (principal: Principal) => boolean | Principal | Promise<boolean | Principal>
+  /** How often to ask `validateSession`. Defaults to a minute; `0` only on demand. */
+  revalidateEveryMs?: number
+}
+
+/** "Unauthorized": the close code for a socket whose session ended. */
+const SESSION_ENDED = 4401
+
+/** Which live sockets a revalidation is for. Absent fields match everyone. */
+export interface SessionMatch {
+  orgId?: string
+  userId?: string
 }
 
 /** See `NodeWebSocketOptions.maxBufferedBytes`. */
@@ -60,6 +85,11 @@ export interface NodeWebSocketAdapter {
   attach(server: HttpServer): void
   /** Or drive the upgrade yourself, e.g. from a Vite dev server. */
   handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void
+  /**
+   * Re-check the sockets this process holds that match — see
+   * `validateSession`. `runtime.revalidateSessions` reaches every process.
+   */
+  revalidate(match?: SessionMatch): Promise<void>
   close(): void
   readonly path: string
 }
@@ -92,6 +122,36 @@ export function attachNodeSockets(
     if (options.onError) options.onError(error)
     else noda.log.error(event, message, { error })
   }
+
+  /** Every socket this process has bound, with how to re-check it. */
+  const live = new Set<{ principal: () => Principal; revalidate: () => Promise<void> }>()
+  const matches = (principal: Principal, match: SessionMatch) =>
+    (match.orgId === undefined || match.orgId === principal.orgId) &&
+    (match.userId === undefined || match.userId === principal.userId)
+  const revalidate = async (match: SessionMatch = {}) => {
+    await Promise.all(
+      [...live]
+        .filter((entry) => matches(entry.principal(), match))
+        .map((entry) => entry.revalidate()),
+    )
+  }
+
+  // Told by any process — the one that changed someone's access may not hold
+  // their sockets.
+  const control = noda.runtime
+    .subscribe(noda.runtime.topics.sessionControl(), (message) => {
+      if (message.t !== 'sessions.revalidate') return
+      void revalidate({
+        ...(message.orgId !== undefined ? { orgId: message.orgId } : {}),
+        ...(message.userId !== undefined ? { userId: message.userId } : {}),
+      }).catch((error: unknown) =>
+        report('socket.revalidate-failed', 'Revalidating WebSocket sessions failed.', error),
+      )
+    })
+    .catch((error: unknown) => {
+      report('socket.control-failed', 'Could not listen for session revalidation.', error)
+      return undefined
+    })
 
   wss.on('connection', (socket: WebSocket, request: IncomingMessage) => {
     void bind(socket, request)
@@ -157,10 +217,53 @@ export function attachNodeSockets(
       })()
     })
 
-    socket.on('close', () => session.close())
+    const check = async () => {
+      if (socket.readyState !== socket.OPEN) return
+      let verdict: boolean | Principal = true
+      if (options.validateSession) {
+        try {
+          verdict = await options.validateSession(session.currentPrincipal)
+        } catch (error) {
+          // A check that cannot answer ends the session rather than extend it.
+          report('socket.validate-failed', 'A WebSocket session could not be validated.', error)
+          verdict = false
+        }
+      }
+      if (verdict === false) {
+        send({ t: 'error', code: 'unauthorized', message: 'Session ended' })
+        socket.close(SESSION_ENDED, 'Session ended')
+        return
+      }
+      await session.revalidate(verdict === true ? undefined : verdict)
+    }
+    const entry = { principal: () => session.currentPrincipal, revalidate: check }
+    live.add(entry)
+    const every = options.revalidateEveryMs ?? 60_000
+    const timer =
+      options.validateSession && every > 0
+        ? setInterval(
+            () =>
+              void check().catch((error: unknown) =>
+                report(
+                  'socket.revalidate-failed',
+                  'Revalidating a WebSocket session failed.',
+                  error,
+                ),
+              ),
+            every,
+          )
+        : undefined
+    timer?.unref()
+    const end = () => {
+      live.delete(entry)
+      if (timer) clearInterval(timer)
+      session.close()
+    }
+
+    socket.on('close', end)
     socket.on('error', (error) => {
       report('socket.failed', 'A WebSocket connection failed.', error)
-      session.close()
+      end()
     })
   }
 
@@ -184,7 +287,9 @@ export function attachNodeSockets(
       server.on('upgrade', upgrade)
     },
     handleUpgrade,
+    revalidate,
     close() {
+      void control.then((subscription) => subscription?.close())
       for (const [server, upgrade] of attached) server.off('upgrade', upgrade)
       attached.clear()
       // `WebSocketServer.close()` stops admission but deliberately leaves

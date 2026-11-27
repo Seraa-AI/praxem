@@ -1557,6 +1557,20 @@ export class Runtime {
     }
   }
 
+  /**
+   * Tell every process to re-check its live sockets matching `match` — call it
+   * after changing what someone may see: a role, a membership, a share. Each
+   * process re-runs its host's session validation and every subscription's
+   * join check, and drops what is now refused. Omit `match` to re-check all.
+   */
+  revalidateSessions(match: { orgId?: string; userId?: string } = {}): Promise<void> {
+    return this.options.backplane.publish(this.topics.sessionControl(), {
+      t: 'sessions.revalidate',
+      ...spreadIf('orgId', match.orgId),
+      ...spreadIf('userId', match.userId),
+    })
+  }
+
   /** Deliver whatever is pending. Exposed for tests and standalone workers. */
   drainProjections(): Promise<number> {
     return this.projections.drain()

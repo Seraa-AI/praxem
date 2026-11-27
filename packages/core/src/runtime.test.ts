@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import type { ServerFrame } from '@noda/protocol'
 import { defineAction } from './action'
-import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
+import { createMemoryBackplane, createMemoryThreadStore, isClientBound } from './backplane'
 import type { Backplane } from './backplane'
 import { createMemoryIdempotencyStore, type IdempotencyStore } from './idempotency'
 import type { Job, Runner } from './jobs'
@@ -1694,7 +1694,7 @@ describe('commit-safe delivery', () => {
       backplane: {
         publish: async (_topic, message) => {
           if (broken) throw new Error('backplane down')
-          if (message.t !== 'thread.cancel') delivered.push(message)
+          if (isClientBound(message)) delivered.push(message)
         },
         subscribe: createMemoryBackplane().subscribe,
       },
@@ -3798,7 +3798,7 @@ describe('Cancellation across processes', () => {
     const frames: ServerFrame[] = []
     const backplane: Backplane = {
       async publish(topic, message) {
-        if (message.t !== 'thread.cancel') frames.push(message)
+        if (isClientBound(message)) frames.push(message)
         await live.publish(topic, message)
       },
       subscribe(topic, handler) {

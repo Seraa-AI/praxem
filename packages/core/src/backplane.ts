@@ -10,13 +10,20 @@ import type { Thread, ThreadStore, TurnLease } from './thread'
  * What a control topic carries: one process asking another to act on a thread
  * it is running. Never sent to a client, and never written to a log.
  */
-export type ControlMessage = {
-  t: 'thread.cancel'
-  threadId: string
-  /** Durable generation written before this notification was published. */
-  version: number
-  reason?: string
-}
+export type ControlMessage =
+  | {
+      t: 'thread.cancel'
+      threadId: string
+      /** Durable generation written before this notification was published. */
+      version: number
+      reason?: string
+    }
+  /**
+   * Re-check what live sockets may observe — after a role change, a removed
+   * membership, a revoked share. Sent to every process, because the sockets
+   * affected may be held by any of them. Absent fields match everyone.
+   */
+  | { t: 'sessions.revalidate'; orgId?: string; userId?: string }
 
 /**
  * The backplane distributes to other processes, and what needs distributing is
@@ -24,6 +31,22 @@ export type ControlMessage = {
  * the turn, which is exactly the same problem as reaching a browser.
  */
 export type BackplaneMessage = ServerFrame | ControlMessage
+
+const CONTROL: ReadonlySet<string> = new Set(['thread.cancel', 'sessions.revalidate'])
+
+/**
+ * Whether a message is addressed to processes rather than clients. The one
+ * place that answers, so a new kind of control message cannot be forwarded to
+ * a browser by a check that only knew the old ones.
+ */
+export function isControlMessage(message: BackplaneMessage): message is ControlMessage {
+  return CONTROL.has(message.t)
+}
+
+/** The inverse, narrowed: what a session may forward. */
+export function isClientBound(message: BackplaneMessage): message is ServerFrame {
+  return !CONTROL.has(message.t)
+}
 
 export interface Backplane {
   publish(topic: Topic, message: BackplaneMessage): Promise<void>
