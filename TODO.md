@@ -22,16 +22,13 @@ and nothing verifies it. There is no session contract, no host binding, no
 `SessionPort`. Middleware can enforce rules against whatever principal arrives,
 which is only as good as the thing that produced it. → `docs/ideas/auth-ideas.md`
 
-**Custom topics authorize nothing.** Thread, resource and collection topics are
-authorized on join: a thread by its definition's `read` policy, a record by
-whether `resolve` (guards, middleware, store scoping, `canRead`) would hand it to
-the caller, and a list by the resource type that owns its name (`${type}.list`,
-or `collections.owns`) and that type's guards and `canWatch`. An unowned list
-and a type without `resolve` are refused. App-declared topics from a plugin's
-`topics` still admit anyone, because nothing says whose they are. They need an
-`access` policy on `defineTopic`, the same shape as the others.
+**A topic join is checked once.** Every kind of topic is authorized on join:
+a thread by its definition's `read` policy, a record by whether `resolve` would
+hand it to the caller, a list by the resource type that owns its name, and an
+app-declared topic by the definition whose `parse` claims it and whose `access`
+admits the caller. A name nobody claims is refused.
 
-A join is also checked once. A record that becomes unreadable later, such as one
+A record that becomes unreadable later, such as one
 moved to another tenant or a revoked share, keeps reaching a socket that joined
 while it was readable, until that socket leaves. Closing this is the session
 contract's job: re-authorizing on a principal change or expiry.

@@ -215,7 +215,7 @@ describe('what canObserve does not decide', () => {
     await expect(broken.canObserve(alice, 'resource/flake/f1')).rejects.toThrow(
       'database unavailable',
     )
-    // An app-declared topic is the app's to name, and still unchecked.
-    expect(await runtime.canObserve(mallory, 'presence/room-1')).toBe(true)
+    // A name no declaration claims is refused; see custom-topics.test.ts.
+    expect(await runtime.canObserve(mallory, 'presence/room-1')).toBe(false)
   })
 })
