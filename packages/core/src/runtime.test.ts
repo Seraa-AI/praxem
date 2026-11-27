@@ -2061,14 +2061,24 @@ describe('idempotency', () => {
   })
 
   it('keeps a slow healthy invocation claimed until it completes', async () => {
+    // Long enough that a busy event loop under parallel test load cannot stall
+    // past a renewal (every lease / 3) — the 30ms this used to use expired on a
+    // 20ms stall, which tested the machine rather than the renewal.
+    const leaseMs = 300
     let runs = 0
+    let finish = () => {}
+    const finished = new Promise<void>((resolve) => (finish = resolve))
     const slow = definePlugin({
       id: 'slow',
       actions: (action) => ({
         run: action({
           execute: async () => {
             runs += 1
-            await new Promise((resolve) => setTimeout(resolve, 90))
+            // Held open by the test rather than for a fixed time, so the
+            // assertion below always lands while this is still running. Only
+            // the first: a second run means the claim was taken over, and it
+            // should fail the assertion at once rather than hang.
+            if (runs === 1) await finished
             return { runs }
           },
         }),
@@ -2079,14 +2089,16 @@ describe('idempotency', () => {
       backplane: createMemoryBackplane(),
       threads: createMemoryThreadStore(),
       idempotency: createMemoryIdempotencyStore(),
-      invocationLeaseMs: 30,
+      invocationLeaseMs: leaseMs,
       log: silentSink,
     })
     const options = { principal, requestKey: 'slow-but-alive' }
 
     const first = runtime.invoke('slow.run', undefined, options)
-    await new Promise((resolve) => setTimeout(resolve, 55))
+    // Two whole leases: the claim is still held only if it was renewed.
+    await new Promise((resolve) => setTimeout(resolve, leaseMs * 2))
     await expect(runtime.invoke('slow.run', undefined, options)).rejects.toThrow(/in flight/)
+    finish()
     const completed = await first
     const replayed = await runtime.invoke('slow.run', undefined, options)
 
