@@ -73,6 +73,34 @@ There is no client-side key configuration. A resource declares its identity fiel
 (`key`, defaulting to `id`), and every resource reaches the client in an envelope that already says
 which identity it is.
 
+## Optimistic updates
+
+Show an action's effect before the server confirms it, by saying what it will do to records already
+in the cache:
+
+```tsx
+const complete = useAction('todos.complete')
+
+complete.run(
+  { id },
+  { optimistic: (view) => view.update('todo', id, (todo) => ({ ...todo, status: 'completed' })) },
+)
+```
+
+The prediction is an overlay drawn over the canonical record, not a write into it. Projections and
+versions keep working underneath; when the call succeeds the server's changes land first and the
+overlay is removed after, so the record goes straight from the prediction to the server's value.
+When it fails the overlay is removed and the view returns to what the server last said. Overlays
+apply in the order their calls began, so a later prediction is made from the earlier one's view.
+
+`view.remove(type, id)` hides a record from reads and lists without marking those lists stale —
+staleness would refetch, which is the round trip optimism avoids.
+
+Predictions cover records the cache already holds. Optimistic creation is not supported: a record
+made up on the client needs an identity the server would have to adopt, and renaming a temporary one
+reaches keys, list membership, subscriptions and every pending operation that named it. The runtime
+never infers a prediction; the domain supplies it.
+
 ## Live updates
 
 The client joins resource and collection topics while something is subscribed, and leaves when

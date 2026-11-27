@@ -1,6 +1,6 @@
 'use client'
 
-import type { CollectionSource } from '@noda/client'
+import type { CollectionSource, OptimisticView } from '@noda/client'
 import type { ActionInputOf, ActionOutputOf, App, ResourceEntity } from '@noda/core'
 import {
   type UseCollectionOptions,
@@ -63,8 +63,11 @@ export function createNodaHooks<A extends App<any>>() {
 
     useAction: <K extends keyof ActionsOf<A> & string>(
       actionId: K,
-    ): UseActionResult<ActionInputOf<ActionsOf<A>[K]>, ActionOutputOf<ActionsOf<A>[K]>> =>
-      useActionBase<A, K>(actionId),
+    ): UseActionResult<
+      ActionInputOf<ActionsOf<A>[K]>,
+      ActionOutputOf<ActionsOf<A>[K]>,
+      OptimisticView<A>
+    > => useActionBase<A, K>(actionId),
 
     useResource: <Type extends keyof ResourcesOf<A> & string>(input: {
       type: Type

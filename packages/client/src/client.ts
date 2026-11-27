@@ -42,15 +42,48 @@ type AppTypes<A> = A extends App<any> ? A['_types'] : never
 type ActionsOf<A> = AppTypes<A>['actions']
 type ResourcesOf<A> = AppTypes<A>['resources']
 
+/**
+ * What an optimistic prediction is written against: the records this client
+ * shows right now, typed by resource.
+ */
+export interface OptimisticView<A> {
+  /** Predict a record's next value from what is shown now. Ignored if the record is not cached. */
+  update<Type extends keyof ResourcesOf<A> & string>(
+    type: Type,
+    id: string,
+    next: (current: ResourceEntity<ResourcesOf<A>[Type]>) => ResourceEntity<ResourcesOf<A>[Type]>,
+  ): void
+  /** Predict that a record is gone: it disappears from reads and lists. */
+  remove<Type extends keyof ResourcesOf<A> & string>(type: Type, id: string): void
+}
+
+export interface ActionCallOptions<A> {
+  signal?: AbortSignal
+  /**
+   * Show the result before the server confirms it.
+   *
+   * Called once, before the request leaves, to describe what the action is
+   * expected to do to records already in the cache. The prediction is drawn
+   * over the canonical records rather than written into them, and removed
+   * when the call settles: on success the server's own changes have landed by
+   * then, so nothing flickers; on failure the view returns to what the server
+   * last said.
+   *
+   * Domain code supplies it because only the domain knows what an action does;
+   * the runtime never guesses.
+   */
+  optimistic?: (view: OptimisticView<A>) => void
+}
+
 /** One typed call, whichever way it was reached. */
-export type ActionCaller<Action> = (
+export type ActionCaller<Action, A = unknown> = (
   input: ActionInputOf<Action>,
-  options?: { signal?: AbortSignal },
+  options?: ActionCallOptions<A>,
 ) => Promise<ActionOutputOf<Action>>
 
 /** `client.actions['todos.create']({ title })` — useful when the id is a variable. */
 export type FlatActionCallers<A> = {
-  [K in keyof ActionsOf<A>]: ActionCaller<ActionsOf<A>[K]>
+  [K in keyof ActionsOf<A>]: ActionCaller<ActionsOf<A>[K], A>
 }
 
 type PluginIdOf<K> = K extends `${infer Plugin}.${string}` ? Plugin : never
@@ -66,7 +99,8 @@ type ActionKeyOf<K, Plugin extends string> = K extends `${Plugin}.${infer Key}` 
 export type NestedActionCallers<A> = {
   [Plugin in PluginIdOf<keyof ActionsOf<A> & string>]: {
     [Key in ActionKeyOf<keyof ActionsOf<A> & string, Plugin>]: ActionCaller<
-      ActionsOf<A>[`${Plugin}.${Key}` & keyof ActionsOf<A>]
+      ActionsOf<A>[`${Plugin}.${Key}` & keyof ActionsOf<A>],
+      A
     >
   }
 }
@@ -233,26 +267,32 @@ export class Client<A extends App<any>> {
 
         return async (
           input: unknown,
-          callOptions?: { signal?: AbortSignal; requestKey?: string },
+          callOptions?: ActionCallOptions<A> & { requestKey?: string },
         ) => {
           // Captured before the request leaves. A response that comes back after
           // `reset` describes the previous principal's data and is not applied.
           const epoch = this.cache.epoch
+          const { optimistic, ...transportOptions } = callOptions ?? {}
+          const operation = optimistic ? this.predict(optimistic) : undefined
           try {
             const response = await this.options.http.call(id, input, {
-              ...callOptions,
+              ...transportOptions,
               // One per call unless the caller names one. A generated key gives
               // the invocation an attempt to be fenced by; a caller-supplied one
               // additionally makes a retry safe, because it says "this is the
               // same intent I sent before" — which only the caller can know.
-              requestKey: callOptions?.requestKey ?? this.newRequestKey(),
+              requestKey: transportOptions.requestKey ?? this.newRequestKey(),
             })
             if (this.cache.epoch === epoch) {
               this.applyChanges(response.changes)
               this.applyResources(response.resources)
             }
+            // After the canonical changes, so the record goes straight from the
+            // prediction to the server's value without showing the old one.
+            if (operation) this.cache.removeOverlay(operation)
             return response.data
           } catch (error) {
+            if (operation) this.cache.removeOverlay(operation)
             // A failed mutation says what it touched. Whatever this client holds
             // for those was formed against a state that may have been rolled
             // back, and it cannot tell which — so it stops trusting them rather
@@ -269,6 +309,26 @@ export class Client<A extends App<any>> {
         }
       },
     })
+  }
+
+  /** Draw a prediction over the cache; returns the operation that owns it. */
+  private predict(optimistic: (view: OptimisticView<A>) => void): string {
+    const operation = `op_${this.newRequestKey()}`
+    this.cache.applyOverlay(operation, (overlay) =>
+      optimistic({
+        update: (type, id, next) => {
+          type Entity = ResourceEntity<ResourcesOf<A>[typeof type]>
+          const ref = { type, id }
+          // Read through the cache's typed view, which already includes the
+          // predictions made earlier in this call and by other pending ones.
+          const current = this.cache.getEntity<Entity>(ref)
+          if (current === undefined) return
+          overlay.update(ref, () => next(current))
+        },
+        remove: (type, id) => overlay.remove({ type, id }),
+      }),
+    )
+    return operation
   }
 
   get status(): RealtimeStatus {

@@ -69,6 +69,27 @@ export interface CollectionWrite {
   nextCursor?: string | undefined
 }
 
+/** One pending operation's prediction for one entity. */
+type OverlayEntry = { kind: 'value'; value: unknown } | { kind: 'deleted' }
+
+/**
+ * What an optimistic operation may predict, written against the current view.
+ *
+ * Updates and removals of records the cache already holds. Not creation: a
+ * record made up on the client needs an identity the server would have to
+ * adopt, and renaming a temporary one later reaches entity keys, collection
+ * membership, subscriptions and every pending operation that named it.
+ */
+export interface OverlayBuilder {
+  /**
+   * Predict this record's next value from what is shown now. Does nothing
+   * when the cache holds no such record.
+   */
+  update(ref: ResourceRefWire, next: (current: unknown) => unknown): void
+  /** Predict that this record is gone: it disappears from reads and lists. */
+  remove(ref: ResourceRefWire): void
+}
+
 /** Shared instance: an unresolved collection must not be a new object per read. */
 const UNRESOLVED: CollectionState = { refs: undefined, stale: true, revision: 0 }
 
@@ -99,6 +120,12 @@ export class NormalizedCache {
   private readonly entityListeners = new Map<EntityKey, Set<Listener>>()
   private readonly collectionListeners = new Map<string, Set<Listener>>()
   private generation = 0
+  /**
+   * Pending optimistic operations, in the order they began. Each holds its
+   * predictions apart from the canonical records, so acknowledging or
+   * rejecting one is removing it — never reversing a write that was made.
+   */
+  private readonly overlays = new Map<string, Map<EntityKey, OverlayEntry>>()
 
   // -------------------------------------------------------------------------
   // The one door
@@ -170,7 +197,14 @@ export class NormalizedCache {
   // -------------------------------------------------------------------------
 
   getEntity<T>(ref: ResourceRefWire): T | undefined {
-    return this.entities.get(entityKey(ref))?.value as T | undefined
+    return this.viewOf(entityKey(ref)) as T | undefined
+  }
+
+  /** Whether what `getEntity` shows for this record is a prediction. */
+  isOptimistic(ref: ResourceRefWire): boolean {
+    const key = entityKey(ref)
+    for (const overlay of this.overlays.values()) if (overlay.has(key)) return true
+    return false
   }
 
   /** The version currently held, if the resource carries one. */
@@ -222,8 +256,8 @@ export class NormalizedCache {
 
     const entities: unknown[] = []
     for (const key of state.refs) {
-      const record = this.entities.get(key)
-      if (record !== undefined) entities.push(record.value)
+      const value = this.viewOf(key)
+      if (value !== undefined) entities.push(value)
     }
     this.resolved.set(name, entities)
     return entities as T[]
@@ -296,6 +330,65 @@ export class NormalizedCache {
   }
 
   // -------------------------------------------------------------------------
+  // Optimistic overlays
+  // -------------------------------------------------------------------------
+
+  /**
+   * Show a prediction for operation `id` until it is removed.
+   *
+   * Canonical records are untouched: projections keep landing underneath,
+   * versions keep guarding them, and the prediction is drawn on top. A record
+   * a later overlay also predicts shows the later one.
+   */
+  applyOverlay(id: string, build: (overlay: OverlayBuilder) => void): void {
+    if (this.overlays.has(id))
+      throw new Error(`An optimistic operation "${id}" is already pending.`)
+    const entries = new Map<EntityKey, OverlayEntry>()
+    // Registered before building, so a prediction reads its own earlier ones.
+    this.overlays.set(id, entries)
+
+    build({
+      update: (ref, next) => {
+        const key = entityKey(ref)
+        const current = this.viewOf(key)
+        if (current === undefined) return
+        entries.set(key, { kind: 'value', value: next(current) })
+      },
+      remove: (ref) => {
+        entries.set(entityKey(ref), { kind: 'deleted' })
+      },
+    })
+
+    if (entries.size === 0) {
+      this.overlays.delete(id)
+      return
+    }
+    for (const key of entries.keys()) this.afterChange(key, { membershipChanged: false })
+  }
+
+  /**
+   * Stop showing operation `id`'s prediction — because the server answered,
+   * and its answer is now canonical, or because it refused.
+   */
+  removeOverlay(id: string): void {
+    const entries = this.overlays.get(id)
+    if (!entries) return
+    this.overlays.delete(id)
+    for (const key of entries.keys()) this.afterChange(key, { membershipChanged: false })
+  }
+
+  /** The record as a reader sees it: canonical, then each pending prediction in order. */
+  private viewOf(key: EntityKey): unknown {
+    let value = this.entities.get(key)?.value
+    for (const overlay of this.overlays.values()) {
+      const entry = overlay.get(key)
+      if (!entry) continue
+      value = entry.kind === 'deleted' ? undefined : entry.value
+    }
+    return value
+  }
+
+  // -------------------------------------------------------------------------
   // Whole-cache operations
   // -------------------------------------------------------------------------
 
@@ -321,11 +414,13 @@ export class NormalizedCache {
    */
   reset(): void {
     this.generation += 1
-    const entityKeys = [...this.entities.keys(), ...this.tombstones.keys()]
+    const predicted = [...this.overlays.values()].flatMap((entries) => [...entries.keys()])
+    const entityKeys = [...this.entities.keys(), ...this.tombstones.keys(), ...predicted]
     const collectionNames = [...this.collections.keys()]
 
     this.entities.clear()
     this.tombstones.clear()
+    this.overlays.clear()
     this.collections.clear()
     this.dependents.clear()
     this.resolved.clear()

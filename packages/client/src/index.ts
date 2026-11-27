@@ -1,9 +1,11 @@
 export { Client, createClient } from './client'
 export type {
+  ActionCallOptions,
   ActionCaller,
   ActionCallers,
   FlatActionCallers,
   NestedActionCallers,
+  OptimisticView,
   ClientOptions,
   CollectionHandle,
   CollectionPage,
@@ -13,7 +15,14 @@ export type {
 } from './client'
 
 export { NormalizedCache, entityKey } from './cache'
-export type { CollectionState, CollectionWrite, EntityKey, EntityRecord, Projection } from './cache'
+export type {
+  CollectionState,
+  CollectionWrite,
+  OverlayBuilder,
+  EntityKey,
+  EntityRecord,
+  Projection,
+} from './cache'
 
 export { ActionCallError, TopicManager, httpTransport, websocketTransport } from './transport'
 export type {
