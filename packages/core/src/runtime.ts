@@ -360,9 +360,9 @@ export class Runtime {
           'A projection could not be delivered and stays pending for the next pass.',
           {
             error,
-            projectionId: record.id,
-            topic: record.topic,
-            invocationId: record.invocationId,
+            ...spreadIf('projectionId', record?.id),
+            ...spreadIf('topic', record?.topic),
+            ...spreadIf('invocationId', record?.invocationId),
           },
         ),
     })
@@ -714,7 +714,8 @@ export class Runtime {
 
   /** Release what this runtime started. */
   async close(): Promise<void> {
-    this.projections.stop()
+    // Awaited, so storage is closed only once no delivery is mid-flight over it.
+    await this.projections.stop()
   }
 
   /**
