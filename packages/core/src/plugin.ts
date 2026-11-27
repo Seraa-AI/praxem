@@ -15,6 +15,8 @@ import type { AnyService, ServiceRecord } from './service'
 import type { LogSink } from './logger'
 import type { Runner } from './jobs'
 import { defineThread } from './thread-definition'
+import type { ExtensionAttachment } from './extension'
+import { extensionSites, extensionsIn, registerExtensions } from './extension'
 import type { ThreadDefinition, ThreadFactory, ThreadRecord } from './thread-definition'
 
 export type ResourceRecord = Record<string, Resource<any, any, any>>
@@ -131,6 +133,11 @@ export interface PluginDefinition<
    * load the record it is checking.
    */
   middleware?: readonly Middleware<{ store: Stores }>[]
+  /**
+   * Typed metadata for the plugin as a whole, from extensions that support
+   * `'plugin'`. Validated here, read back with the extension's own `get`.
+   */
+  extensions?: readonly ExtensionAttachment<'plugin'>[]
 }
 
 /** What a thread definition may reach for: everything already registered. */
@@ -168,6 +175,7 @@ export interface Plugin<
   readonly actions: Actions
   readonly threads: Threads
   readonly middleware: readonly Middleware<{ store: Stores }>[]
+  readonly extensions: readonly ExtensionAttachment<'plugin'>[]
   readonly onStart: LifecycleHooks['onStart']
   readonly onStop: LifecycleHooks['onStop']
 }
@@ -237,11 +245,12 @@ export function definePlugin<
     assign(thread, 'id', `${definition.id}.${key}`)
   }
 
-  return {
+  const plugin: Plugin<Id, Stores, Resources, Parts, Topics, Actions, Threads, Requires> = {
     kind: 'plugin',
     id: definition.id,
     store: definition.store,
     middleware: definition.middleware ?? [],
+    extensions: definition.extensions ?? [],
     resources,
     parts,
     topics,
@@ -250,6 +259,18 @@ export function definePlugin<
     onStart: definition.onStart,
     onStop: definition.onStop,
   }
+
+  // After every identity is assigned, so a payload that fails its schema is
+  // reported against the action or resource it was attached to.
+  registerExtensions('plugin', plugin, `plugin "${plugin.id}"`, plugin.extensions)
+  for (const action of Object.values(actions) as Action<any, any, any, any>[]) {
+    registerExtensions('action', action, `action "${action.id}"`, action.extensions)
+  }
+  for (const resource of Object.values(resources) as Resource<any, any, any>[]) {
+    registerExtensions('resource', resource, `resource "${resource.type}"`, resource.extensions)
+  }
+
+  return plugin
 }
 
 function returnedTypes(declaration: Action<any, any, any, any>['returns']): string[] {
@@ -571,6 +592,10 @@ export function defineApp<
   }
 
   assertDistinctServices({ ...definition.services, ...definition.runners })
+
+  // Lookup is by extension id, so two definitions sharing one would each read
+  // payloads validated against the other's schema.
+  extensionsIn(extensionSites({ plugins: definition.plugins, actions, resources }))
 
   // A scope naming a plugin that is not installed covers nothing, silently.
   // Far more likely to be a rename or a removal than an intention.

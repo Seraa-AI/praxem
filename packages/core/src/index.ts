@@ -64,6 +64,25 @@ export type {
   StoreFactory,
 } from './plugin'
 
+export {
+  ExtensionError,
+  definePluginExtension,
+  projectExtensions,
+  validateExtensions,
+} from './extension'
+export type {
+  AnyExtension,
+  Extension,
+  ExtensionAttachment,
+  ExtensionDefinition,
+  ExtensionHost,
+  ExtensionProjection,
+  ExtensionTarget,
+  ExtensionTargetOf,
+  JsonValue,
+  ProjectExtensionsOptions,
+} from './extension'
+
 export { defineService } from './service'
 export type { AnyService, Service, ServiceDefinition, ServiceKind, ServiceRecord } from './service'
 
