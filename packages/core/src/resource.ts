@@ -1,4 +1,5 @@
 import type { ActionContext } from './context'
+import type { ExtensionAttachment } from './extension'
 import type { InferOut, StandardSchemaV1 } from './schema'
 
 /** A stable pointer to one entity. The client caches by `${type}:${id}`. */
@@ -70,6 +71,8 @@ export interface ResourceDefinition<
     ids: string[],
     ctx: ActionContext<Facilities>,
   ) => Promise<InferOut<S>[]> | InferOut<S>[]
+  /** Typed metadata from extensions that support `'resource'`. */
+  extensions?: readonly ExtensionAttachment<'resource'>[]
 }
 
 export interface Resource<
@@ -95,6 +98,7 @@ export interface Resource<
   readonly resolve:
     | ((ids: string[], ctx: ActionContext<Facilities>) => Promise<InferOut<S>[]> | InferOut<S>[])
     | undefined
+  readonly extensions: readonly ExtensionAttachment<'resource'>[]
   /** Phantom carrier for the entity type; never populated. */
   readonly _entity: InferOut<S>
 }
@@ -113,6 +117,7 @@ export function defineResource<
     versionOf: versionReader(definition.version),
     list: definition.list,
     resolve: definition.resolve,
+    extensions: definition.extensions ?? [],
   } as Resource<S, K, string, Facilities>
 }
 
