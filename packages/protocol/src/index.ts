@@ -7,6 +7,7 @@ export type {
   MessagePartWire,
   OutboundMessage,
   OutboundPart,
+  CollectionEntryWire,
   ResourceRefWire,
   ResourceVersion,
   ResumeMode,

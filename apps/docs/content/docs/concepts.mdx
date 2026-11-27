@@ -132,3 +132,39 @@ resource({
   },
 })
 ```
+
+## Lists that update without a read
+
+By default a write tells every open list "you changed", and each reader reads it again. That is
+always correct: the read runs as the reader, so each person gets their own scoped list back.
+
+A list whose membership is the same for everyone allowed to watch it can instead be sent the
+entries that joined and left. Open clients apply them, and so does the client that made the call,
+from the action's own response. No read happens.
+
+```ts
+resourceStore('connection', impl, {
+  serves: ConnectionSchema,
+  // Scoped to the one person whose list it is.
+  collections: (row) => [`connections:${orgId}:${userId}`],
+  mergeable: (name) => name.startsWith('connections:'),
+})
+
+resource({
+  schema: ConnectionSchema,
+  resolve: ...,
+  collections: {
+    owns: (name) => name.startsWith('connections:'),
+    // Only that person may watch it, so only they receive its entries.
+    canWatch: ({ name }, ctx) => name === `connections:${ctx.principal.orgId}:${ctx.principal.userId}`,
+  },
+})
+```
+
+Don't mark a shared name such as `connection.list` mergeable. One frame goes to every watcher, and
+it carries the record.
+
+The client appends entries and removes leavers. It reads again instead when it can't place an
+entry correctly: a further page is still unread, or the list is already owed a read. A list kept
+in a particular order needs a read to place new entries. A list that nobody has read yet takes its
+entries from its first read.

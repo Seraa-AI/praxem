@@ -1,5 +1,12 @@
 import { retryableForCode } from '@noda/protocol'
-import type { ErrorCode, ServerFrame, ThreadEvent, Topic, WireError } from '@noda/protocol'
+import type {
+  CollectionEntryWire,
+  ErrorCode,
+  ServerFrame,
+  ThreadEvent,
+  Topic,
+  WireError,
+} from '@noda/protocol'
 import { spreadIf } from './optional'
 import type { Action, ActionEffect } from './action'
 import type { Resource, ResourceListInput, ResourceListResult } from './resource'
@@ -28,6 +35,7 @@ import {
   ChangeSet,
   trackStores,
   type Change,
+  type CollectionEntry,
   type ResourceVersion,
   type StoreRecord,
 } from './store'
@@ -1494,8 +1502,21 @@ export class Runtime {
         },
       }
     }
+    const topic = this.topics.collection(change.collection, change.key)
+    if (change.added || change.removed) {
+      return {
+        topic,
+        frame: {
+          t: 'collection.changed',
+          collection: change.collection,
+          ...spreadIf('key', change.key),
+          ...spreadIf('added', change.added?.map(toEntryWire)),
+          ...spreadIf('removed', change.removed),
+        },
+      }
+    }
     return {
-      topic: this.topics.collection(change.collection, change.key),
+      topic,
       frame: {
         t: 'collection.invalidated',
         collection: change.collection,
@@ -1989,6 +2010,11 @@ async function readable(
   if (!canRead) return [...items]
   const allowed = await Promise.all(items.map((item) => canRead(item, ctx)))
   return items.filter((_, index) => allowed[index])
+}
+
+/** A list entry as it crosses the wire. */
+export function toEntryWire(entry: CollectionEntry): CollectionEntryWire {
+  return { resource: entry.ref, data: entry.data, ...spreadIf('version', entry.version) }
 }
 
 /** A guard saying no, as opposed to a guard failing to answer. */

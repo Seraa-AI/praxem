@@ -33,6 +33,8 @@ export interface BoundStore {
    * list of everything.
    */
   collectionsOf: (entity: unknown) => readonly string[]
+  /** Whether a list's changes travel as entries rather than an invalidation. */
+  mergeable: (collection: string) => boolean
   impl: ResourceStore<any, any, any, any>
 }
 
@@ -73,6 +75,23 @@ export function resourceStore<
      * or reparent invalidates exactly the lists that changed and nothing else.
      */
     collections?: (entity: T) => readonly string[]
+    /**
+     * Lists whose changes are sent as the entries that joined and left, so an
+     * open client updates without reading the list again.
+     *
+     * Only for a list whose membership is the same for everyone allowed to
+     * watch it. A change goes out on the list's topic once, to every watcher,
+     * carrying the record: a list named `connection.list` that holds a
+     * different person's connections for each reader would hand one person's
+     * record to everyone. Scope the name to whoever shares it —
+     * `connections:${orgId}:${userId}` — and have the resource's
+     * `collections.canWatch` admit only them. Anything else stays an
+     * invalidation, which each reader answers with a read of their own.
+     *
+     * Entries are appended, so a list kept in a particular order still needs a
+     * read to place them correctly.
+     */
+    mergeable?: (collection: string) => boolean
   },
 ): BoundResourceStore<T, Query, Create, Patch> {
   const collection = options.collection ?? `${resourceType}.list`
@@ -83,6 +102,7 @@ export function resourceStore<
     collectionsOf: options.collections
       ? (entity) => options.collections!(entity as T)
       : () => [collection],
+    mergeable: options.mergeable ?? (() => false),
     impl,
   }
   return Object.assign(Object.create(impl) as ResourceStore<T, Query, Create, Patch>, {
@@ -122,11 +142,34 @@ export type ResourceVersion = string | number
 export type Change =
   | { kind: 'updated'; ref: ResourceRef; data: unknown; version?: ResourceVersion }
   | { kind: 'deleted'; ref: ResourceRef; version?: ResourceVersion }
-  | { kind: 'collection'; collection: string; key?: string }
+  | {
+      kind: 'collection'
+      collection: string
+      key?: string
+      /**
+       * Who joined, with the records. With `removed`, present only for a
+       * mergeable list; a collection change carrying neither is an
+       * invalidation, and the reader reads again.
+       */
+      added?: CollectionEntry[]
+      removed?: ResourceRef[]
+    }
+
+/** A record joining a list, with the value it joined at. */
+export interface CollectionEntry {
+  ref: ResourceRef
+  data: unknown
+  version?: ResourceVersion
+}
 
 export class ChangeSet {
   private readonly resources = new Map<string, Change>()
   private readonly collections = new Set<string>()
+  /** Membership deltas for mergeable lists, until something invalidates them outright. */
+  private readonly memberships = new Map<
+    string,
+    { added: Map<string, ResourceRef>; removed: Map<string, ResourceRef> }
+  >()
   private readonly listeners = new Set<(change: Change) => void>()
 
   /** Notified when a mutation commits, for `projection: 'on-commit'`. */
@@ -156,21 +199,82 @@ export class ChangeSet {
   }
 
   invalidated(collection: string): void {
+    // An invalidation subsumes any delta: the reader reads the whole list.
+    this.memberships.delete(collection)
     if (this.collections.has(collection)) return
     this.collections.add(collection)
     this.announce({ kind: 'collection', collection })
   }
 
+  /** A record joined a mergeable list. Call after `updated`, which holds its value. */
+  joined(collection: string, ref: ResourceRef): void {
+    if (this.collections.has(collection)) return
+    const delta = this.deltaOf(collection)
+    const key = `${ref.type}:${ref.id}`
+    delta.removed.delete(key)
+    delta.added.set(key, ref)
+    const entry = this.entryOf(ref)
+    if (entry) this.announce({ kind: 'collection', collection, added: [entry] })
+  }
+
+  /** A record left a mergeable list. */
+  left(collection: string, ref: ResourceRef): void {
+    if (this.collections.has(collection)) return
+    const delta = this.deltaOf(collection)
+    const key = `${ref.type}:${ref.id}`
+    // Joined and left within one invocation: nobody outside saw it join.
+    if (!delta.added.delete(key)) delta.removed.set(key, ref)
+    this.announce({ kind: 'collection', collection, removed: [ref] })
+  }
+
   /** Everything the invocation touched, deduplicated by resource. */
   changes(): Change[] {
+    const deltas = [...this.memberships].flatMap(([collection, delta]): Change[] => {
+      // An entry is the record's last value in this invocation; a record that
+      // joined and was then deleted joins nothing.
+      const added = [...delta.added.values()].flatMap((ref) => {
+        const entry = this.entryOf(ref)
+        return entry ? [entry] : []
+      })
+      const removed = [...delta.removed.values()]
+      if (added.length === 0 && removed.length === 0) return []
+      return [
+        {
+          kind: 'collection',
+          collection,
+          ...(added.length > 0 ? { added } : {}),
+          ...(removed.length > 0 ? { removed } : {}),
+        },
+      ]
+    })
     return [
       ...this.resources.values(),
       ...[...this.collections].map((collection): Change => ({ kind: 'collection', collection })),
+      ...deltas,
     ]
   }
 
   get size(): number {
-    return this.resources.size + this.collections.size
+    return this.resources.size + this.collections.size + this.memberships.size
+  }
+
+  private deltaOf(collection: string) {
+    let delta = this.memberships.get(collection)
+    if (!delta) {
+      delta = { added: new Map(), removed: new Map() }
+      this.memberships.set(collection, delta)
+    }
+    return delta
+  }
+
+  private entryOf(ref: ResourceRef): CollectionEntry | undefined {
+    const change = this.resources.get(`${ref.type}:${ref.id}`)
+    if (change?.kind !== 'updated') return undefined
+    return {
+      ref: change.ref,
+      data: change.data,
+      ...(change.version !== undefined ? { version: change.version } : {}),
+    }
   }
 }
 
@@ -211,7 +315,7 @@ function wrap(
   changeSet: ChangeSet,
   versionOf: VersionLookup,
 ): ResourceStore<any, any, any, any> {
-  const { impl, resourceType, collection, collectionsOf, key } = bound
+  const { impl, resourceType, collection, collectionsOf, mergeable, key } = bound
   const keyOf = (entity: unknown): string => String((entity as Record<string, unknown>)[key])
 
   return {
@@ -224,7 +328,11 @@ function wrap(
         entity,
         versionOf(resourceType, entity),
       )
-      for (const name of collectionsOf(entity)) changeSet.invalidated(name)
+      const ref = { type: resourceType, id: keyOf(entity) }
+      for (const name of collectionsOf(entity)) {
+        if (mergeable(name)) changeSet.joined(name, ref)
+        else changeSet.invalidated(name)
+      }
       return entity
     },
     async update(id, patch) {
@@ -232,6 +340,9 @@ function wrap(
       // well as the one it joined. Without the before-state a reparented record
       // silently lingers in its old parent until something else refetches.
       const before = await impl.get(id)
+      // Taken before the write: a store that hands back the same object it
+      // then updates in place would otherwise report no move at all.
+      const left = before ? collectionsOf(before) : []
       const entity = await impl.update(id, patch)
       changeSet.updated(
         { type: resourceType, id: keyOf(entity) },
@@ -239,10 +350,13 @@ function wrap(
         versionOf(resourceType, entity),
       )
 
-      const left = before ? collectionsOf(before) : []
       const joined = collectionsOf(entity)
+      const ref = { type: resourceType, id: keyOf(entity) }
       for (const name of new Set([...left, ...joined])) {
-        if (left.includes(name) !== joined.includes(name)) changeSet.invalidated(name)
+        if (left.includes(name) === joined.includes(name)) continue
+        if (!mergeable(name)) changeSet.invalidated(name)
+        else if (joined.includes(name)) changeSet.joined(name, ref)
+        else changeSet.left(name, ref)
       }
       return entity
     },
@@ -252,8 +366,11 @@ function wrap(
       const before = await impl.get(id)
       await impl.delete(id)
       changeSet.deleted({ type: resourceType, id })
+      // Without the before-state nothing says which lists it was in, so the
+      // base list is read again rather than told something unverified.
       for (const name of before ? collectionsOf(before) : [collection]) {
-        changeSet.invalidated(name)
+        if (before && mergeable(name)) changeSet.left(name, { type: resourceType, id })
+        else changeSet.invalidated(name)
       }
     },
   }
