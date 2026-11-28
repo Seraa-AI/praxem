@@ -13,7 +13,7 @@ import type {
 } from '@noda/core'
 import { spreadIf } from '@noda/core'
 import { defaultTopicScheme, validate } from '@noda/core'
-import { ActionCallError } from './transport'
+import { ActionCallError, ClientResetError } from './transport'
 import type {
   MessagePartWire,
   OutboundMessage,
@@ -305,10 +305,12 @@ export class Client<A extends App<any>> {
               // same intent I sent before" — which only the caller can know.
               requestKey: transportOptions.requestKey ?? this.newRequestKey(),
             })
-            if (this.cache.epoch === epoch) {
-              this.applyChanges(response.changes)
-              this.applyResources(response.resources)
+            if (this.cache.epoch !== epoch) {
+              if (operation) this.cache.removeOverlay(operation)
+              throw new ClientResetError(`"${id}"`)
             }
+            this.applyChanges(response.changes)
+            this.applyResources(response.resources)
             // After the canonical changes, so the record goes straight from the
             // prediction to the server's value without showing the old one.
             if (operation) this.cache.removeOverlay(operation)
@@ -481,7 +483,11 @@ export class Client<A extends App<any>> {
       items: ResourceEntity<ResourcesOf<A>[Type]>[]
       nextCursor?: string
     }> => {
+      const epoch = this.cache.epoch
       const result = await this.options.http.discover(type, 'list', input, options)
+      // As for an action's response: one that lands after `reset` is the
+      // previous principal's, and reaches neither the cache nor the caller.
+      if (this.cache.epoch !== epoch) throw new ClientResetError(`a ${type} list`)
       this.applyResources(result.resources)
       return {
         items: result.items as ResourceEntity<ResourcesOf<A>[Type]>[],
@@ -494,7 +500,9 @@ export class Client<A extends App<any>> {
       ids: string[],
       options: { signal?: AbortSignal } = {},
     ): Promise<ResourceEntity<ResourcesOf<A>[Type]>[]> => {
+      const epoch = this.cache.epoch
       const result = await this.options.http.discover(type, 'resolve', { ids }, options)
+      if (this.cache.epoch !== epoch) throw new ClientResetError(`a ${type} resolve`)
       this.applyResources(result.resources)
       return result.items as ResourceEntity<ResourcesOf<A>[Type]>[]
     },

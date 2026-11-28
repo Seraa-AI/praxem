@@ -141,6 +141,23 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
   }
 }
 
+/**
+ * A response that came back after `client.reset()`.
+ *
+ * It describes the previous principal's data, so it is neither written to the
+ * cache nor handed to the caller: a view awaiting it after a sign-out would
+ * otherwise show what it should no longer see. For a mutation, the server may
+ * have done the work, as the previous principal.
+ */
+export class ClientResetError extends Error {
+  constructor(what: string) {
+    super(
+      `The client was reset while ${what} was in flight; its result belongs to the previous principal.`,
+    )
+    this.name = 'ClientResetError'
+  }
+}
+
 export class ActionCallError extends Error {
   /**
    * What the server says to stop trusting.

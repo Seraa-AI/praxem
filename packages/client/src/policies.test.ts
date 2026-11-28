@@ -1,3 +1,4 @@
+import { ClientResetError } from './transport'
 import { describe, expect, it } from 'vitest'
 import type { ClientFrame, ServerFrame } from '@noda/protocol'
 import { createClient } from './client'
@@ -133,7 +134,8 @@ describe('reset', () => {
     const call = client.actions['notes.get']?.({ id: 'secret' })
     client.reset()
     last().release({ data: note('secret'), resources: [envelope(note('secret'))] })
-    await call
+    // Not handed to the caller either: it is the previous principal's result.
+    await expect(call).rejects.toBeInstanceOf(ClientResetError)
 
     expect(client.resource('note', 'secret').get()).toBeUndefined()
   })
