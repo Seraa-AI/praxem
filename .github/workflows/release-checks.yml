@@ -74,7 +74,9 @@ jobs:
       # package.json — so check those instead.
       - name: Versioned packages stay on the same major
         run: |
-          git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
+          # The checkout is already full; a --depth=1 fetch here would cut the base
+          # back to one commit, leaving no merge base for a branch behind it.
+          git fetch --no-tags origin "${{ github.base_ref }}"
           node -e '
             const { execSync } = require("child_process")
             const fs = require("fs")
