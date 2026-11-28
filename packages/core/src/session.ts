@@ -41,6 +41,9 @@ export interface SessionOptions {
 /** See `SessionOptions.maxFramesInFlight`. */
 export const DEFAULT_MAX_FRAMES_IN_FLIGHT = 256
 
+/** How many events a replay reads at once. */
+const REPLAY_PAGE = 1_000
+
 /** See `SessionOptions.maxHeldFrames`. */
 export const DEFAULT_MAX_HELD_FRAMES = 10_000
 
@@ -438,19 +441,27 @@ export class Session {
     // then reading it again for the part actually being sent.
     const resolution = selectResume({ cursor, ...(await store.describeResume(threadId, cursor)) })
 
-    const entries =
-      resolution.mode === 'none'
-        ? []
-        : await store.readFrom(
-            threadId,
-            resolution.mode === 'offset' ? resolution.after : undefined,
-          )
+    if (resolution.mode === 'none') return { cursor, mode: resolution.mode }
 
-    for (const entry of entries) {
-      this.options.send({ t: 'thread.event', threadId, cursor: entry.cursor, event: entry.event })
+    // A page at a time. Reading a long thread whole held all of it in memory
+    // for every join — a hundred thousand events was about 100 MB per joiner on
+    // Redis, so a reconnect storm on one busy thread could take the process.
+    let after = resolution.mode === 'offset' ? resolution.after : undefined
+    let last = cursor
+    for (;;) {
+      const page = await store.readFrom(threadId, after, REPLAY_PAGE)
+      for (const entry of page) {
+        this.options.send({ t: 'thread.event', threadId, cursor: entry.cursor, event: entry.event })
+      }
+      last = page.at(-1)?.cursor ?? last
+      if (page.length < REPLAY_PAGE || this.closed) break
+      after = last
+      // Between pages, everything else runs: a long replay is not a reason to
+      // hold the loop for every other socket.
+      await new Promise((resolve) => setTimeout(resolve, 0))
     }
 
-    return { cursor: entries.at(-1)?.cursor ?? cursor, mode: resolution.mode }
+    return { cursor: last, mode: resolution.mode }
   }
 
   close(): void {

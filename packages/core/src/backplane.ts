@@ -117,9 +117,22 @@ export function createMemoryThreadStore(): ThreadStore {
         cursorFound: cursor === undefined || log.some((entry) => entry.cursor === cursor),
       }
     },
-    async readFrom(threadId, cursor) {
+    async readFrom(threadId, cursor, limit) {
       const log = logs.get(threadId) ?? []
-      return cursor ? log.filter((entry) => cursorAfter(entry.cursor, cursor)) : [...log]
+      // The log is in cursor order, so where "after this cursor" starts is a
+      // binary search. Filtering the whole log made every page of a replay
+      // cost the whole thread.
+      let start = 0
+      if (cursor) {
+        let high = log.length
+        while (start < high) {
+          const middle = (start + high) >> 1
+          const entry = log[middle]
+          if (entry && cursorAfter(entry.cursor, cursor)) high = middle
+          else start = middle + 1
+        }
+      }
+      return log.slice(start, limit === undefined ? undefined : start + limit)
     },
     async cancellationVersion(threadId) {
       return cancellations.get(threadId) ?? 0
