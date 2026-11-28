@@ -1,0 +1,30 @@
+{
+  "name": "incident-desk",
+  "private": true,
+  "type": "module",
+  "description": "A multi-tenant incident desk: humans and an agent share one model of incidents, plans and approvals.",
+  "scripts": {
+    "dev": "vite --port 3020",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@noda/client": "workspace:*",
+    "@noda/core": "workspace:*",
+    "@noda/node-ws": "workspace:*",
+    "@noda/react": "workspace:*",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "typescript": "^5.7.2",
+    "vite": "^8.3.8",
+    "vitest": "^2.1.8"
+  }
+}
