@@ -1,0 +1,116 @@
+---
+title: Prisma
+description: Stores on Prisma, invocations in one transaction, and conditional updates for conflicts.
+---
+
+Noda does not own your data layer. A store is any object with `get`, `list`, `create`, `update` and
+`delete`; a transaction runner is one function. With Prisma both are short.
+
+This page is written against Prisma 6 and 7. The reference app's Postgres store is
+`apps/todo-start/src/todos/store.ts`.
+
+## A store
+
+```ts
+// src/todos/store.ts
+import { errors, type ResourceStore } from '@noda/core'
+import type { Prisma, PrismaClient } from '../generated/prisma/client'
+import type { Todo } from './schema'
+
+type Db = PrismaClient | Prisma.TransactionClient
+
+export function todoTable(
+  db: Db,
+  orgId: string,
+): ResourceStore<Todo, { status?: Todo['status'] }, { title: string }, Partial<Todo>> {
+  return {
+    // Scoped to the caller's organization in every query, not filtered afterwards.
+    get: (id) => db.todo.findFirst({ where: { id, orgId } }),
+    list: (query) =>
+      db.todo.findMany({ where: { orgId, ...query }, orderBy: { createdAt: 'asc' } }),
+    create: (data) => db.todo.create({ data: { ...data, orgId, status: 'pending', version: 1 } }),
+    update: async (id, patch) => {
+      // updateMany takes a full WHERE; update would only match the unique key.
+      const { count } = await db.todo.updateMany({
+        where: { id, orgId },
+        data: { ...patch, version: { increment: 1 } },
+      })
+      if (count === 0) throw errors.notFound(`No todo ${id}`)
+      return db.todo.findFirstOrThrow({ where: { id, orgId } })
+    },
+    delete: async (id) => {
+      await db.todo.deleteMany({ where: { id, orgId } })
+    },
+  }
+}
+```
+
+A `version` column that every write increments is what lets clients order updates. Name it
+`version` (or `updatedAt`) and Noda reads it; see [Client: Versions](/docs/client#versions).
+
+## One transaction per invocation
+
+The runner wraps the whole action. Every store reads the handle it is given, so all of an action's
+writes commit or roll back together, and nothing is published for writes that rolled back:
+
+```ts
+// src/server/transactions.ts
+import type { TransactionRunner } from '@noda/core'
+import type { Prisma, PrismaClient } from '../generated/prisma/client'
+
+export function prismaTransactions(prisma: PrismaClient): TransactionRunner {
+  return { run: (work) => prisma.$transaction((tx) => work(tx), { timeout: 10_000 }) }
+}
+
+/** The handle is opaque to Noda; this is how a store recognises it without a cast. */
+export function isTransaction(handle: unknown): handle is Prisma.TransactionClient {
+  return typeof handle === 'object' && handle !== null && '$executeRaw' in handle
+}
+```
+
+```ts
+// the plugin: use the invocation's transaction when there is one
+store: () => ({ principal, tx }) => ({
+  todos: resourceStore('todo', todoTable(isTransaction(tx) ? tx : prisma, principal.orgId), {
+    serves: TodoSchema,
+  }),
+}),
+```
+
+```ts
+// the runtime
+createNoda({
+  app,
+  storage: { ...redis(process.env.REDIS_URL), transactions: prismaTransactions(prisma) },
+})
+```
+
+<Callout type="warn">
+  A transaction holds a connection for as long as the action runs. An action that waits on a model
+  or a provider should not run inside one: split it into short actions (start, record the result,
+  fail) that each commit on their own, and let the long wait happen between them. The reference
+  app's `todos.execute` is written that way.
+</Callout>
+
+What one transaction does not cover is stated in [Guarantees](/docs/guarantees): the outbox and the
+built-in idempotency stores do not join it.
+
+## Conflicts are conditional updates
+
+Two people changing the same thing at once is a race a read-then-write cannot see. Put the condition
+in the write, and treat "nothing matched" as the conflict:
+
+```ts
+decide: async (id, { expectedVersion, decision, by }) => {
+  const { count } = await db.approval.updateMany({
+    where: { id, orgId, status: 'pending', version: expectedVersion, expiresAt: { gt: new Date() } },
+    data: { status: decision, decidedBy: by, version: { increment: 1 } },
+  })
+  if (count === 0) throw errors.conflict('The approval changed while you were reviewing it.')
+  return db.approval.findFirstOrThrow({ where: { id, orgId } })
+},
+```
+
+Exactly one of two concurrent decisions matches the `WHERE`. The loser gets `conflict`, and the
+client shows it and asks for a fresh review. The incident desk example (`apps/incident-desk`) does
+the same in memory and lists the full statement in `src/server/db.ts`.

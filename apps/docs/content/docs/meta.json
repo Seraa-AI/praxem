@@ -7,6 +7,9 @@
     "extensions",
     "errors",
     "storage",
+    "hosts",
+    "jobs",
+    "prisma",
     "guarantees"
   ]
 }
