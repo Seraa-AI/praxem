@@ -3,7 +3,15 @@
   "changelog": "@changesets/cli/changelog",
   "commit": false,
   "fixed": [
-    ["@noda/core", "@noda/protocol", "@noda/client", "@noda/react", "@noda/node-ws", "@noda/redis"]
+    [
+      "@noda/core",
+      "@noda/protocol",
+      "@noda/client",
+      "@noda/react",
+      "@noda/node-ws",
+      "@noda/redis",
+      "@noda/nest"
+    ]
   ],
   "linked": [],
   "access": "public",
