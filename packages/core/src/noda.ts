@@ -398,6 +398,8 @@ export function createNoda(options: NodaOptions): Noda {
   const runners = Object.entries(options.app.runners)
 
   const runtime = createRuntime({
+    ...spreadIf('turnLeaseMs', options.turnLeaseMs),
+    ...spreadIf('turnWaitMs', options.turnWaitMs),
     app: options.app,
     backplane: storage.backplane,
     threads: storage.threads,
