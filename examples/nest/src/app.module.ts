@@ -1,0 +1,42 @@
+import { Controller, Get, Inject, Injectable, Module } from '@nestjs/common'
+import { createNotesNoda } from '@noda-examples/notes/server'
+import type { Note } from '@noda-examples/notes/server'
+import type { Noda } from '@noda/core'
+import { NODA, NodaModule } from '@noda/nest'
+
+// Injection tokens are named with @Inject throughout. tsx and vitest compile
+// with esbuild, which does not emit the decorator metadata Nest would
+// otherwise read the constructor's types from.
+
+/** One of your own services, calling a Noda action through the same rules as any caller. */
+@Injectable()
+export class NoteStats {
+  constructor(@Inject(NODA) private readonly noda: Noda) {}
+
+  async summary() {
+    const { output } = await this.noda.runtime.invoke<Note[]>('notes.list', undefined, {
+      principal: { orgId: 'demo', userId: 'demo' },
+    })
+    return { total: output.length, open: output.filter((note) => !note.done).length }
+  }
+}
+
+/** And one of your own controllers, beside Noda's routes. */
+@Controller('stats')
+export class StatsController {
+  constructor(@Inject(NoteStats) private readonly stats: NoteStats) {}
+
+  @Get()
+  get() {
+    return this.stats.summary()
+  }
+}
+
+@Module({
+  // Serves /api and the /_ai socket, starts the runtime with the app and
+  // closes it on shutdown, and exports it as NODA.
+  imports: [NodaModule.forRoot({ noda: createNotesNoda })],
+  controllers: [StatsController],
+  providers: [NoteStats],
+})
+export class AppModule {}

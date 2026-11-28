@@ -1,0 +1,40 @@
+{
+  "name": "example-nest",
+  "private": true,
+  "type": "module",
+  "description": "Noda in a NestJS app: NodaModule serves the API and the socket beside your own controllers.",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "build": "vite build",
+    "start": "NODE_ENV=production tsx src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@nestjs/common": "^12.6.3",
+    "@nestjs/core": "^12.6.3",
+    "@nestjs/platform-express": "^12.6.3",
+    "@noda-examples/notes": "workspace:*",
+    "@noda/core": "workspace:*",
+    "@noda/nest": "workspace:*",
+    "express": "^5.1.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2"
+  },
+  "devDependencies": {
+    "@noda/client": "workspace:*",
+    "@types/express": "^5.0.3",
+    "@types/node": "^22.10.2",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@types/ws": "^8.5.13",
+    "@vitejs/plugin-react": "^6.3.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^8.3.8",
+    "vitest": "^2.1.8",
+    "ws": "^8.18.0"
+  }
+}

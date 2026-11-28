@@ -14,31 +14,138 @@ Any [Standard Schema](https://standardschema.dev) validator works; these example
 A plugin declares resources and actions. An app composes plugins. `createNoda` serves it. The
 app's type is the only contract the client needs.
 
-<include lang="ts" meta='title="server.ts"'>
-  ../../src/examples/server.ts
-</include>
+```ts title="server.ts"
+import {
+  createNoda,
+  defineApp,
+  definePlugin,
+  defineResource,
+  resourceStore,
+  type ResourceStore,
+} from '@noda/core'
+import { redis } from '@noda/redis'
+import { z } from 'zod'
+
+export const TodoSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  done: z.boolean(),
+  updatedAt: z.string(), // read as the version: newer projections replace older ones
+})
+type Todo = z.infer<typeof TodoSchema>
+
+// Your data layer: anything with get / list / create / update / delete. A Map
+// here, so this file runs as it stands; in an app it is your database.
+const rows = new Map<string, Todo>()
+const todoTable: ResourceStore<Todo, void, { title: string }> = {
+  get: async (id) => rows.get(id) ?? null,
+  list: async () => [...rows.values()],
+  create: async ({ title }) => {
+    const todo = {
+      id: crypto.randomUUID(),
+      title,
+      done: false,
+      updatedAt: new Date().toISOString(),
+    }
+    rows.set(todo.id, todo)
+    return todo
+  },
+  update: async (id, patch) => {
+    const current = rows.get(id)
+    if (!current) throw new Error(`No todo ${id}`)
+    const next = { ...current, ...patch, updatedAt: new Date().toISOString() }
+    rows.set(id, next)
+    return next
+  },
+  delete: async (id) => void rows.delete(id),
+}
+
+const todos = definePlugin({
+  id: 'todos',
+  store: () => () => ({ todos: resourceStore('todo', todoTable, { serves: TodoSchema }) }),
+  resources: { todo: defineResource({ schema: TodoSchema }) },
+  actions: (action) => ({
+    list: action({
+      effect: 'read',
+      output: z.array(TodoSchema),
+      returns: 'todo',
+      execute: (_input, ctx) => ctx.store.todos.list(),
+    }),
+    create: action({
+      describe: 'Add a todo.',
+      input: z.object({ title: z.string().min(1) }),
+      output: TodoSchema,
+      execute: (input, ctx) => ctx.store.todos.create(input),
+    }),
+  }),
+})
+
+export const app = defineApp({ plugins: [todos] })
+export type App = typeof app
+
+// `null` is in memory and says so at boot; a URL is Redis.
+export const noda = createNoda({ app, storage: redis(process.env.REDIS_URL ?? null) })
+
+// Mount `noda.routes.GET` / `noda.routes.POST` under `/api` in your framework,
+// and attach the socket upgrade to your Node server:
+//   attachNodeSockets(noda).attach(server)   // from @noda/node-ws
+```
 
 `null` storage is in memory and says so at boot; a URL is Redis. There is no third state where half
 of it is durable.
 
 ## The client
 
-<include lang="tsx" meta='title="client.tsx"'>
-  ../../src/examples/client.tsx
-</include>
+```tsx title="client.tsx"
+import { createClient, httpTransport, websocketTransport } from '@noda/client'
+import { createNodaHooks, NodaProvider } from '@noda/react'
+import { TodoSchema, type App } from './server'
+
+export const client = createClient<App>({
+  http: httpTransport('/api'),
+  realtime: websocketTransport('/_ai'),
+  // Projections are validated: a partial payload never overwrites a full record.
+  resources: { todo: TodoSchema },
+})
+
+const { useAction, useCollection } = createNodaHooks<App>()
+
+function Todos() {
+  // The element type is inferred from what `todos.list` returns. The name is the
+  // list the store invalidates on a write — `todo.list` unless it says otherwise.
+  const todos = useCollection('todo.list', { action: 'todos.list' })
+  const create = useAction('todos.create')
+
+  return (
+    <ul>
+      {todos.data?.map((todo) => (
+        <li key={todo.id}>{todo.title}</li>
+      ))}
+      <li>
+        <button onClick={() => void create.run({ title: 'Buy milk' })}>Add</button>
+      </li>
+    </ul>
+  )
+}
+
+export function Root() {
+  return (
+    <NodaProvider client={client}>
+      <Todos />
+    </NodaProvider>
+  )
+}
+```
 
 `import type { App }` is a type-only import, so no server code reaches the browser bundle. Every
 action and resource the client offers is inferred from it.
 
-<Callout>
-  Both files are type-checked with this site, against the packages in the repository, so the code on
-  this page always compiles.
-</Callout>
-
 ## Running it
 
-Mount `noda.routes.GET` and `noda.routes.POST` under `/api` in your framework, and attach the
-socket upgrade to your Node server with `attachNodeSockets(noda).attach(server)` from
-`@noda/node-ws`. The reference app,
-[`apps/todo-start`](https://github.com/Seraa-AI/noda/tree/main/apps/todo-start), does both on
-TanStack Start.
+Mount `noda.routes.GET` and `noda.routes.POST` under `/api`, and take the socket upgrade for `/_ai`.
+[Hosts](/docs/hosts) shows both for Vite, Express, NestJS, TanStack Start and any Node server.
+
+Each host has a runnable example in
+[`examples/`](https://github.com/Seraa-AI/noda/tree/main/examples): the same notes app, served by
+`vite-react`, `express`, `nest` and `tanstack-start`, each compiled and tested with the repository.
+Start from the one that matches your stack.
