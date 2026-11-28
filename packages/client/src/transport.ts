@@ -1,4 +1,4 @@
-import type { ResourceEnvelope, WireChange } from '@noda/core'
+import type { ActionManifestEntry, ResourceEnvelope, WireChange } from '@noda/core'
 import { spreadIf } from '@noda/core'
 import type { ClientFrame, ServerFrame, Topic, WireError } from '@noda/protocol'
 import { decodeServerFrame, encodeFrame } from '@noda/protocol'
@@ -17,6 +17,12 @@ export interface HttpTransport {
     body: unknown,
     options?: { signal?: AbortSignal },
   ): Promise<DiscoveryResponse>
+  /**
+   * The actions this caller may invoke, as the server's guards answer it.
+   * Optional, so a transport written before it existed still type-checks;
+   * `client.manifest()` says plainly when it is missing.
+   */
+  manifest?(options?: { signal?: AbortSignal }): Promise<ActionManifestEntry[]>
 }
 
 export interface DiscoveryResponse {
@@ -85,6 +91,19 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
         ...spreadIf('changes', body.changes),
         ...spreadIf('resources', body.resources),
       }
+    },
+
+    async manifest(callOptions = {}) {
+      const response = await doFetch(`${baseUrl}/actions`, {
+        headers: headers(),
+        ...spreadIf('signal', callOptions.signal),
+      })
+      if (!response.ok) {
+        throw new ActionCallError('internal', `Reading the manifest failed (${response.status})`)
+      }
+      const body: unknown = await response.json()
+      if (!isManifest(body)) throw new ActionCallError('internal', 'The manifest is malformed')
+      return body.actions
     },
 
     async discover(type, operation, body, callOptions = {}) {
@@ -440,4 +459,21 @@ export class TopicManager {
   get topics(): Topic[] {
     return [...this.counts.keys()]
   }
+}
+
+function isManifest(value: unknown): value is { actions: ActionManifestEntry[] } {
+  if (typeof value !== 'object' || value === null || !('actions' in value)) return false
+  const actions = value.actions
+  return (
+    Array.isArray(actions) &&
+    actions.every(
+      (entry: unknown) =>
+        typeof entry === 'object' &&
+        entry !== null &&
+        'id' in entry &&
+        typeof entry.id === 'string' &&
+        'effect' in entry &&
+        typeof entry.effect === 'string',
+    )
+  )
 }

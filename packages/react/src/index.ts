@@ -6,6 +6,7 @@ export type { NodaProviderProps } from './provider'
 
 export {
   useAction,
+  useCan,
   useCollection,
   useConnection,
   useResource,

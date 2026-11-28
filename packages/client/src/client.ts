@@ -1,4 +1,5 @@
 import type {
+  ActionManifestEntry,
   ResourceEnvelope,
   ResourceListInput,
   WireChange,
@@ -221,6 +222,10 @@ export class Client<A extends App<any>> {
    */
   private readonly replaying = new Map<string, Array<{ event: ThreadEvent; cursor?: string }>>()
   private readonly threadListeners = new Map<string, Set<(state: ThreadState) => void>>()
+  /** This principal's manifest, read once. Dropped by `reset`, with the principal. */
+  private manifestRead: Promise<ActionManifestEntry[]> | undefined
+  private manifestGeneration = 0
+  private readonly manifestListeners = new Set<() => void>()
   private localMessages = 0
   private readonly eventListeners = new Map<
     string,
@@ -652,6 +657,10 @@ export class Client<A extends App<any>> {
    * and read again.
    */
   reset(): void {
+    // What the previous principal could call says nothing about the next one.
+    this.manifestRead = undefined
+    this.manifestGeneration += 1
+    for (const listener of [...this.manifestListeners]) listener()
     this.cache.reset()
     this.collectionReads.clear()
     this.topicManager?.forgetCursors()
@@ -662,6 +671,46 @@ export class Client<A extends App<any>> {
       for (const listener of this.threadListeners.get(threadId) ?? []) listener(emptyThreadState())
     }
     this.options.realtime?.reconnect?.()
+  }
+
+  /**
+   * The actions this caller may invoke: the server's guards' answer, read once
+   * per principal and shared by every caller until `reset`.
+   *
+   * For deciding what to show. It can go stale (a role changes, a share is
+   * revoked) and the server decides again on every call, so a stale yes costs
+   * a refused call, never one that should not have run.
+   */
+  manifest(): Promise<readonly ActionManifestEntry[]> {
+    const transport = this.options.http
+    if (!transport.manifest) {
+      return Promise.reject(new Error('This HTTP transport cannot read the manifest.'))
+    }
+    if (this.manifestRead) return this.manifestRead
+
+    const generation = this.manifestGeneration
+    const read = transport.manifest()
+    this.manifestRead = read
+    // A failed read is not remembered, so the next ask tries again. Nor is
+    // one that finishes after a `reset`: it describes the previous principal.
+    read.catch(() => {
+      if (this.manifestRead === read) this.manifestRead = undefined
+    })
+    return read.then((actions) => {
+      if (generation !== this.manifestGeneration) return this.manifest()
+      return actions
+    })
+  }
+
+  /** Whether this caller may invoke the action, by the manifest. See `manifest`. */
+  async can(actionId: keyof ActionsOf<A> & string): Promise<boolean> {
+    return (await this.manifest()).some((action) => action.id === actionId)
+  }
+
+  /** Called when what `manifest` returns may have changed: after `reset`. */
+  onManifestChange(listener: () => void): () => void {
+    this.manifestListeners.add(listener)
+    return () => void this.manifestListeners.delete(listener)
   }
 
   thread(threadId: string): ThreadHandle {

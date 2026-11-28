@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { lists, type Approval, type Plan } from '../../domain/schema'
-import { useAction, useCollection, useResourceState } from '../client'
-import { useCapability, useViewer } from '../session'
+import { useAction, useCan, useCollection, useResourceState } from '../client'
+import { useViewer } from '../session'
 import { personName } from './people'
 
 /**
@@ -51,7 +51,8 @@ function LoadedApprovalReview(props: {
   const { approval, stale, refusal, onRefusal } = props
   const plan = useResourceState({ type: 'plan', id: approval.planVersionId, resolve: true })
   const viewer = useViewer()
-  const mayDecide = useCapability('remediation.decide')
+  // The guards' answer, by the manifest: whether to show the decision at all.
+  const mayDecide = useCan('remediation.decide')
   const decide = useAction('remediation.decide')
   const revoke = useAction('remediation.revoke')
   const [reviewed, setReviewed] = useState<Reviewed | undefined>(undefined)
