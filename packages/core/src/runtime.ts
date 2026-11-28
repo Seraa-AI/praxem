@@ -2193,11 +2193,11 @@ async function requestIdentityOf(
   actionId: string,
   requestKey: string,
 ): Promise<RequestIdentity> {
-  const subject = principal.userId ?? '-'
-  const claimKey = `${principal.orgId}:${subject}:${actionId}:${requestKey}`
-  // The external identity is a new contract, so it can use an unambiguous
-  // encoding without changing the keys of outcomes already retained by an
-  // existing idempotency store during a rolling deploy.
+  // One encoding for both keys, and an unambiguous one. Joining the parts with
+  // a separator let identities run together: org `a:b` with user `c` claimed
+  // the same key as org `a` with user `b:c`, and the second principal was
+  // handed the first one's retained outcome. A missing user is `null`, not a
+  // placeholder some user could also be named.
   const identity = JSON.stringify([principal.orgId, principal.userId ?? null, actionId, requestKey])
   const digest = await globalThis.crypto.subtle.digest(
     'SHA-256',
@@ -2207,5 +2207,8 @@ async function requestIdentityOf(
     byte.toString(16).padStart(2, '0'),
   ).join('')
 
-  return { requestKey, claimKey, idempotencyKey: `noda_${hash}` }
+  // Versioned, so a later change of encoding can never meet a key retained
+  // under this one. Outcomes retained under the old, ambiguous keys are not
+  // consulted; they expire with the store's TTL.
+  return { requestKey, claimKey: `v2:${hash}`, idempotencyKey: `noda_${hash}` }
 }
