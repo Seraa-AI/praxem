@@ -3,17 +3,18 @@
 import type { CollectionSource, OptimisticView } from '@noda/client'
 import type { ActionInputOf, ActionOutputOf, App, ResourceEntity } from '@noda/core'
 import {
+  type Selection,
   type UseCollectionOptions,
   useAction as useActionBase,
-  useCollection as useCollectionBase,
-  useResource as useResourceBase,
-  useResourceState as useResourceStateBase,
+  useCollectionSelection,
+  useResourceSelection,
   useThread,
   useConnection,
   type UseActionResult,
   type UseCollectionResult,
   type UseResourceInput,
   type UseResourceResult,
+  type UseSelectedCollectionResult,
   type UseThreadResult,
 } from './hooks'
 import { useNodaClient, type NodaProviderProps } from './provider'
@@ -60,6 +61,73 @@ type CollectionItem<A, K extends keyof ActionsOf<A>> = CollectionItemOf<
  * tenants, an admin surface, a test harness) and a global registration cannot.
  */
 export function createNodaHooks<A extends App<any>>() {
+  type Entity<Type extends keyof ResourcesOf<A>> = ResourceEntity<ResourcesOf<A>[Type]>
+  type Source<K extends CollectionActionsOf<A>> = Omit<
+    CollectionSource<CollectionItem<A, K>>,
+    'action' | 'input'
+  > & {
+    action: K
+    input?: ActionInputOf<ActionsOf<A>[K]>
+  }
+
+  /**
+   * One record, live. Pass `select` to read part of it and render only when
+   * that part changes:
+   *
+   * ```ts
+   * const title = useResource({ type: 'todo', id, select: (todo) => todo.title })
+   * ```
+   */
+  function useResource<Type extends keyof ResourcesOf<A> & string>(
+    input: UseResourceInput<A, Type>,
+  ): Entity<Type> | undefined
+  function useResource<Type extends keyof ResourcesOf<A> & string, S>(
+    input: UseResourceInput<A, Type> & Selection<Entity<Type>, S>,
+  ): S | undefined
+  function useResource<Type extends keyof ResourcesOf<A> & string>(
+    input: UseResourceInput<A, Type> & Partial<Selection<Entity<Type>, unknown>>,
+  ): unknown {
+    return useResourceSelection<A, Type>(input).data
+  }
+
+  /** `useResource`, with loading, missing and failed told apart. Takes `select` too. */
+  function useResourceState<Type extends keyof ResourcesOf<A> & string>(
+    input: UseResourceInput<A, Type>,
+  ): UseResourceResult<Entity<Type>>
+  function useResourceState<Type extends keyof ResourcesOf<A> & string, S>(
+    input: UseResourceInput<A, Type> & Selection<Entity<Type>, S>,
+  ): UseResourceResult<S>
+  function useResourceState<Type extends keyof ResourcesOf<A> & string>(
+    input: UseResourceInput<A, Type> & Partial<Selection<Entity<Type>, unknown>>,
+  ): UseResourceResult<unknown> {
+    return useResourceSelection<A, Type>(input)
+  }
+
+  /**
+   * A collection read from one of this app's actions. The entry type comes from
+   * the action — its output is `Item[]`, or `{ items: Item[] }` for a
+   * paginated one — and `input` is checked against the action's input. Pass
+   * `select` to render a derived view (a count, a filter, one entry) only when
+   * that view changes.
+   */
+  function useCollection<K extends CollectionActionsOf<A>>(
+    name: string,
+    source: Source<K>,
+    options?: UseCollectionOptions,
+  ): UseCollectionResult<CollectionItem<A, K>>
+  function useCollection<K extends CollectionActionsOf<A>, S>(
+    name: string,
+    source: Source<K>,
+    options: UseCollectionOptions & Selection<CollectionItem<A, K>[], S>,
+  ): UseSelectedCollectionResult<S>
+  function useCollection<K extends CollectionActionsOf<A>>(
+    name: string,
+    source: Source<K>,
+    options?: UseCollectionOptions & Partial<Selection<CollectionItem<A, K>[], unknown>>,
+  ): UseSelectedCollectionResult<unknown> {
+    return useCollectionSelection<CollectionItem<A, K>>(name, source, options)
+  }
+
   return {
     /** The client itself, typed to this app. */
     useNodaClient: () => useNodaClient<A>(),
@@ -72,36 +140,9 @@ export function createNodaHooks<A extends App<any>>() {
       OptimisticView<A>
     > => useActionBase<A, K>(actionId),
 
-    useResource: <Type extends keyof ResourcesOf<A> & string>(input: {
-      type: Type
-      id: string | undefined
-      load?: (
-        client: ReturnType<typeof useNodaClient<A>>,
-      ) => Promise<ResourceEntity<ResourcesOf<A>[Type]>>
-      /** Hydrate through discovery when the cache has never seen this record. */
-      resolve?: boolean
-    }): ResourceEntity<ResourcesOf<A>[Type]> | undefined => useResourceBase<A, Type>(input),
-
-    /** `useResource`, with loading, missing and failed told apart. */
-    useResourceState: <Type extends keyof ResourcesOf<A> & string>(
-      input: UseResourceInput<A, Type>,
-    ): UseResourceResult<ResourceEntity<ResourcesOf<A>[Type]>> =>
-      useResourceStateBase<A, Type>(input),
-
-    /**
-     * A collection read from one of this app's actions. The entry type comes from
-     * the action — its output is `Item[]`, or `{ items: Item[] }` for a
-     * paginated one — and `input` is checked against the action's input.
-     */
-    useCollection: <K extends CollectionActionsOf<A>>(
-      name: string,
-      source: Omit<CollectionSource<CollectionItem<A, K>>, 'action' | 'input'> & {
-        action: K
-        input?: ActionInputOf<ActionsOf<A>[K]>
-      },
-      options?: UseCollectionOptions,
-    ): UseCollectionResult<CollectionItem<A, K>> =>
-      useCollectionBase<CollectionItem<A, K>>(name, source, options),
+    useResource,
+    useResourceState,
+    useCollection,
 
     useThread: (input: { id: string | undefined }): UseThreadResult => useThread(input),
 

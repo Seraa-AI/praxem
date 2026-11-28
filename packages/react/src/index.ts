@@ -14,14 +14,19 @@ export {
 } from './hooks'
 export type {
   FetchPolicy,
+  Selection,
   ThreadStatus,
   UseActionResult,
   UseCollectionOptions,
   UseCollectionResult,
   UseResourceInput,
   UseResourceResult,
+  UseSelectedCollectionResult,
   UseThreadResult,
 } from './hooks'
+
+export { shallowEqual } from './select'
+export type { Equality } from './select'
 
 export { PartRenderer, definePartRenderers } from './parts'
 export { ThreadView } from './thread-view'

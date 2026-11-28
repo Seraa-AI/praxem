@@ -12,6 +12,7 @@ import type { ActionInputOf, ActionOutputOf, App, ResourceEntity } from '@noda/c
 import type { OutboundMessage } from '@noda/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useNodaClient } from './provider'
+import { shallowEqual, useSelected, type Equality } from './select'
 
 type AppTypes<A> = A extends App<any> ? A['_types'] : never
 type ActionsOf<A> = AppTypes<A>['actions']
@@ -33,6 +34,20 @@ export interface UseResourceInput<A extends App<any>, Type extends keyof Resourc
    * `resources.resolve` works for any resource that implements it.
    */
   resolve?: boolean
+}
+
+/**
+ * Read part of a value, and render only when that part changes.
+ *
+ * A component showing a record's title has no reason to render when its status
+ * moves. `select` picks what it reads; the component renders when the picked
+ * value changes, judged by `equal` — shallow by default, so a selection like
+ * `({ title, status })` or `items.filter(...)` is compared by its members, not
+ * by the fresh container the selector built around them.
+ */
+export interface Selection<T, S> {
+  select: (value: T) => S
+  equal?: Equality<S>
 }
 
 /**
@@ -62,7 +77,25 @@ export interface UseResourceResult<T> {
  */
 export function useResourceState<A extends App<any>, Type extends keyof ResourcesOf<A> & string>(
   input: UseResourceInput<A, Type>,
-): UseResourceResult<ResourceEntity<ResourcesOf<A>[Type]>> {
+): UseResourceResult<ResourceEntity<ResourcesOf<A>[Type]>>
+export function useResourceState<A extends App<any>, Type extends keyof ResourcesOf<A> & string, S>(
+  input: UseResourceInput<A, Type> & Selection<ResourceEntity<ResourcesOf<A>[Type]>, S>,
+): UseResourceResult<S>
+export function useResourceState<A extends App<any>, Type extends keyof ResourcesOf<A> & string>(
+  input: UseResourceInput<A, Type> &
+    Partial<Selection<ResourceEntity<ResourcesOf<A>[Type]>, unknown>>,
+): UseResourceResult<unknown> {
+  return useResourceSelection<A, Type>(input)
+}
+
+/** The one implementation behind every typed and untyped resource hook. */
+export function useResourceSelection<
+  A extends App<any>,
+  Type extends keyof ResourcesOf<A> & string,
+>(
+  input: UseResourceInput<A, Type> &
+    Partial<Selection<ResourceEntity<ResourcesOf<A>[Type]>, unknown>>,
+): UseResourceResult<unknown> {
   const client = useNodaClient<A>()
   const { type, id, load, resolve } = input
   const handle = useMemo(() => (id ? client.resource(type, id) : undefined), [client, type, id])
@@ -72,10 +105,21 @@ export function useResourceState<A extends App<any>, Type extends keyof Resource
     [handle],
   )
 
-  const entity = useSyncExternalStore(
+  // What the component reads, re-rendering only when that changes.
+  const pick = input.select
+  const data = useSelected(
     subscribe,
     () => handle?.get(),
-    () => handle?.get(),
+    (entity) => (entity === undefined ? undefined : pick ? pick(entity) : entity),
+    input.equal ?? shallowEqual,
+  )
+  // Whether there is a record at all, which is what loading depends on. Kept
+  // apart from the selection, so a selected field that is legitimately
+  // undefined does not read as a missing record.
+  const entity = useSyncExternalStore(
+    subscribe,
+    () => handle?.get() !== undefined,
+    () => handle?.get() !== undefined,
   )
 
   // Separate from the value, because the value does not change when the server
@@ -137,10 +181,10 @@ export function useResourceState<A extends App<any>, Type extends keyof Resource
     )
   }, [client, handle, type, id, entity, stale, resolve, missing])
 
-  const isMissing = entity === undefined && id !== undefined && missing === id
+  const isMissing = !entity && id !== undefined && missing === id
   return {
-    data: entity,
-    isLoading: entity === undefined && reading,
+    data,
+    isLoading: !entity && reading,
     isMissing,
     error,
     isStale: stale,
@@ -150,8 +194,15 @@ export function useResourceState<A extends App<any>, Type extends keyof Resource
 /** One canonical entity, live. `useResourceState` for loading, missing and failed. */
 export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A> & string>(
   input: UseResourceInput<A, Type>,
-): ResourceEntity<ResourcesOf<A>[Type]> | undefined {
-  return useResourceState<A, Type>(input).data
+): ResourceEntity<ResourcesOf<A>[Type]> | undefined
+export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A> & string, S>(
+  input: UseResourceInput<A, Type> & Selection<ResourceEntity<ResourcesOf<A>[Type]>, S>,
+): S | undefined
+export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A> & string>(
+  input: UseResourceInput<A, Type> &
+    Partial<Selection<ResourceEntity<ResourcesOf<A>[Type]>, unknown>>,
+): unknown {
+  return useResourceSelection<A, Type>(input).data
 }
 
 export interface UseCollectionResult<T> {
@@ -196,6 +247,11 @@ export interface UseCollectionOptions {
   fetchPolicy?: FetchPolicy
 }
 
+/** A collection read through a selector: what it renders, not the whole list. */
+export type UseSelectedCollectionResult<S> = Omit<UseCollectionResult<never>, 'data'> & {
+  data: S | undefined
+}
+
 /**
  * A collection resolves over HTTP and refetches when the server says its
  * membership changed. No magical query dependency system in v1 (idea doc §38).
@@ -203,8 +259,27 @@ export interface UseCollectionOptions {
 export function useCollection<T>(
   name: string,
   source: CollectionSource<T>,
-  options: UseCollectionOptions = {},
-): UseCollectionResult<T> {
+  options?: UseCollectionOptions,
+): UseCollectionResult<T>
+export function useCollection<T, S>(
+  name: string,
+  source: CollectionSource<T>,
+  options: UseCollectionOptions & Selection<T[], S>,
+): UseSelectedCollectionResult<S>
+export function useCollection<T>(
+  name: string,
+  source: CollectionSource<T>,
+  options: UseCollectionOptions & Partial<Selection<T[], unknown>> = {},
+): UseSelectedCollectionResult<unknown> {
+  return useCollectionSelection(name, source, options)
+}
+
+/** The one implementation behind every typed and untyped collection hook. */
+export function useCollectionSelection<T>(
+  name: string,
+  source: CollectionSource<T>,
+  options: UseCollectionOptions & Partial<Selection<T[], unknown>> = {},
+): UseSelectedCollectionResult<unknown> {
   const client = useNodaClient()
   const sourceRef = useRef(source)
   sourceRef.current = source
@@ -243,10 +318,12 @@ export function useCollection<T>(
     (onChange: () => void) => handle.subscribe(() => onChange()),
     [handle],
   )
-  const data = useSyncExternalStore(
+  const pick = options.select
+  const data = useSelected(
     subscribe,
     () => handle.get(),
-    () => handle.get(),
+    (items) => (items === undefined ? undefined : pick ? pick(items) : items),
+    options.equal ?? shallowEqual,
   )
   const isStale = useSyncExternalStore(
     subscribe,
@@ -283,7 +360,7 @@ export function useCollection<T>(
     isStale,
     isLoading,
     // Data on screen with a read in flight behind it.
-    isPending: data !== undefined && (isLoading || isStale),
+    isPending: handle.get() !== undefined && (isLoading || isStale),
     error,
     refetch,
     fetchMore,
