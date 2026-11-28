@@ -1,4 +1,5 @@
 import type { Server } from 'node:http'
+import { httpTransport } from '@noda/client'
 import { createNoda, defineApp, definePlugin, memoryStorage, silentSink } from '@noda/core'
 import express from 'express'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -13,6 +14,7 @@ function runtime() {
         definePlugin({
           id: 'notes',
           actions: (action) => ({
+            count: action({ effect: 'read', output: z.number(), execute: () => 3 }),
             echo: action({
               input: z.object({ text: z.string() }),
               output: z.string(),
@@ -73,6 +75,19 @@ describe('nodaExpress', () => {
     const { origin } = await listen(app)
 
     expect(await echo(origin)).toMatchObject({ data: 'hello' })
+  })
+
+  it('serves an action with no input after express.json(), as the client calls it', async () => {
+    const api = nodaExpress(runtime())
+    const app = express()
+    // Strict by default: a top-level `null` body is refused before Noda sees it.
+    app.use(express.json())
+    app.use(api.prefix, api.routes)
+    const { origin } = await listen(app)
+
+    const http = httpTransport(`${origin}/api`)
+    expect(await http.call('notes.count', undefined)).toMatchObject({ data: 3 })
+    expect(await http.call('notes.echo', { text: 'hi' })).toMatchObject({ data: 'hi' })
   })
 
   it('takes the socket upgrade, and closes the runtime with the server', async () => {
