@@ -1,6 +1,7 @@
 import 'reflect-metadata'
 import type { INestApplication } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
+import { httpTransport } from '@noda/client'
 import {
   createNoda,
   defineApp,
@@ -21,6 +22,7 @@ function runtime() {
         definePlugin({
           id: 'notes',
           actions: (action) => ({
+            count: action({ effect: 'read', output: z.number(), execute: () => 3 }),
             echo: action({
               input: z.object({ text: z.string() }),
               output: z.string(),
@@ -60,6 +62,12 @@ describe('NodaModule', () => {
       body: JSON.stringify({ text: 'hello' }),
     })
     expect(await response.json()).toMatchObject({ data: 'hello' })
+  })
+
+  it("serves an action with no input behind Nest's parser, as the client calls it", async () => {
+    const { origin } = await boot(runtime())
+    const http = httpTransport(`${origin}/api`)
+    expect(await http.call('notes.count', undefined)).toMatchObject({ data: 3 })
   })
 
   it("leaves every other path to Nest's own routing", async () => {
