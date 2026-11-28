@@ -1,5 +1,7 @@
 export { createNodeMiddleware, sendWebResponse, toWebRequest } from './http'
 export type { NodeRequestOptions } from './http'
+export { nodaExpress } from './express'
+export type { NodaExpress, NodaExpressOptions } from './express'
 
 import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'

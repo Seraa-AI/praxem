@@ -1,7 +1,7 @@
 {
   "name": "@noda/node-ws",
   "version": "0.0.0",
-  "description": "Node ws adapter: /_ai upgrade handling and socket sessions.",
+  "description": "Node hosts for Noda: the /_ai socket upgrade, Connect/Express middleware, and request conversion.",
   "keywords": [
     "noda",
     "websocket",
@@ -47,8 +47,10 @@
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@types/express": "^5.0.3",
     "@types/node": "^22.10.2",
     "@types/ws": "^8.5.13",
+    "express": "^5.1.0",
     "tsup": "^8.5.0",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8",
