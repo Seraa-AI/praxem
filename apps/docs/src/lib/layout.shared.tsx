@@ -1,9 +1,10 @@
 import type { BaseLayoutProps } from 'fumadocs-ui/layouts/shared'
-import { appName, gitConfig } from './shared'
+import { Wordmark } from '@/components/wordmark'
+import { gitConfig } from './shared'
 
 export function baseOptions(): BaseLayoutProps {
   return {
-    nav: { title: appName },
+    nav: { title: <Wordmark className="text-[0.9375rem]" /> },
     githubUrl: `https://github.com/${gitConfig.user}/${gitConfig.repo}`,
   }
 }
