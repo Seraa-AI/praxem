@@ -26,7 +26,10 @@ await noda.startCombined()
 api.attach(app.listen(3000)) // the socket upgrade; closes Noda with the server
 ```
 
-It works after `express.json()` and other body parsers: a body they already parsed is used as it is.
+It works after `express.json()` and other body parsers: a body they already parsed is used as it is,
+and `@noda/client` sends no body at all for an action without input, which a strict JSON parser
+would otherwise refuse as a top-level `null`. A caller of your own should do the same: no body, or a
+JSON object, never a bare `null`.
 `api.routes` is ordinary `(req, res, next)` middleware, so Connect, Polka and similar hosts take it
 too. For any other Node server, `createNodeMiddleware(noda.handler, { prefix })` and
 `attachNodeSockets(noda).attach(server)` are the two pieces it combines.

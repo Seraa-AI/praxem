@@ -258,6 +258,9 @@ importers:
       '@nestjs/platform-express':
         specifier: ^12.6.3
         version: 12.6.3(@nestjs/common@12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.6.3)(rxjs@7.8.2)
+      '@noda/client':
+        specifier: workspace:*
+        version: link:../client
       '@types/node':
         specifier: ^22.10.2
         version: 22.20.1
@@ -298,6 +301,9 @@ importers:
         specifier: ^8.18.0
         version: 8.21.3
     devDependencies:
+      '@noda/client':
+        specifier: workspace:*
+        version: link:../client
       '@types/express':
         specifier: ^5.0.3
         version: 5.0.6
