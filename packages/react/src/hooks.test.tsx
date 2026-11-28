@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { createClient } from '@noda/client'
 import type { ActionResponse, Client, HttpTransport } from '@noda/client'
 import type { App } from '@noda/core'
-import { useAction, useCollection, useResource } from './hooks'
+import { useAction, useCollection, useResource, useResourceState } from './hooks'
 import { NodaProvider } from './provider'
 
 interface Note {
@@ -168,6 +168,69 @@ describe('useResource', () => {
     version = 3
     act(() => client.cache.invalidateEntity({ type: 'note', id: '1' }))
     await waitFor(() => expect(calls).toHaveLength(3))
+  })
+})
+
+describe('useResourceState', () => {
+  /** Discovery that answers from a function, counting calls. */
+  function discovering(
+    answer: () => Promise<{ items: unknown[]; resources?: ReturnType<typeof envelope>[] }>,
+  ) {
+    let reads = 0
+    const http: HttpTransport = {
+      call: async () => ({ data: null }),
+      discover: async () => {
+        reads++
+        return answer()
+      },
+    }
+    return { client: createClient<App>({ http }), reads: () => reads }
+  }
+
+  it('is loading, then has the record', async () => {
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const { client } = discovering(async () => {
+      await gate
+      return { items: [note('1')], resources: [envelope(note('1'))] }
+    })
+    const { result } = renderHook(
+      () => useResourceState<App, 'note'>({ type: 'note', id: '1', resolve: true }),
+      { wrapper: wrapperFor(client) },
+    )
+
+    await waitFor(() => expect(result.current.isLoading).toBe(true))
+    expect(result.current).toMatchObject({ data: undefined, isMissing: false, error: undefined })
+
+    act(() => release())
+    await waitFor(() => expect(result.current.data).toEqual(note('1')))
+    expect(result.current).toMatchObject({ isLoading: false, isMissing: false })
+  })
+
+  it('is missing when the read found nothing, and does not read again in a loop', async () => {
+    const { client, reads } = discovering(async () => ({ items: [], resources: [] }))
+    const { result } = renderHook(
+      () => useResourceState<App, 'note'>({ type: 'note', id: 'gone', resolve: true }),
+      { wrapper: wrapperFor(client) },
+    )
+
+    await waitFor(() => expect(result.current.isMissing).toBe(true))
+    expect(result.current).toMatchObject({ data: undefined, isLoading: false, error: undefined })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(reads()).toBe(1)
+  })
+
+  it('reports a failed read as an error, not as missing', async () => {
+    const { client } = discovering(async () => {
+      throw new Error('network down')
+    })
+    const { result } = renderHook(
+      () => useResourceState<App, 'note'>({ type: 'note', id: '1', resolve: true }),
+      { wrapper: wrapperFor(client) },
+    )
+
+    await waitFor(() => expect(result.current.error?.message).toBe('network down'))
+    expect(result.current).toMatchObject({ data: undefined, isLoading: false, isMissing: false })
   })
 })
 

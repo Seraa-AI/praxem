@@ -117,3 +117,20 @@ Call `client.reset()` when the user signs out or switches organization. It empti
 state and resume cursors; discards any response that left before it, which would otherwise write the
 previous principal's records into the new cache; and reconnects the socket, whose session was
 authenticated as the previous principal. Mounted views go back to loading and read again.
+
+## A record that may not be there
+
+`useResource` returns the record or `undefined`. When a view has to tell the reasons apart, use
+`useResourceState`:
+
+```tsx
+const { data, isLoading, isMissing, error } = useResourceState({ type: 'todo', id, resolve: true })
+
+if (data) return <TodoCard todo={data} />
+if (isLoading) return <Skeleton />
+if (isMissing) return <p>This todo was deleted, or you can no longer see it.</p>
+if (error) return <Retry error={error} />
+```
+
+`isMissing` means a read finished and found nothing. It is not read again until the id changes or
+the record arrives on its own, so a deleted record does not loop.
