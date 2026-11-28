@@ -19,9 +19,13 @@ export interface ProjectionRecord {
 }
 
 /**
- * Durable projection intent. In the Redis implementation this is written in the
- * same transaction as the domain mutation; in memory it is merely a queue, and
- * the interface exists so that upgrade changes no caller.
+ * Durable projection intent: what to publish, recorded before it is delivered,
+ * so a publish that fails is retried rather than lost.
+ *
+ * Not atomic with the domain write. `append` takes no transaction handle, so
+ * a Redis outbox and a Postgres store commit separately — see the guarantee
+ * table on `TransactionRunner`. In memory it is a queue that lives as long as
+ * the process.
  */
 export interface Outbox {
   append(records: ProjectionRecord[]): Promise<void>

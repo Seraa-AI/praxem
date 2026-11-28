@@ -1,0 +1,85 @@
+---
+title: Guarantees
+description: What Noda promises, under which conditions, and what it leaves to you.
+---
+
+Each row says what holds, what it depends on, and where it stops. Where a promise needs something from
+your stores or your host, the condition column says so. A guarantee with an unmet condition is not a
+guarantee.
+
+## Invocations and transactions
+
+| Guarantee                                                         | Condition                                                    | Where it stops                                                                                                     |
+| ----------------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| Input is validated before the action runs; guards run before that | Always                                                       |                                                                                                                    |
+| An action's writes commit or roll back together                   | A `TransactionRunner` is configured and every store joins it | Without one, writes land as they happen and a failing action leaves them behind. The runtime warns at construction |
+| A refused call did nothing                                        | Refusal by a guard, validation or admission (`overloaded`)   |                                                                                                                    |
+| A failed mutation tells clients what to re-read                   | Always: `invalidate` on the error, and frames on the topics  | The refs are what the action touched, not what it would have touched                                               |
+
+## Request keys (idempotency)
+
+| Guarantee                                                                     | Condition                                                                               | Where it stops                                                                                                                                                                                      |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One live attempt per request key                                              | The attempt's lease is renewed; it is, while the attempt is alive                       | A process frozen longer than the lease loses its claim to a retry                                                                                                                                   |
+| A repeat with the same key returns the first outcome instead of running again | The outcome committed and is within the store's TTL (24 h by default, memory and Redis) | After the TTL a repeat runs again                                                                                                                                                                   |
+| A failed commit leaves no outcome behind, so a retry runs                     | The store releases on failure (both built-in stores do)                                 | **Redis:** if the process dies between the failed commit and the release, the stale outcome stands until its TTL. A store in the same database as your data, joining the transaction, has no window |
+| A key reused with different input is refused                                  | Always (`conflict`, not retryable)                                                      |                                                                                                                                                                                                     |
+
+## Projection and delivery
+
+| Guarantee                                                                                 | Condition                                                                         | Where it stops                                                                                                                                                            |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Changes are published after the action succeeds (`projection: 'on-success'`, the default) | Always                                                                            | `on-commit` publishes as each write returns, including writes a later failure rolls back                                                                                  |
+| A committed change is delivered at least once                                             | The outbox is durable (Redis); in memory, until the process exits                 | A duplicate can arrive. Versions and cursors make it harmless                                                                                                             |
+| A record never goes backwards on a client                                                 | The resource declares a version (a `version` or `updatedAt` field, or `version:`) | Unversioned records fall back to last write wins                                                                                                                          |
+| Projection intent commits with the data                                                   | **Not provided.** The outbox takes no transaction handle                          | Intent is recorded inside the transaction callback, so a commit that then fails can deliver a projection for a write that rolled back. The repair invalidation follows it |
+| A burst does not hold the event loop                                                      | Always: the drain yields between passes                                           | A producer that outpaces delivery grows the backlog without bound (see `TODO.md`)                                                                                         |
+
+## Live views
+
+| Guarantee                                               | Condition                                                                                  | Where it stops                                                                             |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| A write between a read and a subscription is not missed | Records: the join sends a snapshot. Lists: the client reads after its join is acknowledged | Lists: after 3 s without an acknowledgement, the read goes anyway                          |
+| A thread replays without gaps or duplicates             | The store issues monotonic cursors (both built-in stores do)                               |                                                                                            |
+| An expired cursor rebuilds the whole thread             | The log still holds the thread                                                             | A thread log past its TTL (Redis `threadTtlSeconds`; forever by default) cannot be rebuilt |
+| A long replay does not hold the process                 | Always: pages of 1,000, yielding between them                                              |                                                                                            |
+| A reconnect re-reads what may have changed              | `refetchOnReconnect` (default on)                                                          |                                                                                            |
+| A change of principal clears the previous one's data    | The app calls `client.reset()`                                                             | A response that left before the reset is discarded, not applied                            |
+
+## Authorization
+
+| Guarantee                                                                   | Condition                                                                                                  | Where it stops                                                       |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| Every call meets the same guards, whoever makes it: a button, a tool, a job | Always                                                                                                     |                                                                      |
+| A topic join is authorized like a read of what it carries                   | Resources implement `resolve`; lists are owned by a resource; your own topics declare `parse` and `access` | Anything unclaimed is refused                                        |
+| A socket stops receiving what it can no longer see                          | Someone asks: `runtime.revalidateSessions`, or node-ws's `validateSession` timer                           | Between a change of access and that check, the socket still receives |
+| A client never chooses its identity                                         | Always: the principal comes from your resolver                                                             | The resolver is yours                                                |
+
+## External effects
+
+| Guarantee                                        | Condition                                               | Where it stops                                                                                                                                                                                |
+| ------------------------------------------------ | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A provider can deduplicate retries of one intent | You pass `ctx.execution.idempotencyKey` to the provider | **Exactly once is never guaranteed.** A worker that dies after the provider accepted, and before Noda recorded the outcome, will try again. Reconcile by asking the provider before repeating |
+
+## Overload
+
+| Guarantee                                         | Condition                                                          | Where it stops                                                         |
+| ------------------------------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------- |
+| A process past capacity refuses rather than slows | `maxInFlight` (HTTP, 1,024), `maxFramesInFlight` (per socket, 256) | The refusal is `overloaded`, retryable. A refused mutation did not run |
+| A slow reader cannot exhaust memory               | `maxBufferedBytes` (8 MiB per socket)                              | The socket is dropped (1013). The client reconnects and resumes        |
+| A malformed or oversized frame is refused         | Always (1 MiB for client frames)                                   |                                                                        |
+
+## Not yet
+
+- **Schema changes across a deploy.** Nothing versions a payload yet, so what was accepted under one
+  schema meets whichever is installed when it is next read:
+  - **A queued job** is validated again when it runs. A payload the new schema refuses fails with
+    `validation_failed`, which is not retryable, so the runner dead-letters it rather than
+    retrying forever.
+  - **A thread part** is validated when written, and replayed as stored. A part the client's current
+    schema refuses is dropped and reported through the client's `onError`, so the rest of the
+    thread still renders.
+
+  Change schemas additively, or drain queues before a breaking change.
+
+- **Producer backpressure.** See the projection table.

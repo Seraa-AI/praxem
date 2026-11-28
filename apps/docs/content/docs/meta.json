@@ -1,3 +1,12 @@
 {
-  "pages": ["index", "getting-started", "concepts", "client", "extensions", "errors", "storage"]
+  "pages": [
+    "index",
+    "getting-started",
+    "concepts",
+    "client",
+    "extensions",
+    "errors",
+    "storage",
+    "guarantees"
+  ]
 }
