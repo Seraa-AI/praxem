@@ -1,4 +1,5 @@
-import type { Outbox, ProjectionRecord } from '@noda/core'
+import type { Outbox } from '@noda/core'
+import { parseOutboxRecord } from '@noda/core'
 import type { IoRedis } from './client'
 
 /**
@@ -70,7 +71,12 @@ export function createRedisOutbox(client: IoRedis, options: RedisOutboxOptions):
 
     async pending(limit = 100) {
       const raw = (await client.eval(PENDING, 2, index, records, String(limit))) as string[]
-      return raw.map((entry) => JSON.parse(entry) as ProjectionRecord)
+      // Parsed and checked, not cast: a record another version wrote, or a
+      // corrupted one, is skipped rather than handed to the dispatcher.
+      return raw.flatMap((entry) => {
+        const record = parseOutboxRecord(JSON.parse(entry))
+        return record ? [record] : []
+      })
     },
 
     async markDelivered(ids) {
