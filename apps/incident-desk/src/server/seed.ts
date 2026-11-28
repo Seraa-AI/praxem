@@ -1,12 +1,11 @@
-import type { Principal } from '@noda/core'
+import type { Noda, Principal } from '@noda/core'
 import type { Incident } from '../domain/schema'
-import type { createDesk } from './app'
 
 /**
  * Something to look at on first load. Written through the actions, as the
  * people who would have written it, so the seed obeys the same rules as use.
  */
-export async function seed({ noda }: ReturnType<typeof createDesk>): Promise<void> {
+export async function seed(noda: Noda): Promise<void> {
   const as = (principal: Principal) => ({
     call: async <T>(action: string, input: unknown) =>
       (await noda.runtime.invoke<T>(action, input, { principal })).output,
