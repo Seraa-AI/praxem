@@ -7,7 +7,7 @@ import type {
   RealtimeStatus,
   ThreadHandle,
 } from '@noda/client'
-import { emptyThreadState } from '@noda/client'
+import { ClientResetError, emptyThreadState } from '@noda/client'
 import type { ActionInputOf, ActionOutputOf, App, ResourceEntity } from '@noda/core'
 import type { OutboundMessage } from '@noda/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -133,6 +133,9 @@ export function useResourceSelection<
   const [reading, setReading] = useState(false)
   const [missing, setMissing] = useState<string | undefined>(undefined)
   const [error, setError] = useState<Error | undefined>(undefined)
+  // Bumped when a read is discarded by `client.reset()`, so the effect below
+  // reads again as the new principal instead of waiting for nothing.
+  const [readsDiscarded, setReadsDiscarded] = useState(0)
 
   const loadRef = useRef(load)
   loadRef.current = load
@@ -176,10 +179,16 @@ export function useResourceSelection<
       (failure: unknown) => {
         inFlight.current = undefined
         setReading(false)
+        // Not a failure: the answer belonged to the previous principal, and
+        // the client threw it away. Ask again.
+        if (failure instanceof ClientResetError) {
+          setReadsDiscarded((count) => count + 1)
+          return
+        }
         setError(failure instanceof Error ? failure : new Error(String(failure)))
       },
     )
-  }, [client, handle, type, id, entity, stale, resolve, missing])
+  }, [client, handle, type, id, entity, stale, resolve, missing, readsDiscarded])
 
   const isMissing = !entity && id !== undefined && missing === id
   return {

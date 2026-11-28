@@ -26,6 +26,7 @@ export type {
 
 export {
   ActionCallError,
+  ClientResetError,
   DEFAULT_MAX_PENDING_FRAMES,
   TopicManager,
   httpTransport,
