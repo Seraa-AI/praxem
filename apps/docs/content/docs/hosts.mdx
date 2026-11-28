@@ -1,0 +1,148 @@
+---
+title: Hosts
+description: Serving a Noda runtime from Vite, Express, Nest, TanStack Start or any Node server.
+---
+
+A Noda runtime needs three things from whatever hosts it: somewhere to serve its HTTP routes, the
+WebSocket upgrade for its socket path (`/_ai`), and a start and a stop. Each host below provides
+them in its own idiom. The runtime is the same object in all of them:
+
+```ts
+// src/server/noda.ts
+export const noda = createNoda({ app, storage: redis(process.env.REDIS_URL ?? null) })
+```
+
+| Host                   | Package             | HTTP routes              | Socket upgrade         |
+| ---------------------- | ------------------- | ------------------------ | ---------------------- |
+| `vite dev`             | `@noda/vite`        | `mount`, or a framework  | yes                    |
+| Express, Connect       | `@noda/node-ws`     | `nodaExpress` middleware | `attach(server)`       |
+| NestJS (Express)       | `@noda/nest`        | under `prefix`           | on Nest's server       |
+| TanStack Start         | `@noda/vite` in dev | a server route           | dev only; see below    |
+| Any Node `http.Server` | `@noda/node-ws`     | `createNodeMiddleware`   | `attachNodeSockets`    |
+| Fetch servers          | none                | `noda.handler`           | the host's own upgrade |
+
+## Vite
+
+```ts
+// vite.config.ts
+import { noda } from '@noda/vite'
+
+export default defineConfig({
+  plugins: [
+    noda({
+      noda: async () => (await import('./src/server/noda')).noda,
+      mount: '/api',
+    }),
+  ],
+})
+```
+
+The runtime starts with the dev server and closes with it. A function for `noda` is called when the
+dev server starts, so `vite build` never constructs one. Development only: production mounts the
+same runtime with one of the hosts below.
+
+## Express
+
+```ts
+import express from 'express'
+import { nodaExpress } from '@noda/node-ws'
+import { noda } from './noda'
+
+const app = express()
+app.use(express.json()) // fine: Noda reads a body that was already parsed
+
+const api = nodaExpress(noda) // prefix '/api'
+app.use(api.prefix, api.routes)
+
+await noda.startCombined()
+api.attach(app.listen(3000)) // the socket upgrade; closes Noda when the server closes
+```
+
+`api.routes` is plain `(req, res, next)` middleware, so Connect, Polka and anything else with that
+shape take it too.
+
+## NestJS
+
+```ts
+import { Module } from '@nestjs/common'
+import { NodaModule } from '@noda/nest'
+import { noda } from './noda'
+
+@Module({ imports: [NodaModule.forRoot({ noda })] })
+export class AppModule {}
+```
+
+The routes are served under `/api` on Nest's Express instance, every other path still reaches your
+controllers, the socket upgrade is taken on Nest's HTTP server, and the runtime starts with the module
+and closes on `app.close()`. Inject it to call actions from your own providers:
+
+```ts
+@Injectable()
+export class Reports {
+  constructor(@Inject(NODA) private readonly noda: Noda) {}
+
+  run(principal: Principal) {
+    return this.noda.runtime.invoke('reports.generate', {}, { principal })
+  }
+}
+```
+
+In a worker built with `NestFactory.createApplicationContext` the module starts the runtime and its
+jobs and serves nothing. The Fastify platform is not supported yet.
+
+## TanStack Start
+
+HTTP is a server route, so Start's router serves it:
+
+```tsx
+// src/routes/api.$.tsx
+export const Route = createFileRoute('/api/$')({
+  server: {
+    handlers: {
+      GET: ({ request }) => noda.routes.GET(request),
+      POST: ({ request }) => noda.routes.POST(request),
+    },
+  },
+})
+```
+
+The server entry opens the runtime and closes it on a signal:
+
+```ts
+// src/server.ts
+import handler, { createServerEntry } from '@tanstack/react-start/server-entry'
+
+export default await noda.mount(createServerEntry({ fetch: handler.fetch }))
+```
+
+A route cannot take a WebSocket upgrade, so in development `@noda/vite` takes it, with no `mount`:
+
+```ts
+plugins: [noda({ noda }), tanstackStart(), viteReact()]
+```
+
+<Callout type="warn">
+  In production, Start's fetch-style server entry has no upgrade hook, so nothing serves `/_ai` and
+  live updates do not arrive. Until a Start host package covers it, serve the built app from a Node
+  server you control and attach `attachNodeSockets(noda)` to it.
+</Callout>
+
+## Any Node server
+
+The two pieces every adapter above is made of:
+
+```ts
+import { createServer } from 'node:http'
+import { attachNodeSockets, createNodeMiddleware } from '@noda/node-ws'
+
+const server = createServer(createNodeMiddleware(noda.handler, { prefix: '/api' }))
+attachNodeSockets(noda).attach(server)
+await noda.startCombined()
+server.listen(3000)
+```
+
+## Fetch servers
+
+`noda.handler` is `(request: Request) => Promise<Response>`, and `noda.routes` has `GET` and `POST`
+of the same shape, so Hono, Next.js route handlers, Bun and Deno serve HTTP with no adapter. The
+socket needs a host that can hand over an upgrade; on Node, use `attachNodeSockets`.

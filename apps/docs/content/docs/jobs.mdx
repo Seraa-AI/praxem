@@ -1,0 +1,198 @@
+---
+title: Job runners
+description: Running ctx.schedule on BullMQ or Temporal instead of in-process timers.
+---
+
+`ctx.schedule(action, input, options)` hands a job to a **runner**. The default, `inlineRunner()`,
+keeps jobs in memory and runs them on a timer in the same process: enough to develop against, gone
+on restart. A runner is two functions, so putting the same jobs on a durable queue is a small file:
+
+```ts
+interface Runner {
+  // Called by ctx.schedule. Returns the job's id.
+  enqueue(job: Job, options: { delayMs?; key?; threadId? }): Promise<string>
+  // Called in processes that consume. `run` executes the job's action.
+  consume?(run: (job: Job, jobId: string) => Promise<void>): JobConsumer
+}
+```
+
+`defineRunner` adds a lifecycle (open a connection on start, close it on stop) and `defineApp({
+runners })` registers it. Three rules make any runner correct:
+
+1. **The job id is the request key.** `run(job, jobId)` invokes the action with `jobId` as its
+   idempotency key, so a redelivery of the same id returns the first outcome instead of running
+   again. Use `options.key`, when given, as the queue's job id: scheduling the same intent twice
+   then queues it once.
+2. **Terminal errors are not retried.** `isTerminal(error)` is true for refusals that a retry
+   cannot fix (validation, forbidden, not found). Tell the queue not to retry them.
+3. **`retryAfterOf(error)`** is the delay the action asked for (an overloaded service, a rate limit).
+   Honour it rather than the queue's own backoff when it is set.
+
+Side effects still need their own keys: pass `ctx.execution.idempotencyKey` (stable across retries
+of one job) to the provider. See [Guarantees](/docs/guarantees#external-effects).
+
+These examples are written against BullMQ 5 and the Temporal TypeScript SDK 1.x. They are not
+installed or run by this repository's tests; the reference app's BullMQ runner is
+(`apps/todo-start/src/server/jobs.ts`).
+
+## BullMQ
+
+```ts
+// src/server/runner.ts
+import { DelayedError, Queue, UnrecoverableError, Worker, type Job as BullJob } from 'bullmq'
+import { defineRunner, isTerminal, retryAfterOf, spreadIf, type Job } from '@noda/core'
+
+const QUEUE = 'noda-jobs'
+const connection = { url: process.env.REDIS_URL }
+
+export const bullmq = defineRunner({
+  name: 'bullmq',
+  start: () => ({ queue: new Queue(QUEUE, { connection }) }),
+
+  enqueue: async ({ queue }, job, options) => {
+    const added = await queue.add(job.actionId, job, {
+      ...spreadIf('delay', options.delayMs),
+      // Same key, same BullMQ job: scheduling an intent twice queues it once.
+      ...spreadIf('jobId', options.key),
+      attempts: 5,
+      backoff: { type: 'exponential', delay: 1_000 },
+    })
+    return String(added.id)
+  },
+
+  consume: (_opened, run) => {
+    const worker = new Worker<Job>(
+      QUEUE,
+      async (job: BullJob<Job>, token) => {
+        try {
+          // The BullMQ id is stable across retries, so a retry is idempotent.
+          await run(job.data, String(job.id))
+        } catch (error) {
+          if (isTerminal(error)) throw new UnrecoverableError(String(error))
+          const retryAfterMs = retryAfterOf(error)
+          if (retryAfterMs !== undefined && token) {
+            await job.moveToDelayed(Date.now() + retryAfterMs, token)
+            throw new DelayedError()
+          }
+          throw error
+        }
+      },
+      { connection, concurrency: 4 },
+    )
+    return { close: () => worker.close() }
+  },
+
+  stop: ({ queue }) => queue.close(),
+})
+```
+
+```ts
+defineApp({ plugins, runners: { background: bullmq } })
+```
+
+A web process that only enqueues starts with `noda.start()`; a worker that consumes starts with
+`noda.startCombined()`, from the same app.
+
+## Temporal
+
+A Temporal workflow is the durable record of the job, and one activity runs it. Workflow code must be
+deterministic and is bundled separately, so it does nothing but call the activity:
+
+```ts
+// src/temporal/workflows.ts
+import { proxyActivities } from '@temporalio/workflow'
+import type { Job } from '@noda/core'
+import type { NodaActivities } from './activities'
+
+const { runNodaJob } = proxyActivities<NodaActivities>({
+  startToCloseTimeout: '10 minutes',
+  retry: { maximumAttempts: 5, nonRetryableErrorTypes: ['NodaTerminal'] },
+})
+
+export async function nodaJob(job: Job, jobId: string): Promise<void> {
+  await runNodaJob(job, jobId)
+}
+```
+
+```ts
+// src/temporal/activities.ts
+import { ApplicationFailure } from '@temporalio/activity'
+import { isTerminal, retryAfterOf, type Job } from '@noda/core'
+
+export function nodaActivities(run: (job: Job, jobId: string) => Promise<void>) {
+  return {
+    async runNodaJob(job: Job, jobId: string): Promise<void> {
+      try {
+        // jobId is the workflow id: the same on every activity retry.
+        await run(job, jobId)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (isTerminal(error)) throw ApplicationFailure.nonRetryable(message, 'NodaTerminal')
+        const retryAfterMs = retryAfterOf(error)
+        if (retryAfterMs !== undefined) {
+          throw ApplicationFailure.create({ message, nextRetryDelay: retryAfterMs })
+        }
+        throw error
+      }
+    },
+  }
+}
+
+export type NodaActivities = ReturnType<typeof nodaActivities>
+```
+
+```ts
+// src/temporal/runner.ts
+import { Client, Connection, WorkflowExecutionAlreadyStartedError } from '@temporalio/client'
+import { NativeConnection, Worker } from '@temporalio/worker'
+import { defineRunner } from '@noda/core'
+import { nodaActivities } from './activities'
+import { nodaJob } from './workflows'
+
+const address = process.env.TEMPORAL_ADDRESS ?? 'localhost:7233'
+const taskQueue = 'noda'
+
+export const temporal = defineRunner({
+  name: 'temporal',
+  start: async () => ({
+    client: new Client({ connection: await Connection.connect({ address }) }),
+  }),
+
+  enqueue: async ({ client }, job, options) => {
+    const workflowId = options.key ?? `noda-${crypto.randomUUID()}`
+    try {
+      await client.workflow.start(nodaJob, {
+        taskQueue,
+        workflowId,
+        args: [job, workflowId],
+        ...(options.delayMs ? { startDelay: options.delayMs } : {}),
+      })
+    } catch (error) {
+      // The same key again: the intent is already queued, which is the point of the key.
+      if (!(error instanceof WorkflowExecutionAlreadyStartedError)) throw error
+    }
+    return workflowId
+  },
+
+  consume: async (_opened, run) => {
+    const worker = await Worker.create({
+      connection: await NativeConnection.connect({ address }),
+      taskQueue,
+      workflowsPath: require.resolve('./workflows'),
+      activities: nodaActivities(run),
+    })
+    const running = worker.run()
+    return {
+      close: async () => {
+        worker.shutdown()
+        await running
+      },
+    }
+  },
+})
+```
+
+What Temporal adds over a queue is visibility and long delays: every job is a workflow you can find,
+inspect and cancel, and a job scheduled for next month survives every deploy in between. What it
+does not change is the contract above. Noda still decides whether a repeated `jobId` runs again,
+and side effects still need provider keys.
