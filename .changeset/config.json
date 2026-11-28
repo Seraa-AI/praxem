@@ -12,7 +12,8 @@
       "@noda/redis",
       "@noda/vite",
       "@noda/nest",
-      "@noda/tanstack-start"
+      "@noda/tanstack-start",
+      "@noda/prisma"
     ]
   ],
   "linked": [],

@@ -48,28 +48,46 @@ export function todoTable(
 A `version` column that every write increments is what lets clients order updates. Name it
 `version` (or `updatedAt`) and Noda reads it; see [Client: Versions](/docs/client#versions).
 
-## One transaction per invocation
+## One transaction per invocation, and an outbox inside it
 
-The runner wraps the whole action. Every store reads the handle it is given, so all of an action's
-writes commit or roll back together, and nothing is published for writes that rolled back:
+`@noda/prisma` runs each invocation in one interactive transaction and keeps the outbox in your
+database, written in that same transaction. An action's writes, the projections that describe them,
+and the jobs it schedules then commit together or not at all.
 
-```ts
-// src/server/transactions.ts
-import type { TransactionRunner } from '@noda/core'
-import type { Prisma, PrismaClient } from '../generated/prisma/client'
+Add the outbox model (the same text is exported as `NODA_OUTBOX_MODEL`):
 
-export function prismaTransactions(prisma: PrismaClient): TransactionRunner {
-  return { run: (work) => prisma.$transaction((tx) => work(tx), { timeout: 10_000 }) }
-}
-
-/** The handle is opaque to Noda; this is how a store recognises it without a cast. */
-export function isTransaction(handle: unknown): handle is Prisma.TransactionClient {
-  return typeof handle === 'object' && handle !== null && '$executeRaw' in handle
+```prisma
+model NodaOutbox {
+  seq       Int      @id @default(autoincrement())
+  id        String   @unique
+  kind      String
+  payload   Json
+  createdAt DateTime @default(now())
 }
 ```
 
+Give the runtime both:
+
 ```ts
-// the plugin: use the invocation's transaction when there is one
+import { prismaOutbox, prismaTransactions } from '@noda/prisma'
+
+createNoda({
+  app,
+  storage: {
+    ...redis(process.env.REDIS_URL ?? null),
+    transactions: prismaTransactions(prisma),
+    outbox: prismaOutbox(prisma),
+  },
+})
+```
+
+And have every store write through the handle it is given:
+
+```ts
+/** The handle is opaque to Noda; this is how a store recognises it without a cast. */
+const isTransaction = (handle: unknown): handle is Prisma.TransactionClient =>
+  typeof handle === 'object' && handle !== null && '$executeRaw' in handle
+
 store: () => ({ principal, tx }) => ({
   todos: resourceStore('todo', todoTable(isTransaction(tx) ? tx : prisma, principal.orgId), {
     serves: TodoSchema,
@@ -77,13 +95,10 @@ store: () => ({ principal, tx }) => ({
 }),
 ```
 
-```ts
-// the runtime
-createNoda({
-  app,
-  storage: { ...redis(process.env.REDIS_URL), transactions: prismaTransactions(prisma) },
-})
-```
+After the commit the dispatcher publishes each projection, hands each job to its runner under the
+key it was scheduled with, and deletes the row. A crash before that is picked up by the next process
+to drain; a crash between the enqueue and the delete enqueues again under the same key, which the
+runner's job id makes one job.
 
 <Callout type="warn">
   A transaction holds a connection for as long as the action runs. An action that waits on a model
@@ -92,8 +107,8 @@ createNoda({
   app's `todos.execute` is written that way.
 </Callout>
 
-What one transaction does not cover is stated in [Guarantees](/docs/guarantees): the outbox and the
-built-in idempotency stores do not join it.
+What one transaction does not cover is stated in [Guarantees](/docs/guarantees): the built-in
+idempotency stores do not join it, and an external side effect still needs its own provider key.
 
 ## Conflicts are conditional updates
 

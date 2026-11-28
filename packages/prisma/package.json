@@ -1,0 +1,73 @@
+{
+  "name": "@noda/prisma",
+  "version": "0.0.0",
+  "description": "Prisma for Noda: one transaction per invocation, and an outbox that commits projections and scheduled jobs with your data.",
+  "keywords": [
+    "noda",
+    "prisma",
+    "outbox",
+    "postgres"
+  ],
+  "homepage": "https://github.com/Seraa-AI/noda/tree/main/packages/prisma#readme",
+  "bugs": {
+    "url": "https://github.com/Seraa-AI/noda/issues"
+  },
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md",
+    "NOTICE"
+  ],
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "module": "./dist/index.js",
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "typecheck": "prisma generate --config test/prisma.config.ts && tsc --noEmit -p tsconfig.test.json",
+    "test": "prisma generate --config test/prisma.config.ts && vitest run",
+    "clean": "rm -rf dist .turbo",
+    "prepack": "cp ../../NOTICE NOTICE"
+  },
+  "dependencies": {
+    "@noda/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@prisma/adapter-pg": "^7.10.0",
+    "@prisma/client": "^7.10.0",
+    "@types/node": "^22.10.2",
+    "prisma": "^7.10.0",
+    "tsup": "^8.5.0",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8",
+    "zod": "^3.24.1"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Seraa-AI/noda.git",
+    "directory": "packages/prisma"
+  },
+  "author": "Seraa AI",
+  "main": "./dist/index.cjs",
+  "types": "./dist/index.d.ts",
+  "engines": {
+    "node": ">=20.12"
+  }
+}

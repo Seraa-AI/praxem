@@ -18,3 +18,6 @@ coverage/
 
 # Copied in by each package's prepack so the tarball carries it (Apache-2.0 §4d).
 packages/*/NOTICE
+
+# @noda/prisma test client, generated before typecheck and test
+packages/prisma/test/generated/

@@ -1,0 +1,24 @@
+// The outbox model exactly as NODA_OUTBOX_MODEL exports it (a test holds the
+// two together), and one domain table to commit alongside it.
+
+generator client {
+  provider = "prisma-client"
+  output   = "./generated"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model NodaOutbox {
+  seq       Int      @id @default(autoincrement())
+  id        String   @unique
+  kind      String
+  payload   Json
+  createdAt DateTime @default(now())
+}
+
+model Approval {
+  id     String @id
+  status String
+}

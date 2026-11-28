@@ -53,6 +53,21 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
+      # @noda/prisma's tests run against a real Postgres, on the port they
+      # default to. A disposable database: the tests create their tables.
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: noda
+          POSTGRES_PASSWORD: noda
+          POSTGRES_DB: noda_test
+        ports:
+          - 54329:5432
+        options: >-
+          --health-cmd "pg_isready -U noda"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
 
     steps:
       - uses: actions/checkout@v4

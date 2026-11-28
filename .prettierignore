@@ -9,3 +9,4 @@ apps/docs/.source
 apps/docs/.output
 apps/docs/.nitro
 apps/docs/.tanstack
+packages/prisma/test/generated
