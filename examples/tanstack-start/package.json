@@ -1,0 +1,31 @@
+{
+  "name": "example-tanstack-start",
+  "private": true,
+  "type": "module",
+  "description": "Noda in a TanStack Start app: a server route for the API, and the socket in dev and in production.",
+  "scripts": {
+    "dev": "vite dev --port 3034",
+    "build": "vite build",
+    "start": "srvx serve --prod --port 3034 --static=../client --entry=dist/server/server.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@noda-examples/notes": "workspace:*",
+    "@noda/core": "workspace:*",
+    "@noda/tanstack-start": "workspace:*",
+    "@tanstack/react-router": "^1.170.0",
+    "@tanstack/react-start": "^1.168.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "srvx": "^0.11.22"
+  },
+  "devDependencies": {
+    "@noda/vite": "workspace:*",
+    "@types/node": "^22.10.2",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "typescript": "^5.7.2",
+    "vite": "^8.3.8"
+  }
+}

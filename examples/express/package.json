@@ -1,0 +1,35 @@
+{
+  "name": "example-express",
+  "private": true,
+  "type": "module",
+  "description": "Noda in an Express server: nodaExpress serves the API and the socket, Vite serves the client in dev.",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "vite build",
+    "start": "NODE_ENV=production tsx src/server.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@noda-examples/notes": "workspace:*",
+    "@noda/core": "workspace:*",
+    "@noda/node-ws": "workspace:*",
+    "express": "^5.1.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@noda/client": "workspace:*",
+    "@types/express": "^5.0.3",
+    "@types/node": "^22.10.2",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@types/ws": "^8.5.13",
+    "@vitejs/plugin-react": "^6.3.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^8.3.8",
+    "vitest": "^2.1.8",
+    "ws": "^8.18.0"
+  }
+}

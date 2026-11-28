@@ -1,0 +1,24 @@
+{
+  "name": "@noda-examples/notes",
+  "private": true,
+  "type": "module",
+  "description": "The notes app every host example serves: one plugin, one view. Only the host differs.",
+  "exports": {
+    "./server": "./src/server.ts",
+    "./web": "./src/web.tsx"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@noda/client": "workspace:*",
+    "@noda/core": "workspace:*",
+    "@noda/react": "workspace:*",
+    "react": "^19.2.0",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "typescript": "^5.7.2"
+  }
+}

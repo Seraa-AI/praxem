@@ -1,0 +1,24 @@
+{
+  "name": "example-vite-react",
+  "private": true,
+  "type": "module",
+  "description": "Noda in a plain React app on Vite: @noda/vite serves the API and the socket in dev.",
+  "scripts": {
+    "dev": "vite --port 3031",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@noda-examples/notes": "workspace:*",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@noda/vite": "workspace:*",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "typescript": "^5.7.2",
+    "vite": "^8.3.8"
+  }
+}
