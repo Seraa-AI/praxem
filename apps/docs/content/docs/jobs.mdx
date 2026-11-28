@@ -31,6 +31,27 @@ runners })` registers it. Three rules make any runner correct:
 Side effects still need their own keys: pass `ctx.execution.idempotencyKey` (stable across retries
 of one job) to the provider. See [Guarantees](/docs/guarantees#external-effects).
 
+## Scheduled from an action
+
+Inside an action, `ctx.schedule` validates the job where it is called but queues it only once the
+action commits; if the action throws or its transaction fails, the job is dropped. Its id is your
+`key`, or one derived from the request, the same on every retry of it, so a retried request queues
+the same job and a runner that keys on it drops the duplicate.
+
+What it cannot do is make the commit and the enqueue one step. A crash, or a queue that refuses,
+between the two loses the job (logged as `schedule.enqueue-failed`). For work that must happen, keep
+the intent in your own data:
+
+1. In the action, write the intent (an `execution` row in state `queued`) in the same transaction as
+   the state that calls for it (the approval).
+2. A dispatcher reads committed intents and schedules each with a stable key (`execution.id`). It
+   may run twice; the key makes the second enqueue a no-op.
+3. The worker checks the intent again before acting (the approval still stands, the plan is still
+   current, the caller may still act), calls the provider with the intent's own id as its key, and
+   records the outcome on the intent, or marks it for reconciliation if it cannot tell.
+
+Every step then tolerates being repeated, and none needs a transaction across two systems.
+
 These examples are written against BullMQ 5 and the Temporal TypeScript SDK 1.x. They are not
 installed or run by this repository's tests; the reference app's BullMQ runner is
 (`apps/todo-start/src/server/jobs.ts`).

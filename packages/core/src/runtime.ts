@@ -288,6 +288,12 @@ export interface InvokeOptions {
   surface?: Surface
 }
 
+/** Jobs an invocation scheduled, held until it commits. */
+interface HeldSchedules {
+  pending: Array<{ runner: Runner; job: Job; options: EnqueueOptions }>
+  count: number
+}
+
 export interface CanOptions {
   /** Defaults to `'ui'`, the surface `invoke` assumes when none is named. */
   surface?: Surface
@@ -736,14 +742,34 @@ export class Runtime {
       surface?: Surface
     },
   ): Promise<string> {
+    const prepared = await this.prepareSchedule(actionId, input, options, call)
+    return prepared.runner.enqueue(prepared.job, options)
+  }
+
+  /**
+   * Everything about scheduling that can fail at the call site: the runner,
+   * the action, the input. Kept apart from the enqueue, which an invocation
+   * holds back until it commits.
+   */
+  private async prepareSchedule(
+    actionId: string,
+    input: unknown,
+    options: EnqueueOptions,
+    call: {
+      principal: Principal
+      trace?: Pick<TraceMeta, 'traceId' | 'invocationId'>
+      surface?: Surface
+    },
+  ): Promise<{ runner: Runner; job: Job }> {
     const runner = this.runnerFor(actionId, options.runner)
 
     const action = this.app.actions[actionId]
     if (!action) throw new RuntimeError('not_found', `Unknown action: ${actionId}`)
     if (action.input) await validateOrThrow(action.input, input)
 
-    return runner.enqueue(
-      {
+    return {
+      runner,
+      job: {
         actionId,
         input,
         principal: call.principal,
@@ -753,8 +779,31 @@ export class Runtime {
           : {}),
         ...(options.threadId ? { thread: { threadId: options.threadId } } : {}),
       },
-      options,
-    )
+    }
+  }
+
+  /**
+   * Queue what an invocation scheduled, now that it has committed.
+   *
+   * A failure here cannot undo the commit, so it does not fail the call: the
+   * caller was right that its writes landed. It is logged loudly instead. This
+   * is the window the runtime cannot close on its own — data committed, job
+   * not queued — and the reason work that must not be lost is recorded in the
+   * application's own tables, in the same transaction, and dispatched from
+   * there. See the guarantees page.
+   */
+  private async enqueueHeld(held: HeldSchedules['pending'], actionId: string): Promise<void> {
+    for (const { runner, job, options } of held) {
+      try {
+        await runner.enqueue(job, options)
+      } catch (error) {
+        this.log.error(
+          'schedule.enqueue-failed',
+          `"${actionId}" committed, but the job it scheduled could not be queued.`,
+          { error, scheduledActionId: job.actionId, key: options.key },
+        )
+      }
+    }
   }
 
   /**
@@ -1000,6 +1049,7 @@ export class Runtime {
     // What holds instead is stated on `TransactionRunner`, in three tiers.
     // → `docs/ideas/noda-execution-journal.md`
     try {
+      const scheduled: HeldSchedules = { pending: [], count: 0 }
       const committed = await this.transactions.run(async (tx) => {
         // `on-commit` records each mutation as its store call returns. The
         // appends are collected rather than fired and forgotten, so the
@@ -1030,6 +1080,7 @@ export class Runtime {
           ...spreadIf('requestKey', options.requestKey),
           ...spreadIf('attemptId', claim?.token),
           tx,
+          scheduled,
         })
 
         const facilities = action.context ? await action.context(env) : {}
@@ -1104,6 +1155,7 @@ export class Runtime {
 
       // Only now, with the data durable, is there anything worth telling anyone.
       this.deliver()
+      await this.enqueueHeld(scheduled.pending, actionId)
       return committed
     } catch (error) {
       const failure = asRuntimeError(error, actionId)
@@ -1662,6 +1714,8 @@ export class Runtime {
       attemptId?: string
       /** Scopes this invocation's writes to one transaction. */
       tx?: TransactionHandle
+      /** Jobs `ctx.schedule` holds until this invocation commits. */
+      scheduled?: HeldSchedules
     },
   ): RuntimeEnv {
     // Bound once per invocation. Every record written from inside the action —
@@ -1734,8 +1788,9 @@ export class Runtime {
         })
         return result.output
       }) as Invoke,
-      schedule: ((actionOrId: string | Action, input: unknown, options: EnqueueOptions = {}) =>
-        this.schedule(this.resolveActionId(actionOrId, 'schedule'), input, options, {
+      schedule: ((actionOrId: string | Action, input: unknown, options: EnqueueOptions = {}) => {
+        const actionId = this.resolveActionId(actionOrId, 'schedule')
+        const meta = {
           principal: call.principal,
           surface: call.surface,
           trace: call.trace,
@@ -1743,7 +1798,23 @@ export class Runtime {
           // into will be finished long before the job runs, and appending to a
           // closed conversation reads as work arriving from nowhere. A job that
           // should narrate opens its own thread.
-        })) as Schedule,
+        }
+        const held = call.scheduled
+        if (!held) return this.schedule(actionId, input, options, meta)
+
+        // Inside an invocation the job is held until the invocation commits,
+        // and dropped if it rolls back: a job queued for state that never
+        // existed is work nobody asked for. Its id has to exist now, so it is
+        // the caller's key or one derived from this invocation's intent, the
+        // same on every retry of it, so a retried request queues the same job.
+        const key =
+          options.key ??
+          `${call.execution?.idempotencyKey ?? call.trace.invocationId}:schedule:${++held.count}`
+        return this.prepareSchedule(actionId, input, options, meta).then(({ runner, job }) => {
+          held.pending.push({ runner, job, options: { ...options, key } })
+          return key
+        })
+      }) as Schedule,
 
       // Bound to this invocation: a tool call the model makes runs as the same
       // principal and lands in the same message, so it is indistinguishable
