@@ -1,6 +1,8 @@
 import type { ServerFrame, Topic } from '@noda/protocol'
 import { unrefIfPossible } from './timers'
 import type { Backplane } from './backplane'
+import type { EnqueueOptions, Job } from './jobs'
+import type { TransactionHandle, TransactionRunner } from './transaction'
 
 /**
  * One projection waiting to be delivered.
@@ -11,6 +13,8 @@ import type { Backplane } from './backplane'
  * client unaware — a divergence nothing detects and nothing repairs.
  */
 export interface ProjectionRecord {
+  /** Absent on records written before jobs shared the outbox. */
+  kind?: 'projection'
   id: string
   topic: Topic
   frame: ServerFrame
@@ -19,23 +23,119 @@ export interface ProjectionRecord {
 }
 
 /**
- * Durable projection intent: what to publish, recorded before it is delivered,
- * so a publish that fails is retried rather than lost.
+ * A job an action scheduled, waiting to be handed to its runner.
  *
- * Not atomic with the domain write. `append` takes no transaction handle, so
- * a Redis outbox and a Postgres store commit separately — see the guarantee
- * table on `TransactionRunner`. In memory it is a queue that lives as long as
- * the process.
+ * Recorded in the same transaction as the action's writes when the outbox can
+ * join it, so the job exists if and only if they committed. The dispatcher
+ * enqueues it afterwards under `key`, which every runner Noda documents uses as
+ * its job id: enqueueing it twice, after a crash between the enqueue and the
+ * mark, queues it once.
+ */
+export interface JobRecord {
+  kind: 'job'
+  /** `job:<key>`, so a retried request's job is one record, not two. */
+  id: string
+  /** The runner's name in `defineApp({ runners })`. Records outlive processes. */
+  runner: string
+  job: Job
+  options: EnqueueOptions & { key: string }
+  invocationId: string
+  createdAt: string
+}
+
+export type OutboxRecord = ProjectionRecord | JobRecord
+
+export function isJobRecord(record: OutboxRecord): record is JobRecord {
+  return record.kind === 'job'
+}
+
+/**
+ * What must happen because an action committed: projections to publish, and
+ * jobs to enqueue. Recorded before delivery, so a failure after the commit is
+ * retried rather than lost.
+ *
+ * An outbox that can join the invocation's transaction (`transactional`)
+ * makes that intent atomic with the domain write: a rollback takes it with
+ * it, and a commit cannot happen without it. One that cannot (memory, Redis)
+ * records after the fact, and the guarantees page says what that leaves open.
  */
 export interface Outbox {
-  append(records: ProjectionRecord[]): Promise<void>
-  /** Undelivered records, oldest first. */
-  pending(limit?: number): Promise<ProjectionRecord[]>
+  /**
+   * Record intent. Given `tx`, a transactional outbox writes inside it, so the
+   * records commit or roll back with the action's writes.
+   */
+  append(records: OutboxRecord[], tx?: TransactionHandle): Promise<void>
+  pending(limit?: number): Promise<OutboxRecord[]>
   markDelivered(ids: string[]): Promise<void>
+  /** True when `append(records, tx)` really commits with the data. */
+  readonly transactional?: boolean
+}
+
+/**
+ * An outbox record read back from storage, checked rather than trusted. For
+ * adapters: what they stored as JSON comes back as `unknown`.
+ */
+export function parseOutboxRecord(value: unknown): OutboxRecord | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  if (!('id' in value) || typeof value.id !== 'string') return undefined
+  if (!('invocationId' in value) || typeof value.invocationId !== 'string') return undefined
+  if (!('createdAt' in value) || typeof value.createdAt !== 'string') return undefined
+  const kind = 'kind' in value ? value.kind : undefined
+
+  if (kind === 'job') {
+    if (!('runner' in value) || typeof value.runner !== 'string') return undefined
+    if (!('job' in value) || !isJob(value.job)) return undefined
+    if (!('options' in value) || !hasKey(value.options)) return undefined
+    return {
+      kind: 'job',
+      id: value.id,
+      runner: value.runner,
+      job: value.job,
+      options: value.options,
+      invocationId: value.invocationId,
+      createdAt: value.createdAt,
+    }
+  }
+
+  if (kind !== undefined && kind !== 'projection') return undefined
+  if (!('topic' in value) || typeof value.topic !== 'string') return undefined
+  if (!('frame' in value) || !isFrame(value.frame)) return undefined
+  return {
+    kind: 'projection',
+    id: value.id,
+    topic: value.topic,
+    frame: value.frame,
+    invocationId: value.invocationId,
+    createdAt: value.createdAt,
+  }
+}
+
+function isJob(value: unknown): value is Job {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'actionId' in value &&
+    typeof value.actionId === 'string' &&
+    'principal' in value &&
+    typeof value.principal === 'object' &&
+    value.principal !== null &&
+    'orgId' in value.principal &&
+    typeof value.principal.orgId === 'string'
+  )
+}
+
+function hasKey(value: unknown): value is EnqueueOptions & { key: string } {
+  return (
+    typeof value === 'object' && value !== null && 'key' in value && typeof value.key === 'string'
+  )
+}
+
+function isFrame(value: unknown): value is ServerFrame {
+  return typeof value === 'object' && value !== null && 't' in value && typeof value.t === 'string'
 }
 
 export function createMemoryOutbox(): Outbox {
-  const records = new Map<string, ProjectionRecord>()
+  const records = new Map<string, OutboxRecord>()
 
   return {
     async append(next) {
@@ -44,7 +144,7 @@ export function createMemoryOutbox(): Outbox {
     async pending(limit) {
       // Stops at the limit. Copying every record to return the first hundred
       // made each pass cost the whole backlog, and draining it quadratic.
-      const found: ProjectionRecord[] = []
+      const found: OutboxRecord[] = []
       for (const record of records.values()) {
         if (limit !== undefined && found.length >= limit) break
         found.push(record)
@@ -63,11 +163,16 @@ export interface ProjectionWorkerOptions {
   /** How many records to take per pass. */
   batchSize?: number
   /**
-   * A pass could not finish. `record` is the projection that failed to
-   * publish, or absent when the outbox itself failed — reading what is
-   * pending, or marking it delivered.
+   * Hand a job record to its runner. Without it a job record stays pending,
+   * and is reported, rather than being marked delivered unsent.
    */
-  onError?: (error: unknown, record?: ProjectionRecord) => void
+  enqueue?: (record: JobRecord) => Promise<unknown>
+  /**
+   * A pass could not finish. `record` is the record that failed to deliver,
+   * or absent when the outbox itself failed — reading what is pending, or
+   * marking it delivered.
+   */
+  onError?: (error: unknown, record?: OutboxRecord) => void
 }
 
 export interface ProjectionWorker {
@@ -83,7 +188,7 @@ export interface ProjectionWorker {
 }
 
 /**
- * Drains the outbox into the backplane.
+ * Drains the outbox: projections into the backplane, jobs into their runners.
  *
  * Delivery is at least once: a record is marked delivered only after publish
  * resolves, so a crash between the two redelivers it. That is safe because
@@ -99,7 +204,7 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
   let stopped = false
 
   const pass = async (): Promise<number> => {
-    let records: ProjectionRecord[]
+    let records: OutboxRecord[]
     try {
       records = await outbox.pending(batchSize)
     } catch (error) {
@@ -111,7 +216,14 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
     const delivered: string[] = []
     for (const record of records) {
       try {
-        await backplane.publish(record.topic, record.frame)
+        if (isJobRecord(record)) {
+          if (!options.enqueue) throw new Error(`No runner can take job ${record.id}`)
+          // Under its key, so a second enqueue after a crash before the mark
+          // below is the same job, not another.
+          await options.enqueue(record)
+        } else {
+          await backplane.publish(record.topic, record.frame)
+        }
         delivered.push(record.id)
       } catch (error) {
         // Leave it pending; the next pass tries again.
@@ -189,4 +301,44 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
       await running
     },
   }
+}
+
+/**
+ * An outbox and a transaction runner that commit together, in memory.
+ *
+ * Appends made inside a transaction are held on its handle and applied only
+ * if the work succeeds, exactly as a database outbox written in the same
+ * transaction as the data would be. For tests, demos, and an in-memory app
+ * whose own stores join the same runner.
+ */
+export function createMemoryTransactionalOutbox(): {
+  outbox: Outbox
+  transactions: TransactionRunner
+} {
+  const committed = createMemoryOutbox()
+  const staged = new WeakMap<object, OutboxRecord[]>()
+
+  const transactions: TransactionRunner = {
+    async run(work) {
+      const tx = {}
+      staged.set(tx, [])
+      const result = await work(tx)
+      // Only now, with the work done, does what it recorded exist.
+      await committed.append(staged.get(tx) ?? [])
+      staged.delete(tx)
+      return result
+    },
+  }
+
+  const outbox: Outbox = {
+    transactional: true,
+    async append(records, tx) {
+      const held = typeof tx === 'object' && tx !== null ? staged.get(tx) : undefined
+      if (held) held.push(...records)
+      else await committed.append(records)
+    },
+    pending: (limit) => committed.pending(limit),
+    markDelivered: (ids) => committed.markDelivered(ids),
+  }
+  return { outbox, transactions }
 }

@@ -22,13 +22,14 @@
  * | One accepted outcome for the current claim | The idempotency store fences completion by token |
  * | The action's writes commit or roll back together | A transaction runner is configured and every store joins it |
  * | The accepted outcome commits with those writes | The idempotency store joins that same transaction |
- * | The projection intent commits with them | **Not provided by the current ports** |
+ * | Projection intent and scheduled jobs commit with them | The outbox is `transactional` and writes in the same database |
  * | An external effect happens exactly once | Never. Noda cannot know |
  *
- * The projection row is the one this used to claim. It cannot hold: `Outbox.append`
- * takes no transaction handle, and neither `IdempotencyStore` implementation
- * uses the one its signature offers. An outbox on Redis and a store on Postgres
- * do not commit together, and no runner the application supplies can make them.
+ * `Outbox.append` takes the transaction handle, and an outbox that writes in
+ * the same database as the data (Postgres, through `@noda/prisma`) makes the
+ * intent atomic with it. An outbox on Redis and a store on Postgres still do
+ * not commit together, and no runner the application supplies can make them:
+ * with those, intent is recorded after the commit, best effort.
  *
  * The gap is observable today rather than only in a deployed system. With
  * `projection: 'on-commit'`, an action that writes and then throws publishes

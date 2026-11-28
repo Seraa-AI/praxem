@@ -40,6 +40,7 @@ import {
   type StoreRecord,
 } from './store'
 import { createMemoryOutbox, createProjectionWorker } from './outbox'
+import type { JobRecord } from './outbox'
 import type { Outbox, ProjectionWorker } from './outbox'
 import type { IdempotencyStore } from './idempotency'
 import type { EnqueueOptions, Job, Runner, Schedule } from './jobs'
@@ -294,7 +295,7 @@ export interface InvokeOptions {
 
 /** Jobs an invocation scheduled, held until it commits. */
 interface HeldSchedules {
-  pending: Array<{ runner: Runner; job: Job; options: EnqueueOptions }>
+  pending: Array<{ runner: Runner; runnerName: string; job: Job; options: EnqueueOptions }>
   count: number
 }
 
@@ -364,14 +365,15 @@ export class Runtime {
       // Delivery failures are non-fatal by design — the record stays pending
       // and the next pass retries — so they go where other non-fatal
       // conditions go rather than straight to the console.
+      enqueue: (record) => this.enqueueRecorded(record),
       onError: (error, record) =>
         this.log.warn(
           'projection.deferred',
-          'A projection could not be delivered and stays pending for the next pass.',
+          'An outbox record could not be delivered and stays pending for the next pass.',
           {
             error,
             ...spreadIf('projectionId', record?.id),
-            ...spreadIf('topic', record?.topic),
+            ...spreadIf('topic', record && 'topic' in record ? record.topic : undefined),
             ...spreadIf('invocationId', record?.invocationId),
           },
         ),
@@ -775,8 +777,8 @@ export class Runtime {
       trace?: Pick<TraceMeta, 'traceId' | 'invocationId'>
       surface?: Surface
     },
-  ): Promise<{ runner: Runner; job: Job }> {
-    const runner = this.runnerFor(actionId, options.runner)
+  ): Promise<{ runner: Runner; runnerName: string; job: Job }> {
+    const { runner, name: runnerName } = this.runnerFor(actionId, options.runner)
 
     const action = this.app.actions[actionId]
     if (!action) throw new RuntimeError('not_found', `Unknown action: ${actionId}`)
@@ -784,6 +786,7 @@ export class Runtime {
 
     return {
       runner,
+      runnerName,
       job: {
         actionId,
         input,
@@ -828,7 +831,10 @@ export class Runtime {
    * alternative is a scheduling call that fails with "cannot read enqueue of
    * undefined" in a process nobody is watching.
    */
-  private runnerFor(actionId: string, requested: string | undefined): Runner {
+  private runnerFor(
+    actionId: string,
+    requested: string | undefined,
+  ): { runner: Runner; name: string } {
     const runners = this.options.runners ?? {}
     const name = requested ?? this.options.defaultRunner
     const available = Object.keys(runners)
@@ -852,7 +858,7 @@ export class Runtime {
       )
     }
 
-    return runner
+    return { runner, name }
   }
 
   /**
@@ -1280,7 +1286,7 @@ export class Runtime {
         // work, but cannot publish a stale attempt after another took over.
         if (projection === 'on-commit' && !claim) {
           changeSet.onCommit((change) => {
-            recorded.push(this.record([change], trace.invocationId))
+            recorded.push(this.record([change], trace.invocationId, tx))
           })
         }
 
@@ -1365,8 +1371,33 @@ export class Runtime {
         }
 
         if (projection === 'on-success' || claim)
-          await this.record(changeSet.changes(), trace.invocationId)
+          await this.record(changeSet.changes(), trace.invocationId, tx)
         else await Promise.all(recorded)
+
+        // A job the action scheduled is written with its writes, when the
+        // outbox can join the transaction: it then exists if and only if they
+        // committed, and the dispatcher hands it to its runner afterwards.
+        // Whatever is left (an outbox that cannot join, or a schedule nobody
+        // awaited) is queued after the commit, best effort.
+        if (this.options.outbox?.transactional && scheduled.pending.length > 0) {
+          const jobs = scheduled.pending.splice(0)
+          await this.options.outbox.append(
+            jobs.map(({ runnerName, job, options }): JobRecord => {
+              // Always set by ctx.schedule; derived here only if it was not.
+              const key = options.key ?? this.newId('job')
+              return {
+                kind: 'job',
+                id: `job:${key}`,
+                runner: runnerName,
+                job,
+                options: { ...options, key },
+                invocationId: trace.invocationId,
+                createdAt: new Date().toISOString(),
+              }
+            }),
+            tx,
+          )
+        }
 
         return result
       })
@@ -1757,7 +1788,11 @@ export class Runtime {
    * because publishing something a transaction then rolls back is the failure
    * this whole boundary exists to prevent.
    */
-  private async record(changes: Change[], invocationId: string): Promise<void> {
+  private async record(
+    changes: Change[],
+    invocationId: string,
+    tx?: TransactionHandle,
+  ): Promise<void> {
     if (changes.length === 0) return
 
     const records = changes.map((change) => ({
@@ -1770,7 +1805,18 @@ export class Runtime {
       ...this.frameFor(change),
     }))
 
-    await this.options.outbox!.append(records)
+    await this.options.outbox!.append(records, tx)
+  }
+
+  /** Hand a recorded job to its runner, under the key it was scheduled with. */
+  private async enqueueRecorded(record: JobRecord): Promise<void> {
+    const runner = this.options.runners?.[record.runner]
+    if (!runner) {
+      throw new Error(
+        `Job ${record.id} names runner "${record.runner}", which this app does not declare`,
+      )
+    }
+    await runner.enqueue(record.job, record.options)
   }
 
   /**
@@ -2031,10 +2077,12 @@ export class Runtime {
         const key =
           options.key ??
           `${call.execution?.idempotencyKey ?? call.trace.invocationId}:schedule:${++held.count}`
-        return this.prepareSchedule(actionId, input, options, meta).then(({ runner, job }) => {
-          held.pending.push({ runner, job, options: { ...options, key } })
-          return key
-        })
+        return this.prepareSchedule(actionId, input, options, meta).then(
+          ({ runner, runnerName, job }) => {
+            held.pending.push({ runner, runnerName, job, options: { ...options, key } })
+            return key
+          },
+        )
       }) as Schedule,
 
       // Bound to this invocation: a tool call the model makes runs as the same

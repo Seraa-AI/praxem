@@ -163,7 +163,15 @@ export type { ThreadRuntimeOptions } from './thread-runtime'
 
 // Durability (invocation lifecycle: commit, then deliver)
 export { createMemoryOutbox, createProjectionWorker } from './outbox'
-export type { Outbox, ProjectionRecord, ProjectionWorker, ProjectionWorkerOptions } from './outbox'
+export type {
+  JobRecord,
+  Outbox,
+  OutboxRecord,
+  ProjectionRecord,
+  ProjectionWorker,
+  ProjectionWorkerOptions,
+} from './outbox'
+export { createMemoryTransactionalOutbox, isJobRecord, parseOutboxRecord } from './outbox'
 export { createMemoryIdempotencyStore } from './idempotency'
 export type { IdempotencyOutcome, IdempotencyStore, MemoryIdempotencyOptions } from './idempotency'
 
