@@ -134,3 +134,45 @@ if (error) return <Retry error={error} />
 
 `isMissing` means a read finished and found nothing. It is not read again until the id changes or
 the record arrives on its own, so a deleted record does not loop.
+
+## Reading part of a record
+
+A record is held once, however many components show it. A header that shows a todo's title has no
+reason to render when its status moves, so pass `select` and the component renders only when what
+it selected changes:
+
+```tsx
+// Renders when the title changes, and for nothing else on the todo.
+const title = useResource({ type: 'todo', id, select: (todo) => todo.title })
+
+// An object is compared by its members, so this is just as quiet.
+const badge = useResource({
+  type: 'todo',
+  id,
+  select: (todo) => ({ status: todo.status, assignee: todo.assigneeId }),
+})
+
+// A derived view of a list: renders when the count changes, not on every edit.
+const open = useCollection(
+  'todo.list',
+  { action: 'todos.list' },
+  { select: (todos) => todos.filter((todo) => todo.status === 'open').length },
+)
+```
+
+Selections are compared one level deep by default: two arrays or plain objects are equal when each
+member is the same value. A selector that builds deeper structures should pass its own `equal`:
+
+```ts
+useCollection(
+  'todo.list',
+  { action: 'todos.list' },
+  {
+    select: (todos) => groupByStatus(todos),
+    equal: (a, b) => sameGroups(a, b),
+  },
+)
+```
+
+`useResourceState` takes `select` too. Its `isLoading` and `isMissing` still describe the record, so
+a selected field that happens to be `undefined` does not read as a missing record.
