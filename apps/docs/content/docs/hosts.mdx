@@ -92,40 +92,43 @@ jobs and serves nothing. The Fastify platform is not supported yet.
 
 ## TanStack Start
 
-HTTP is a server route, so Start's router serves it:
+HTTP is a server route, so Start's router serves it. Noda's handlers take Start's `{ request }` as
+they are:
 
 ```tsx
 // src/routes/api.$.tsx
 export const Route = createFileRoute('/api/$')({
-  server: {
-    handlers: {
-      GET: ({ request }) => noda.routes.GET(request),
-      POST: ({ request }) => noda.routes.POST(request),
-    },
-  },
+  server: { handlers: { GET: noda.routes.GET, POST: noda.routes.POST } },
 })
 ```
 
-The server entry opens the runtime and closes it on a signal:
+A route never sees a WebSocket upgrade, and neither does Start's fetch-style server entry. So the
+socket is taken by `nodaStart` in production and by `@noda/vite` in development:
 
 ```ts
 // src/server.ts
 import handler, { createServerEntry } from '@tanstack/react-start/server-entry'
+import { nodaStart } from '@noda/tanstack-start'
 
-export default await noda.mount(createServerEntry({ fetch: handler.fetch }))
+export default await nodaStart(noda, createServerEntry({ fetch: handler.fetch }))
 ```
-
-A route cannot take a WebSocket upgrade, so in development `@noda/vite` takes it, with no `mount`:
 
 ```ts
-plugins: [noda({ noda }), tanstackStart(), viteReact()]
+// vite.config.ts: no `mount`, since the route serves HTTP
+plugins: [
+  noda({ noda: async () => (await import('./src/server/noda')).noda }),
+  tanstackStart(),
+  viteReact(),
+]
 ```
 
-<Callout type="warn">
-  In production, Start's fetch-style server entry has no upgrade hook, so nothing serves `/_ai` and
-  live updates do not arrive. Until a Start host package covers it, serve the built app from a Node
-  server you control and attach `attachNodeSockets(noda)` to it.
-</Callout>
+`nodaStart` opens the runtime, closes it on SIGTERM and SIGINT, and adds a srvx plugin to the
+entry's default export. `srvx serve --entry dist/server/server.js`, which runs Start's Node build,
+reads it and attaches the socket to the server running the app, using the runtime the build bundled.
+
+In development Vite loads its config and Start's server bundle separately, so the module creating
+the runtime is evaluated twice. Keep `createNoda`'s default `singleton` there: both then get the same
+runtime, and the route that writes and the socket that delivers agree.
 
 ## Any Node server
 
