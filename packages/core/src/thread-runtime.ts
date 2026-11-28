@@ -100,7 +100,7 @@ export class ThreadRuntime {
       // Captured before the message is accepted. A cancellation requested after
       // this point applies to this turn, including while it waits in the queue.
       const cancellationVersion = await this.runtime.threadStore.cancellationVersion(input.threadId)
-      const thread = await this.openThread(input)
+      const thread = await this.runtime.openThread(input)
       const userMessageId = await this.writeUserMessage(input.threadId, input.message)
       prepared = { thread, userMessageId, cancellationVersion }
     })
@@ -167,88 +167,6 @@ export class ThreadRuntime {
     })
   }
 
-  /**
-   * Resolve the thread, authorize the sender, and create it if this send is
-   * what brings it into existence.
-   *
-   * Ahead of the queue because a refused sender should be refused now, not
-   * after waiting behind a turn they were never allowed to follow.
-   */
-  private async openThread(input: {
-    threadId: string
-    principal: Principal
-    definition?: string
-  }): Promise<Thread> {
-    const { threadId, principal } = input
-
-    const existing = await this.runtime.threadStore.get(threadId)
-    const definitionId =
-      existing?.definitionId ?? this.resolveDefinition(input.definition)?.definitionId
-    const definition = definitionId ? this.runtime.app.threads[definitionId] : undefined
-
-    const prospective: Thread = existing ?? {
-      id: threadId,
-      orgId: principal.orgId,
-      ...(definitionId ? { definitionId } : {}),
-      createdAt: new Date().toISOString(),
-    }
-
-    if (definition) {
-      const allowed = existing
-        ? await definition.access.participate({ thread: existing, principal })
-        : await (definition.access.create ?? definition.access.participate)({
-            thread: prospective,
-            principal,
-          })
-
-      if (!allowed) {
-        throw new RuntimeError(
-          'forbidden',
-          existing
-            ? `Not allowed to send to thread "${threadId}"`
-            : `Not allowed to start thread "${threadId}"`,
-        )
-      }
-    }
-
-    return (
-      existing ??
-      (await this.runtime.threadStore.create({
-        id: threadId,
-        orgId: principal.orgId,
-        ...(definitionId ? { definitionId } : {}),
-      }))
-    )
-  }
-
-  /**
-   * Which kind of work a new thread is, from what the sender named.
-   *
-   * An app declaring exactly one kind need not say which — there is nothing to
-   * be ambiguous about, and making every client name it would be ceremony. An
-   * app declaring several must, because guessing which one a message belongs to
-   * would pick a security policy on the sender's behalf.
-   */
-  private resolveDefinition(named?: string): { definitionId: string } | undefined {
-    const declared = Object.keys(this.runtime.app.threads)
-
-    if (named) {
-      if (!this.runtime.app.threads[named]) {
-        throw new RuntimeError('bad_request', `No thread definition "${named}" in this app`)
-      }
-      return { definitionId: named }
-    }
-
-    if (declared.length === 1) return { definitionId: declared[0]! }
-    if (declared.length === 0) return undefined
-
-    throw new RuntimeError(
-      'bad_request',
-      `This app declares ${declared.length} thread definitions (${declared.join(', ')}), ` +
-        'so a send must name which kind of thread it is starting.',
-    )
-  }
-
   private stateFor(threadId: string): ThreadTurns {
     const existing = this.turns.get(threadId)
     if (existing) return existing
@@ -292,7 +210,10 @@ export class ThreadRuntime {
     // The in-process queue orders turns in this process; the lease orders them
     // in the thread. Without it two workers each believe they are next and the
     // transcript interleaves two conversations nobody had.
-    const lease = await this.takeTurnLease(threadId, controller)
+    const lease = await this.runtime.takeTurnLease(threadId, controller, {
+      ...spreadIf('leaseMs', this.options.turnLeaseMs),
+      ...spreadIf('waitMs', this.options.turnWaitMs),
+    })
 
     try {
       // Acquiring the lease precedes the first assistant mutation. A process
@@ -519,78 +440,6 @@ export class ThreadRuntime {
         closed = true
         if (timer) clearTimeout(timer)
         control.close()
-      },
-    }
-  }
-
-  /**
-   * Hold the right to run a turn in this thread until it finishes.
-   *
-   * Waits rather than refuses, because a second message on a busy thread is
-   * normal use and the in-process queue already treats it that way — the lease
-   * only extends that to threads whose turn is running somewhere else.
-   *
-   * The heartbeat is what makes the lease safe to expire. A holder that stops
-   * renewing is presumed dead and its lease is taken over; a holder that finds
-   * its own renewal refused has *been* taken over, and must abort — otherwise
-   * two processes run one thread, each believing it is the one, which is the
-   * failure the lease exists to prevent.
-   */
-  private async takeTurnLease(
-    threadId: string,
-    controller: AbortController,
-  ): Promise<{ value: TurnLease; release(): Promise<void> }> {
-    const signal = controller.signal
-    const leaseMs = this.options.turnLeaseMs ?? 15_000
-    const waitMs = this.options.turnWaitMs ?? 30_000
-    const holder = this.runtime.id('turn')
-    const store = this.runtime.threadStore
-
-    const deadline = Date.now() + waitMs
-    let lease: TurnLease | undefined
-    while (!(lease = await store.acquireTurn(threadId, { holder, leaseMs }))) {
-      if (Date.now() >= deadline) {
-        throw new RuntimeError(
-          'conflict',
-          `Thread "${threadId}" is running a turn elsewhere and did not finish in time.`,
-        )
-      }
-      if (signal.aborted) throw signal.reason ?? new Error('Stopped before this turn started')
-      // Polled rather than notified: a lease released by a process that then
-      // crashed would leave a waiter listening for an event nobody will send.
-      await new Promise((resolve) => setTimeout(resolve, Math.min(100, leaseMs / 4)))
-    }
-
-    // Renewed at a third of the lease, so two heartbeats can be lost to a slow
-    // network before anything is presumed dead.
-    const timer = setInterval(
-      () => {
-        void store
-          .renewTurn(threadId, lease, leaseMs)
-          .then((held) => {
-            if (held) return
-            // Somebody else is running this thread now. Stopping is the only
-            // honest response: continuing would write into a transcript another
-            // process believes it owns, and both would be half right.
-            clearInterval(timer)
-            controller.abort(
-              new Error(`Lost the turn lease on thread "${threadId}" — another process took it`),
-            )
-          })
-          .catch(() => {
-            // A transient failure is not a lost lease. The next beat decides, and
-            // the lease outlives three of them.
-          })
-      },
-      Math.max(1, Math.floor(leaseMs / 3)),
-    )
-    unrefIfPossible(timer)
-
-    return {
-      value: lease,
-      async release() {
-        clearInterval(timer)
-        await store.releaseTurn(threadId, lease)
       },
     }
   }

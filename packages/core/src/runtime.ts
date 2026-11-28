@@ -29,7 +29,7 @@ import type {
   RuntimeEnv,
   TraceMeta,
 } from './context'
-import type { ThreadStore, ThreadWrite, ThreadWriter, TurnLease } from './thread'
+import type { Thread, ThreadStore, ThreadWrite, ThreadWriter, TurnLease } from './thread'
 import type { TopicScheme } from './topics'
 import {
   ChangeSet,
@@ -188,6 +188,10 @@ export const errors = {
 export const DEFAULT_INVOCATION_LEASE_MS = 10_000
 
 export interface RuntimeOptions {
+  /** How long a thread's turn lease survives without a heartbeat. Defaults to 15 s. */
+  turnLeaseMs?: number
+  /** How long a turn waits for a lease another holder owns before giving up. Defaults to 30 s. */
+  turnWaitMs?: number
   app: App<any>
   backplane: Backplane
   threads: ThreadStore
@@ -541,15 +545,26 @@ export class Runtime {
     // An app-declared topic, or nothing anyone declared.
     if (threadId === undefined) return this.canWatchTopic(principal, topic)
 
-    const thread = await this.threadStore.get(threadId)
+    let thread = await this.threadStore.get(threadId)
 
     // Nothing exists under that id, so there is nothing to disclose. Refusing
     // would break the ordinary flow, since a client joins the topic before the
     // first send creates the thread.
-    if (!thread) return true
+    //
+    // A log with no record is not nothing, though. Every way of taking a turn
+    // writes the record before the first event, so events with no record mean
+    // either a first send that landed between these two reads, which a second
+    // look finds, or a log nobody owns, which nobody may read.
+    if (!thread) {
+      if (!(await this.threadStore.describeResume(threadId)).hasEvents) return true
+      thread = await this.threadStore.get(threadId)
+      if (!thread) return false
+    }
 
     const definition = thread.definitionId ? this.app.threads[thread.definitionId] : undefined
-    if (!definition) return true
+    // No policy declared: the thread is its organization's, as every other
+    // record is, rather than everyone's.
+    if (!definition) return thread.orgId === principal.orgId
 
     return definition.access.read({ thread, principal })
   }
@@ -859,9 +874,175 @@ export class Runtime {
 
     if (!job.thread) return this.invoke(job.actionId, job.input, call)
 
-    return this.asTurnOf(job.thread.threadId, (thread) =>
-      this.invoke(job.actionId, job.input, { ...call, thread }),
+    return this.asTurnOf(job.thread.threadId, job.principal, (thread, signal) =>
+      this.invoke(job.actionId, job.input, { ...call, thread, signal }),
     )
+  }
+
+  /**
+   * Resolve the thread, authorize the sender, and create it if this send is
+   * what brings it into existence.
+   *
+   * Shared by every way of taking a turn: a message, a job, a nested call
+   * that names a thread. A guarantee that held for one and not the others
+   * would not be a guarantee.
+   *
+   * Ahead of the queue because a refused sender should be refused now, not
+   * after waiting behind a turn they were never allowed to follow.
+   */
+  async openThread(
+    input: { threadId: string; principal: Principal; definition?: string },
+    options: { background?: boolean } = {},
+  ): Promise<Thread> {
+    const { threadId, principal } = input
+
+    const existing = await this.threadStore.get(threadId)
+    const definitionId =
+      existing?.definitionId ??
+      this.resolveDefinition(input.definition, options.background === true)?.definitionId
+    const definition = definitionId ? this.app.threads[definitionId] : undefined
+
+    const prospective: Thread = existing ?? {
+      id: threadId,
+      orgId: principal.orgId,
+      ...(definitionId ? { definitionId } : {}),
+      createdAt: new Date().toISOString(),
+    }
+
+    if (definition) {
+      const allowed = existing
+        ? await definition.access.participate({ thread: existing, principal })
+        : await (definition.access.create ?? definition.access.participate)({
+            thread: prospective,
+            principal,
+          })
+
+      if (!allowed) {
+        throw new RuntimeError(
+          'forbidden',
+          existing
+            ? `Not allowed to send to thread "${threadId}"`
+            : `Not allowed to start thread "${threadId}"`,
+        )
+      }
+    }
+
+    return (
+      existing ??
+      (await this.threadStore.create({
+        id: threadId,
+        orgId: principal.orgId,
+        ...(definitionId ? { definitionId } : {}),
+      }))
+    )
+  }
+
+  /**
+   * Which kind of work a new thread is, from what the sender named.
+   *
+   * An app declaring exactly one kind need not say which — there is nothing to
+   * be ambiguous about, and making every client name it would be ceremony. An
+   * app declaring several must, because guessing which one a message belongs to
+   * would pick a security policy on the sender's behalf.
+   */
+  private resolveDefinition(
+    named: string | undefined,
+    background: boolean,
+  ): { definitionId: string } | undefined {
+    const declared = Object.keys(this.app.threads)
+
+    if (named) {
+      if (!this.app.threads[named]) {
+        throw new RuntimeError('bad_request', `No thread definition "${named}" in this app`)
+      }
+      return { definitionId: named }
+    }
+
+    if (declared.length === 1) return { definitionId: declared[0]! }
+    if (declared.length === 0) return undefined
+    // A job or nested call names no kind of thread. Guessing among several
+    // would pick a security policy on its behalf, so it creates a thread with
+    // none, which only its own organization may read or join.
+    if (background) return undefined
+
+    throw new RuntimeError(
+      'bad_request',
+      `This app declares ${declared.length} thread definitions (${declared.join(', ')}), ` +
+        'so a send must name which kind of thread it is starting.',
+    )
+  }
+
+  /**
+   * Hold the right to run a turn in this thread until it finishes.
+   *
+   * Waits rather than refuses, because a second message on a busy thread is
+   * normal use and the in-process queue already treats it that way — the lease
+   * only extends that to threads whose turn is running somewhere else.
+   *
+   * The heartbeat is what makes the lease safe to expire. A holder that stops
+   * renewing is presumed dead and its lease is taken over; a holder that finds
+   * its own renewal refused has *been* taken over, and must abort — otherwise
+   * two processes run one thread, each believing it is the one, which is the
+   * failure the lease exists to prevent.
+   */
+  async takeTurnLease(
+    threadId: string,
+    controller: AbortController,
+    options: { leaseMs?: number; waitMs?: number } = {},
+  ): Promise<{ value: TurnLease; release(): Promise<void> }> {
+    const signal = controller.signal
+    const leaseMs = options.leaseMs ?? this.options.turnLeaseMs ?? 15_000
+    const waitMs = options.waitMs ?? this.options.turnWaitMs ?? 30_000
+    const holder = this.id('turn')
+    const store = this.threadStore
+
+    const deadline = Date.now() + waitMs
+    let lease: TurnLease | undefined
+    while (!(lease = await store.acquireTurn(threadId, { holder, leaseMs }))) {
+      if (Date.now() >= deadline) {
+        throw new RuntimeError(
+          'conflict',
+          `Thread "${threadId}" is running a turn elsewhere and did not finish in time.`,
+        )
+      }
+      if (signal.aborted) throw signal.reason ?? new Error('Stopped before this turn started')
+      // Polled rather than notified: a lease released by a process that then
+      // crashed would leave a waiter listening for an event nobody will send.
+      await new Promise((resolve) => setTimeout(resolve, Math.min(100, leaseMs / 4)))
+    }
+
+    // Renewed at a third of the lease, so two heartbeats can be lost to a slow
+    // network before anything is presumed dead.
+    const timer = setInterval(
+      () => {
+        void store
+          .renewTurn(threadId, lease, leaseMs)
+          .then((held) => {
+            if (held) return
+            // Somebody else is running this thread now. Stopping is the only
+            // honest response: continuing would write into a transcript another
+            // process believes it owns, and both would be half right.
+            clearInterval(timer)
+            controller.abort(
+              new Error(`Lost the turn lease on thread "${threadId}" — another process took it`),
+            )
+          })
+          .catch(() => {
+            // A transient failure is not a lost lease. The next beat decides, and
+            // the lease outlives three of them.
+          })
+      },
+      Math.max(1, Math.floor(leaseMs / 3)),
+    )
+    unrefIfPossible(timer)
+
+    return {
+      value: lease,
+      async release() {
+        clearInterval(timer)
+        await store.releaseTurn(threadId, lease)
+      },
+    }
   }
 
   /**
@@ -875,22 +1056,59 @@ export class Runtime {
    */
   private async asTurnOf<T>(
     threadId: string,
-    run: (thread: { threadId: string; messageId: string }) => Promise<T>,
+    principal: Principal,
+    run: (
+      thread: { threadId: string; messageId: string; lease: TurnLease },
+      signal: AbortSignal,
+    ) => Promise<T>,
+    outer: { signal?: AbortSignal; turn?: { threadId: string; lease?: TurnLease } } = {},
   ): Promise<T> {
-    const messageId = this.newId('msg')
-    await this.emitThreadEvent(threadId, { type: 'message.started', messageId, role: 'assistant' })
+    const controller = new AbortController()
+    const stop = () => controller.abort(outer.signal?.reason)
+    if (outer.signal?.aborted) stop()
+    outer.signal?.addEventListener('abort', stop, { once: true })
 
+    // Into the thread whose turn the caller already holds: the caller was
+    // admitted and owns the lease, so this turn carries it. Taking it again
+    // would wait on itself until it gave up.
+    const carried =
+      outer.turn?.threadId === threadId && outer.turn.lease ? outer.turn.lease : undefined
+
+    // Otherwise the same two steps as a message: admission before the first
+    // event is written, then the lease, held until the last one.
+    let taken: { value: TurnLease; release(): Promise<void> } | undefined
     try {
-      const result = await run({ threadId, messageId })
-      await this.emitThreadEvent(threadId, { type: 'message.completed', messageId })
-      return result
-    } catch (error) {
-      await this.emitThreadEvent(threadId, {
-        type: 'message.failed',
-        messageId,
-        error: toWireError(error),
-      })
-      throw error
+      if (!carried) {
+        await this.openThread({ threadId, principal }, { background: true })
+        taken = await this.takeTurnLease(threadId, controller)
+      }
+      const lease = carried ?? taken?.value
+      if (!lease) throw new Error(`No turn lease for thread "${threadId}"`)
+
+      const messageId = this.newId('msg')
+      await this.emitThreadEvent(
+        threadId,
+        { type: 'message.started', messageId, role: 'assistant' },
+        { lease },
+      )
+      try {
+        const result = await run({ threadId, messageId, lease }, controller.signal)
+        await this.emitThreadEvent(threadId, { type: 'message.completed', messageId }, { lease })
+        return result
+      } catch (error) {
+        await this.emitThreadEvent(
+          threadId,
+          { type: 'message.failed', messageId, error: toWireError(error) },
+          { lease },
+        ).catch(() => {
+          // The lease was lost: the thread is someone else's now, and saying
+          // so in it is not this turn's to do.
+        })
+        throw error
+      }
+    } finally {
+      outer.signal?.removeEventListener('abort', stop)
+      await taken?.release().catch(() => {})
     }
   }
 
@@ -1776,8 +1994,11 @@ export class Runtime {
         // A named thread means the callee owns its own transcript, so it gets
         // its own turn rather than appending to the caller's.
         if (options?.threadId) {
-          const result = await this.asTurnOf(options.threadId, (thread) =>
-            this.invoke(actionId, input, { ...nested, thread }),
+          const result = await this.asTurnOf(
+            options.threadId,
+            call.principal,
+            (thread, signal) => this.invoke(actionId, input, { ...nested, signal, thread }),
+            { signal: call.signal, ...spreadIf('turn', call.thread) },
           )
           return result.output
         }

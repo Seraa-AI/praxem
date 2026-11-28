@@ -58,12 +58,14 @@ guarantee.
 
 ## Authorization
 
-| Guarantee                                                                   | Condition                                                                                                  | Where it stops                                                       |
-| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| Every call meets the same guards, whoever makes it: a button, a tool, a job | Always                                                                                                     |                                                                      |
-| A topic join is authorized like a read of what it carries                   | Resources implement `resolve`; lists are owned by a resource; your own topics declare `parse` and `access` | Anything unclaimed is refused                                        |
-| A socket stops receiving what it can no longer see                          | Someone asks: `runtime.revalidateSessions`, or node-ws's `validateSession` timer                           | Between a change of access and that check, the socket still receives |
-| A client never chooses its identity                                         | Always: the principal comes from your resolver                                                             | The resolver is yours                                                |
+| Guarantee                                                                          | Condition                                                                                                     | Where it stops                                                                                                    |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Every call meets the same guards, whoever makes it: a button, a tool, a job        | Always                                                                                                        |                                                                                                                   |
+| A topic join is authorized like a read of what it carries                          | Resources implement `resolve`; lists are owned by a resource; your own topics declare `parse` and `access`    | Anything unclaimed is refused                                                                                     |
+| A job or a nested call that writes into a thread meets the same rules as a message | Always: the thread's `participate` policy (or `create`, for a new thread), and its turn lease for every write | A thread a job creates has no definition unless the app declares exactly one; it is then its organization's alone |
+| A thread is never readable by everyone by default                                  | A thread with no definition is its organization's; a log with no thread record is nobody's                    |                                                                                                                   |
+| A socket stops receiving what it can no longer see                                 | Someone asks: `runtime.revalidateSessions`, or node-ws's `validateSession` timer                              | Between a change of access and that check, the socket still receives                                              |
+| A client never chooses its identity                                                | Always: the principal comes from your resolver                                                                | The resolver is yours                                                                                             |
 
 ## External effects
 
