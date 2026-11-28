@@ -44,9 +44,28 @@ export async function toWebRequest(
   const method = incoming.method ?? 'GET'
   if (method === 'GET' || method === 'HEAD') return new Request(url, { method, headers })
 
+  // A body parser that ran first (Express's `express.json()`, Nest's default)
+  // has already drained the stream and left the result on `req.body`. Reading
+  // the stream again would hand Noda an empty body, which surfaces as a
+  // validation error about input nobody sent.
+  if (incoming.readableEnded && 'body' in incoming) {
+    return new Request(url, { method, headers, body: parsedBody(incoming.body, headers) })
+  }
+
   const chunks: Buffer[] = []
   for await (const chunk of incoming) chunks.push(Buffer.from(chunk))
   return new Request(url, { method, headers, body: Buffer.concat(chunks) })
+}
+
+/** A body some earlier middleware parsed, back into bytes Noda can read. */
+function parsedBody(body: unknown, headers: Headers): Uint8Array<ArrayBuffer> | string {
+  if (Buffer.isBuffer(body)) return new Uint8Array(body)
+  if (typeof body === 'string') return body
+  // Parsed from JSON, so it goes back as JSON: the content length the client
+  // sent no longer describes it.
+  headers.delete('content-length')
+  headers.set('content-type', 'application/json')
+  return JSON.stringify(body ?? null)
 }
 
 export async function sendWebResponse(outgoing: ServerResponse, response: Response): Promise<void> {
