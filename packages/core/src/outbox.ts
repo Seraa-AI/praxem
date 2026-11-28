@@ -38,8 +38,14 @@ export function createMemoryOutbox(): Outbox {
       for (const record of next) records.set(record.id, record)
     },
     async pending(limit) {
-      const all = [...records.values()]
-      return limit === undefined ? all : all.slice(0, limit)
+      // Stops at the limit. Copying every record to return the first hundred
+      // made each pass cost the whole backlog, and draining it quadratic.
+      const found: ProjectionRecord[] = []
+      for (const record of records.values()) {
+        if (limit !== undefined && found.length >= limit) break
+        found.push(record)
+      }
+      return found
     },
     async markDelivered(ids) {
       for (const id of ids) records.delete(id)
@@ -129,14 +135,20 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
 
   const loop = async (): Promise<number> => {
     let total = 0
-    do {
+    for (;;) {
       again = false
       const delivered = await pass()
       total += delivered
       // A full batch means more may be waiting behind it.
       if (delivered >= batchSize) again = true
-    } while (again && !stopped)
-    return total
+      if (!again || stopped) return total
+      // Let everything else run before the next pass. Over a backplane that
+      // never awaits real I/O — the in-memory one — each pass resolves in
+      // microtasks alone, and back-to-back passes held the event loop for
+      // seconds while a burst fanned out: no timer, no socket read, no other
+      // request in all that time.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
   }
 
   // Never rejects. Both callers fire it without waiting — an invocation's
