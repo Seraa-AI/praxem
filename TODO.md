@@ -37,7 +37,7 @@ the next periodic check. A record a socket is watching stays delivered between
 those points.
 → `docs/ideas/auth-ideas.md`
 
-**Schema versioning.** Measured for queued invocations: a job accepted under one
+**Schema versioning.** What happens today is tested (`schema-drift.test.ts` in core and client) and written up on the guarantees page. Measured for queued invocations: a job accepted under one
 input schema is validated against whatever is installed when it runs, so a
 deploy can retroactively invalidate accepted work. Loud, dead-lettered, and
 unrecoverable in place. → `docs/ideas/noda-contract-restoration.md`

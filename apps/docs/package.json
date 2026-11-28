@@ -9,6 +9,7 @@
     "start": "node .output/server/index.mjs",
     "preview": "vite preview",
     "typecheck": "fumadocs-mdx && tsc --noEmit",
+    "test": "vitest run",
     "postinstall": "fumadocs-mdx"
   },
   "dependencies": {
@@ -38,6 +39,7 @@
     "@vitejs/plugin-react": "^6.3.0",
     "nitro": "3.0.261103-rc",
     "tailwindcss": "^4.3.5",
-    "typescript": "^5.7.2"
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
   }
 }

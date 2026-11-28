@@ -147,8 +147,10 @@ done yet, read [TODO.md](./TODO.md).
 2. **Context is composed, not declared.** A plugin's own stores are base context;
    everything else is composed with `action.with(...)`, and reaching for a facility
    that was not composed is a compile error.
-3. **Nothing uncommitted is published.** Changes project at commit boundaries by
-   default (`projection: 'on-commit'`), or at action end for transactional stores.
+3. **Nothing is published before the action succeeds.** Changes project when the
+   action returns, by default (`projection: 'on-success'`). `on-commit` publishes as
+   each write lands. What each guarantee depends on is in the
+   [guarantees](./apps/docs/content/docs/guarantees.mdx) page.
 4. **The app owns its topic vocabulary.** The protocol treats a topic as an opaque
    string; the runtime derives identity topics from declared resources.
 5. **Plugins know nothing about transport.** No TanStack, no `ws`, no Node HTTP,
@@ -215,10 +217,16 @@ Pre-1.0. Working end to end in `apps/todo-start`, against Postgres and Redis:
 - collection invalidation answered by a canonical refetch
 - Redis storage, a web/worker split, and five crash scenarios run with `SIGKILL`
 - typed plugin extensions with validated, public-by-selection metadata
+- guards, and authorization on every kind of topic join, with live sockets
+  re-checked when access changes
+- validated wire frames, bounded buffers, and deliberate `overloaded` refusals
+- optimistic writes, collection merges, and a snapshot on every resource join
 
-Not done yet, and tracked in [TODO.md](./TODO.md): authorization on resource and
-collection topics, a session contract behind the principal, structural
-validation and bounds on wire frames, optimistic writes, and approvals.
+What each of these guarantees, and under which conditions, is the
+[guarantees](./apps/docs/content/docs/guarantees.mdx) page. Not done yet, and
+tracked in [TODO.md](./TODO.md): producer backpressure, versioned payloads
+across a deploy, and a Redis idempotency outcome that can outlive a failed
+commit if the process dies.
 
 ## Licence
 

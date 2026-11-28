@@ -177,7 +177,7 @@ Trace of `client.actions['todos.create']({ title: 'x' })`, in order.
 
 5. Look up `action` and `plugin` via `app.actions` / `app.pluginOf`. Unknown id → `RuntimeError('not_found')`.
 6. Validate input against the schema if declared (`validateOrThrow`).
-7. Create a `ChangeSet` and, when projection is `on-commit` (the default), subscribe to it so each committed mutation publishes immediately (`runtime.ts:105`).
+7. Create a `ChangeSet`. With `projection: 'on-commit'` it is subscribed to, so each mutation records its projection as it lands; with `on-success` (the default) everything is recorded when the action returns.
 8. Build the `RuntimeEnv` (`runtime.ts:210`): principal, signal, trace, a store registry bound to this ChangeSet, a thread writer (real or no-op), and `invoke` for nested calls.
 9. Resolve facilities — `action.context?.(env)` — then assemble `ctx`:
 
@@ -274,10 +274,10 @@ That is the entire mechanism behind "no publish calls in domain code". It also d
 
 **Two projection modes** (`RuntimeOptions.projection`):
 
-- `on-commit` (default) — publish as each store call returns. A watcher sees `pending → running → completed` during a long action.
-- `on-success` — hold everything until the action returns. Correct for a transactional store where nothing is durable until commit.
+- `on-success` (default) — hold everything until the action returns, then record it to the outbox.
+- `on-commit` — record as each store call returns. A watcher sees `pending → running → completed` during a long action, at the cost of publishing writes a later failure rolls back.
 
-> **This is the biggest gap between code and design.** `runners.md` says explicitly not to project `status: running` from an uncommitted action, and `client-runtime.md` says the client must not invent it. `on-commit` does exactly that, and because each store call commits independently, a crash mid-action leaves `running` persisted with no invocation record to recover from. There is also no outbox: if `publish` fails after the store write succeeded, no client ever learns. The scoreboard in `noda-thesis.md` lists this as _"not done, and currently wrong."_
+Either way delivery goes through the outbox, at least once, and a failed mutation publishes invalidations for what it touched. The outbox is not atomic with the data: intent is recorded inside the transaction callback, so a commit that then fails can deliver a projection for a rolled-back write, followed by its repair. The full set of conditions is the docs site's [guarantees](../apps/docs/content/docs/guarantees.mdx) page.
 
 ---
 

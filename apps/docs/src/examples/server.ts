@@ -19,8 +19,31 @@ export const TodoSchema = z.object({
 })
 type Todo = z.infer<typeof TodoSchema>
 
-// Your data layer: anything with get / list / create / update / delete.
-declare const todoTable: ResourceStore<Todo, void, { title: string }>
+// Your data layer: anything with get / list / create / update / delete. A Map
+// here, so this file runs as it stands; in an app it is your database.
+const rows = new Map<string, Todo>()
+const todoTable: ResourceStore<Todo, void, { title: string }> = {
+  get: async (id) => rows.get(id) ?? null,
+  list: async () => [...rows.values()],
+  create: async ({ title }) => {
+    const todo = {
+      id: crypto.randomUUID(),
+      title,
+      done: false,
+      updatedAt: new Date().toISOString(),
+    }
+    rows.set(todo.id, todo)
+    return todo
+  },
+  update: async (id, patch) => {
+    const current = rows.get(id)
+    if (!current) throw new Error(`No todo ${id}`)
+    const next = { ...current, ...patch, updatedAt: new Date().toISOString() }
+    rows.set(id, next)
+    return next
+  },
+  delete: async (id) => void rows.delete(id),
+}
 
 const todos = definePlugin({
   id: 'todos',
