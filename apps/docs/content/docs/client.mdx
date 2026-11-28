@@ -176,3 +176,28 @@ useCollection(
 
 `useResourceState` takes `select` too. Its `isLoading` and `isMissing` still describe the record, so
 a selected field that happens to be `undefined` does not read as a missing record.
+
+## What this caller may do
+
+The server's guards decide every call. To decide what to _show_, ask them through the client
+instead of calling the endpoint:
+
+```tsx
+const { useCan } = createNodaHooks<App>()
+
+function ApproveButton({ id }: { id: string }) {
+  // undefined while asking, then true or false: the guard-filtered manifest's answer.
+  const canDecide = useCan('approvals.decide')
+  if (!canDecide) return null
+  return <button onClick={() => decide.run({ id })}>Approve</button>
+}
+```
+
+`client.manifest()` returns the whole list, and `client.can(actionId)` one answer. Both read the
+manifest once per principal and share it; `client.reset()` forgets it, and `useCan` asks again. If
+the manifest cannot be read, `useCan` answers `false`: hiding a control is the safe default, and the
+server refuses the call either way. The answer can go stale between a change of role and the next
+reset, which costs a refused call, never one that should not have run.
+
+Guards see no input, so this answers "may I approve anything", not "may I approve this one". A rule
+about a particular record belongs in the action, and the view reads it from the record.

@@ -498,3 +498,39 @@ export function useThread(input: { id: string | undefined }): UseThreadResult {
 
   return { messages: state.messages, status, queued: state.turn.queued, error, send, stop }
 }
+
+/**
+ * Whether this caller may invoke an action: the server's guards' answer, for
+ * deciding whether to show the control that calls it.
+ *
+ * `undefined` while asking, then `true` or `false`. Asked again after
+ * `client.reset()`, since the answer belongs to the previous principal. If the
+ * manifest cannot be read the answer is `false`: hiding a control is the safe
+ * default, and the server refuses the call either way.
+ */
+export function useCan(actionId: string): boolean | undefined {
+  const client = useNodaClient()
+  const [answer, setAnswer] = useState<{ key: string; can: boolean } | undefined>(undefined)
+  const [generation, setGeneration] = useState(0)
+
+  useEffect(() => client.onManifestChange(() => setGeneration((value) => value + 1)), [client])
+
+  const key = `${generation}:${actionId}`
+  useEffect(() => {
+    let live = true
+    client.manifest().then(
+      (actions) => {
+        if (live) setAnswer({ key, can: actions.some((action) => action.id === actionId) })
+      },
+      () => {
+        if (live) setAnswer({ key, can: false })
+      },
+    )
+    return () => {
+      live = false
+    }
+  }, [client, actionId, key])
+
+  // An answer for another action, or another principal, is no answer yet.
+  return answer?.key === key ? answer.can : undefined
+}

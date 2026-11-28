@@ -29,5 +29,5 @@ export const client = createClient<DeskApp>({
   onError: (error) => console.warn('[noda]', error.message),
 })
 
-export const { useAction, useCollection, useConnection, useResourceState, useThread } =
+export const { useAction, useCan, useCollection, useConnection, useResourceState, useThread } =
   createNodaHooks<DeskApp>()

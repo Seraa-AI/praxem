@@ -6,6 +6,7 @@ import {
   type Selection,
   type UseCollectionOptions,
   useAction as useActionBase,
+  useCan as useCanBase,
   useCollectionSelection,
   useResourceSelection,
   useThread,
@@ -143,6 +144,13 @@ export function createNodaHooks<A extends App<any>>() {
     useResource,
     useResourceState,
     useCollection,
+
+    /**
+     * Whether this caller may invoke the action, by the server's guards:
+     * `undefined` while asking. For showing controls; the server still decides
+     * every call.
+     */
+    useCan: (actionId: keyof ActionsOf<A> & string): boolean | undefined => useCanBase(actionId),
 
     useThread: (input: { id: string | undefined }): UseThreadResult => useThread(input),
 
