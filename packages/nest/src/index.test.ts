@@ -1,0 +1,101 @@
+import 'reflect-metadata'
+import type { INestApplication } from '@nestjs/common'
+import { NestFactory } from '@nestjs/core'
+import {
+  createNoda,
+  defineApp,
+  definePlugin,
+  memoryStorage,
+  silentSink,
+  type Noda,
+} from '@noda/core'
+import { afterEach, describe, expect, it } from 'vitest'
+import WebSocket from 'ws'
+import { z } from 'zod'
+import { NODA, NodaModule } from './index'
+
+function runtime() {
+  return createNoda({
+    app: defineApp({
+      plugins: [
+        definePlugin({
+          id: 'notes',
+          actions: (action) => ({
+            echo: action({
+              input: z.object({ text: z.string() }),
+              output: z.string(),
+              execute: ({ text }) => text,
+            }),
+          }),
+        }),
+      ],
+      principal: () => ({ orgId: 'org', userId: 'u' }),
+    }),
+    storage: memoryStorage(),
+    singleton: false,
+    log: silentSink,
+  })
+}
+
+const apps: INestApplication[] = []
+afterEach(async () => {
+  await Promise.all(apps.splice(0).map((app) => app.close()))
+})
+
+async function boot(noda: Noda | (() => Promise<Noda>)) {
+  const app = await NestFactory.create(NodaModule.forRoot({ noda }), { logger: false })
+  apps.push(app)
+  await app.listen(0)
+  const address = app.getHttpServer().address()
+  if (!address || typeof address === 'string') throw new Error('No port')
+  return { app, origin: `http://localhost:${address.port}` }
+}
+
+describe('NodaModule', () => {
+  it("serves the routes from Nest's server, behind Nest's JSON body parser", async () => {
+    const { origin } = await boot(runtime())
+    const response = await fetch(`${origin}/api/actions/notes.echo`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'hello' }),
+    })
+    expect(await response.json()).toMatchObject({ data: 'hello' })
+  })
+
+  it("leaves every other path to Nest's own routing", async () => {
+    const { origin } = await boot(runtime())
+    const response = await fetch(`${origin}/elsewhere`)
+    expect(response.status).toBe(404)
+    expect(await response.json()).toMatchObject({ statusCode: 404 })
+  })
+
+  it("takes the socket upgrade on Nest's HTTP server", async () => {
+    const { origin } = await boot(runtime())
+    const socket = new WebSocket(`${origin.replace('http', 'ws')}/_ai`)
+    await new Promise<void>((resolve, reject) => {
+      socket.once('open', () => resolve())
+      socket.once('error', reject)
+    })
+    socket.close()
+  })
+
+  it('builds the runtime from a factory, and lets providers inject it', async () => {
+    const noda = runtime()
+    const { app } = await boot(async () => noda)
+    expect(app.get(NODA)).toBe(noda)
+  })
+
+  it('closes the runtime when the application closes', async () => {
+    const noda = runtime()
+    let closed = false
+    const close = noda.close.bind(noda)
+    noda.close = async () => {
+      closed = true
+      await close()
+    }
+    const { app } = await boot(noda)
+    apps.length = 0
+    await app.close()
+    expect(closed).toBe(true)
+  })
+})

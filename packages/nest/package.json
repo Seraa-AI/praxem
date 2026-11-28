@@ -1,0 +1,81 @@
+{
+  "name": "@noda/nest",
+  "version": "0.0.0",
+  "description": "NestJS module: serves a Noda runtime from a Nest app, with the socket upgrade and lifecycle.",
+  "keywords": [
+    "noda",
+    "nestjs",
+    "nest"
+  ],
+  "homepage": "https://github.com/Seraa-AI/noda/tree/main/packages/nest#readme",
+  "bugs": {
+    "url": "https://github.com/Seraa-AI/noda/issues"
+  },
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md",
+    "NOTICE"
+  ],
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "module": "./dist/index.js",
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "clean": "rm -rf dist .turbo",
+    "prepack": "cp ../../NOTICE NOTICE"
+  },
+  "dependencies": {
+    "@noda/core": "workspace:*",
+    "@noda/node-ws": "workspace:*"
+  },
+  "devDependencies": {
+    "@nestjs/common": "^12.6.3",
+    "@nestjs/core": "^12.6.3",
+    "@nestjs/platform-express": "^12.6.3",
+    "@types/node": "^22.10.2",
+    "@types/ws": "^8.5.13",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "tsup": "^8.5.0",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8",
+    "ws": "^8.18.0",
+    "zod": "^3.24.1"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Seraa-AI/noda.git",
+    "directory": "packages/nest"
+  },
+  "author": "Seraa AI",
+  "main": "./dist/index.cjs",
+  "types": "./dist/index.d.ts",
+  "engines": {
+    "node": ">=20.12"
+  },
+  "peerDependencies": {
+    "@nestjs/common": ">=10",
+    "@nestjs/core": ">=10"
+  }
+}
