@@ -2,7 +2,7 @@
  * Type-level acceptance for `createNodaHooks().useCollection`. Checked by
  * `tsc --noEmit`; each negative is a `@ts-expect-error`.
  */
-import { defineAction, defineApp, definePlugin } from '@noda/core'
+import { defineAction, defineApp, definePlugin, defineResource } from '@noda/core'
 import { z } from 'zod'
 import { createNodaHooks } from './create-hooks'
 
@@ -10,6 +10,7 @@ const Note = z.object({ id: z.string(), title: z.string() })
 
 const notes = definePlugin({
   id: 'notes',
+  resources: { note: defineResource({ schema: Note }) },
   actions: {
     list: defineAction({ effect: 'read', output: z.array(Note), execute: () => [] }),
     page: defineAction({
@@ -23,7 +24,7 @@ const notes = definePlugin({
 })
 const app = defineApp({ plugins: [notes] })
 
-const { useCollection } = createNodaHooks<typeof app>()
+const { useCollection, useResourceState } = createNodaHooks<typeof app>()
 
 export function Probe() {
   const list = useCollection('notes', { action: 'notes.list' })
@@ -43,4 +44,15 @@ export function Probe() {
   useCollection('notes.search', { action: 'notes.page', input: { query: 1 } })
 
   return [title, pageTitle]
+}
+
+export function ResourceStates() {
+  const state = useResourceState({ type: 'note', id: '1' })
+  // The record is the resource's own type; the states are plain booleans.
+  const title: string | undefined = state.data?.title
+  const flags: boolean[] = [state.isLoading, state.isMissing, state.isStale]
+  const failure: Error | undefined = state.error
+  // @ts-expect-error not a resource this app declares
+  useResourceState({ type: 'nope', id: '1' })
+  return [title, flags, failure]
 }

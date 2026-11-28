@@ -17,12 +17,7 @@ type AppTypes<A> = A extends App<any> ? A['_types'] : never
 type ActionsOf<A> = AppTypes<A>['actions']
 type ResourcesOf<A> = AppTypes<A>['resources']
 
-/**
- * One canonical entity, live. Because the cache is normalized by type + id,
- * every component watching the same resource sees the same object (brief §10) —
- * a component can track a Todo without knowing a thread exists.
- */
-export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A> & string>(input: {
+export interface UseResourceInput<A extends App<any>, Type extends keyof ResourcesOf<A> & string> {
   type: Type
   id: string | undefined
   /**
@@ -38,7 +33,36 @@ export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A
    * `resources.resolve` works for any resource that implements it.
    */
   resolve?: boolean
-}): ResourceEntity<ResourcesOf<A>[Type]> | undefined {
+}
+
+/**
+ * What a view needs to render a record honestly: the record, and which of the
+ * four states it is in when there is none.
+ */
+export interface UseResourceResult<T> {
+  data: T | undefined
+  /** A read is on its way and there is nothing to show yet. */
+  isLoading: boolean
+  /**
+   * A read finished and found nothing — deleted, never existed, or not this
+   * caller's to see. Distinct from loading, which will end, and from an error,
+   * which might go away on a retry.
+   */
+  isMissing: boolean
+  /** The last read failed. Cleared by the next one that succeeds. */
+  error: Error | undefined
+  /** Showing a value the server said to stop trusting, while a fresh read is owed. */
+  isStale: boolean
+}
+
+/**
+ * One canonical entity, live, with loading, missing and failed told apart.
+ * Because the cache is normalized by type + id, every component watching the
+ * same resource sees the same object (brief §10).
+ */
+export function useResourceState<A extends App<any>, Type extends keyof ResourcesOf<A> & string>(
+  input: UseResourceInput<A, Type>,
+): UseResourceResult<ResourceEntity<ResourcesOf<A>[Type]>> {
   const client = useNodaClient<A>()
   const { type, id, load, resolve } = input
   const handle = useMemo(() => (id ? client.resource(type, id) : undefined), [client, type, id])
@@ -62,6 +86,10 @@ export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A
     () => false,
   )
 
+  const [reading, setReading] = useState(false)
+  const [missing, setMissing] = useState<string | undefined>(undefined)
+  const [error, setError] = useState<Error | undefined>(undefined)
+
   const loadRef = useRef(load)
   loadRef.current = load
   const inFlight = useRef<string | undefined>(undefined)
@@ -77,11 +105,14 @@ export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A
 
     const attempt = stale ? `${id}:revalidate` : id
     if (inFlight.current === attempt) return
+    // A read already found nothing for this id; reading again would loop.
+    if (!entity && missing === id) return
 
     const fetcher = loadRef.current
     if (!fetcher && !resolve) return
 
     inFlight.current = attempt
+    setReading(true)
     const pending = fetcher
       ? fetcher(client).then((loaded) => client.normalize(type, loaded))
       : // Envelopes normalize on the way in, so nothing else is needed here.
@@ -93,14 +124,34 @@ export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A
     void pending.then(
       () => {
         if (inFlight.current === attempt && !handle?.isStale()) inFlight.current = undefined
+        setReading(false)
+        setError(undefined)
+        // Resolved, and the cache still has nothing: the server had nothing.
+        setMissing(handle?.get() === undefined ? id : undefined)
       },
-      () => {
+      (failure: unknown) => {
         inFlight.current = undefined
+        setReading(false)
+        setError(failure instanceof Error ? failure : new Error(String(failure)))
       },
     )
-  }, [client, handle, type, id, entity, stale, resolve])
+  }, [client, handle, type, id, entity, stale, resolve, missing])
 
-  return entity
+  const isMissing = entity === undefined && id !== undefined && missing === id
+  return {
+    data: entity,
+    isLoading: entity === undefined && reading,
+    isMissing,
+    error,
+    isStale: stale,
+  }
+}
+
+/** One canonical entity, live. `useResourceState` for loading, missing and failed. */
+export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A> & string>(
+  input: UseResourceInput<A, Type>,
+): ResourceEntity<ResourcesOf<A>[Type]> | undefined {
+  return useResourceState<A, Type>(input).data
 }
 
 export interface UseCollectionResult<T> {

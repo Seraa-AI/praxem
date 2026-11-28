@@ -7,10 +7,13 @@ import {
   useAction as useActionBase,
   useCollection as useCollectionBase,
   useResource as useResourceBase,
+  useResourceState as useResourceStateBase,
   useThread,
   useConnection,
   type UseActionResult,
   type UseCollectionResult,
+  type UseResourceInput,
+  type UseResourceResult,
   type UseThreadResult,
 } from './hooks'
 import { useNodaClient, type NodaProviderProps } from './provider'
@@ -78,6 +81,12 @@ export function createNodaHooks<A extends App<any>>() {
       /** Hydrate through discovery when the cache has never seen this record. */
       resolve?: boolean
     }): ResourceEntity<ResourcesOf<A>[Type]> | undefined => useResourceBase<A, Type>(input),
+
+    /** `useResource`, with loading, missing and failed told apart. */
+    useResourceState: <Type extends keyof ResourcesOf<A> & string>(
+      input: UseResourceInput<A, Type>,
+    ): UseResourceResult<ResourceEntity<ResourcesOf<A>[Type]>> =>
+      useResourceStateBase<A, Type>(input),
 
     /**
      * A collection read from one of this app's actions. The entry type comes from
