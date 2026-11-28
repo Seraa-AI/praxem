@@ -13,6 +13,8 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 status=0
 for dir in packages/*/; do
+  # A directory a branch switch left behind holds build output and no manifest.
+  [ -f "${dir}package.json" ] || continue
   name=$(node -p "require('./${dir}package.json').name")
   (cd "$dir" && pnpm pack --pack-destination "$out" >/dev/null)
   tarball=$(ls -t "$out"/*.tgz | head -1)

@@ -10,7 +10,8 @@
       "@noda/react",
       "@noda/node-ws",
       "@noda/redis",
-      "@noda/nest"
+      "@noda/nest",
+      "@noda/tanstack-start"
     ]
   ],
   "linked": [],
