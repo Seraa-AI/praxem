@@ -87,11 +87,13 @@ guarantee.
 
 ## Not yet
 
-- **Schema changes across a deploy.** Nothing versions a payload yet, so what was accepted under one
+- **Schema changes across a deploy.** Payloads are not migrated yet, so what was accepted under one
   schema meets whichever is installed when it is next read:
-  - **A queued job** is validated again when it runs. A payload the new schema refuses fails with
-    `validation_failed`, which is not retryable, so the runner dead-letters it rather than
-    retrying forever.
+  - **A queued job** records its plugin's `version`. A process running an older version refuses it,
+    retryable (`conflict`, with `retryAfterMs`), so after a rollback or during a rolling deploy it
+    waits for a process that understands it. A job from an older version is validated against the
+    current schema when it runs. A payload that schema refuses fails with `validation_failed`, which
+    is not retryable, so the runner dead-letters it rather than retrying forever.
   - **A thread part** is validated when written, and replayed as stored. A part the client's current
     schema refuses is dropped and reported through the client's `onError`, so the rest of the
     thread still renders.

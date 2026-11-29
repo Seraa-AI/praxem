@@ -65,6 +65,17 @@ export interface PluginDefinition<
 > extends LifecycleHooks {
   id: Id
   /**
+   * The version of this plugin's contract: its actions' inputs, its parts.
+   * Defaults to 1. Raise it when a change means work recorded under the old
+   * shape must not be read by the new code as if nothing had changed.
+   *
+   * Recorded on every job this plugin's actions are scheduled as. A process
+   * running an older version refuses a job recorded by a newer one, as
+   * retryable, instead of reading data it predates: during a rolling deploy,
+   * or after a rollback, the job waits for a process that understands it.
+   */
+  version?: number
+  /**
    * How this plugin reaches its data, given the services the application opened.
    *
    * A function of services rather than a factory built at module scope, because
@@ -175,6 +186,8 @@ export interface Plugin<
 > {
   readonly kind: 'plugin'
   readonly id: Id
+  /** See `PluginDefinition.version`. */
+  readonly version: number
   readonly store: ((services: Requires) => StoreFactory<Stores>) | undefined
   readonly resources: Resources
   readonly parts: Parts
@@ -278,6 +291,7 @@ export function definePlugin<
   > = {
     kind: 'plugin',
     id: definition.id,
+    version: versionOf(definition),
     store: definition.store,
     middleware: definition.middleware ?? [],
     guards: definition.guards ?? [],
@@ -792,4 +806,14 @@ function transactionsOf(plugins: readonly AnyPlugin[]): TransactionRunner | unde
   }
 
   return [...runners][0]
+}
+
+function versionOf(definition: { id: string; version?: number }): number {
+  const version = definition.version ?? 1
+  if (!Number.isInteger(version) || version < 1) {
+    throw new Error(
+      `Plugin "${definition.id}" declares version ${version}; a version is a whole number from 1`,
+    )
+  }
+  return version
 }
