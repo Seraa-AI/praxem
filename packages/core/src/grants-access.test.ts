@@ -11,7 +11,7 @@ import { resourceStore } from './store'
 const Grant = z.object({ id: z.string(), noteId: z.string(), userId: z.string() })
 const Note = z.object({ id: z.string(), title: z.string() })
 
-function setup() {
+function setup(options: { perViewer?: boolean } = {}) {
   const grants = new Map<string, z.infer<typeof Grant>>()
   const notes = new Map<string, z.infer<typeof Note>>()
   const table = <T extends { id: string }>(rows: Map<string, T>) => ({
@@ -42,6 +42,7 @@ function setup() {
         resources: (resource) => ({
           grant: resource({
             schema: Grant,
+            perViewer: options.perViewer ?? false,
             grantsAccess: (grant) => ({ userId: grant.userId }),
           }),
           note: resource({ schema: Note }),
@@ -87,6 +88,13 @@ const ana = { principal: { orgId: 'acme', userId: 'ana' } }
 describe('a record that grants access', () => {
   it('re-checks the sockets of the person a new grant names', async () => {
     const { runtime, control } = setup()
+    await runtime.invoke('notes.share', { id: 'g1', noteId: 'n1', userId: 'bob' }, ana)
+    await runtime.drainProjections()
+    expect(control).toEqual([{ t: 'sessions.revalidate', userId: 'bob' }])
+  })
+
+  it('narrows by the grant as written even when watchers are sent no data for it', async () => {
+    const { runtime, control } = setup({ perViewer: true })
     await runtime.invoke('notes.share', { id: 'g1', noteId: 'n1', userId: 'bob' }, ana)
     await runtime.drainProjections()
     expect(control).toEqual([{ t: 'sessions.revalidate', userId: 'bob' }])
