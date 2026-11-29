@@ -64,8 +64,9 @@ export interface Job {
 }
 
 /**
- * What a driver accepts beyond what Noda knows about — priority, attempts,
- * a queue name, a dead-letter target.
+ * Options every runner accepts, beyond what Noda knows about. Most options
+ * belong to one driver and are declared per runner in `RunnerOptions`; this
+ * is for the few every runner the app has understands.
  *
  * Empty here and widened by the application:
  *
@@ -122,7 +123,57 @@ export interface BuiltinEnqueueOptions {
   runner?: string
 }
 
-export type EnqueueOptions = BuiltinEnqueueOptions & JobOptions
+/**
+ * Each runner's own options, by the name the app gives the runner in
+ * `runners`. Empty here and widened by the application:
+ *
+ * ```ts
+ * declare module '@noda/core' {
+ *   interface RunnerOptions {
+ *     background: { priority?: number; attempts?: number } // BullMQ
+ *     durable: { workflowTimeout?: string } // Temporal
+ *   }
+ * }
+ * ```
+ *
+ * `ctx.schedule` then takes a runner's options only with that runner named:
+ * `{ runner: 'background', priority: 1 }` is accepted, and
+ * `{ runner: 'durable', priority: 1 }` is a type error. An option for one
+ * driver can no longer be handed to another that ignores it. Without a named
+ * runner a call is offered only what every runner accepts, since which runner
+ * is the default is a fact of the deployment, not of the types.
+ *
+ * Still declaration merging, for the reason `JobOptions` is: a plugin is
+ * written without knowing which app installs it, and the names are the app's.
+ */
+export interface RunnerOptions {}
+
+/** The runners the app declared options for, by name. */
+export type RunnerName = keyof RunnerOptions & string
+
+type SharedEnqueueOptions = BuiltinEnqueueOptions & JobOptions
+
+/**
+ * What `ctx.schedule` accepts. While no `RunnerOptions` are declared, the
+ * shared options and any runner name, as before. Once they are, a union
+ * keyed on `runner`: each declared runner with its own options, or no runner
+ * with the shared ones.
+ */
+export type EnqueueOptions = [RunnerName] extends [never]
+  ? SharedEnqueueOptions
+  : | (SharedEnqueueOptions & { runner?: undefined })
+    | {
+        [Name in RunnerName]: SharedEnqueueOptions & { runner: Name } & RunnerOptions[Name]
+      }[RunnerName]
+
+/**
+ * What a driver serving `Name` is handed: the shared options, and its own.
+ * Its own are optional here even if declared required, because a call to the
+ * app's default runner may name no runner, and then carries only the shared
+ * options.
+ */
+export type RunnerOptionsOf<Name extends RunnerName> = SharedEnqueueOptions &
+  Partial<RunnerOptions[Name]>
 
 /**
  * Something that carries an execution request away and brings it back later.
@@ -194,10 +245,16 @@ export interface JobConsumer {
  * do not: `enqueue(transport, job, options)` here becomes `enqueue(job, options)`
  * on the built object.
  */
-export interface RunnerDefinition<Value> {
+export interface RunnerDefinition<Value, Options extends object = EnqueueOptions> {
   name: string
   start(context: LifecycleContext): Value | Promise<Value>
-  enqueue(value: Value, job: Job, options: EnqueueOptions): Promise<string>
+  /**
+   * `Options` is what this driver reads, `RunnerOptionsOf<'background'>` for
+   * the runner the app names `background`. The runtime hands a runner only
+   * options checked at the schedule call site for that runner, or the shared
+   * options every runner accepts.
+   */
+  enqueue(value: Value, job: Job, options: Options): Promise<string>
   consume?(
     value: Value,
     run: (job: Job, jobId: string) => Promise<void>,
@@ -219,7 +276,13 @@ export interface RunnerDefinition<Value> {
  * so a runner declared per-plugin would be written in one place and used from
  * another. Which runners exist is a property of the application.
  */
-export function defineRunner<Value>(definition: RunnerDefinition<Value>): Runner {
+export function defineRunner<Value, Options extends object = EnqueueOptions>(
+  typed: RunnerDefinition<Value, Options>,
+): Runner {
+  // Held as the general definition the runtime calls. Method parameters are
+  // checked both ways, which is what lets a driver read its own options typed;
+  // the schedule call site is where they were checked against this runner.
+  const definition: RunnerDefinition<Value> = typed
   // The lifecycle, the counted starts and the use-before-start error are all
   // exactly a service's, so this is one rather than a second copy of them.
   const opened = defineService({

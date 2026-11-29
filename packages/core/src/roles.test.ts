@@ -413,9 +413,13 @@ describe('Several runners in one app', () => {
     const noda = runtimeFor(twoRunnerApp([], 'background'))
     await noda.start()
 
-    await expect(
-      noda.runtime.schedule('notes.touch', {}, { runner: 'realtime' }, { principal }),
-    ).rejects.toThrow(/on runner "realtime": this app declares background, durable/)
+    // From outside the types, as a name arriving over the protocol does: the
+    // types refuse an undeclared runner, and this is the runtime's answer to a
+    // caller they never saw.
+    const options = JSON.parse('{ "runner": "realtime" }')
+    await expect(noda.runtime.schedule('notes.touch', {}, options, { principal })).rejects.toThrow(
+      /on runner "realtime": this app declares background, durable/,
+    )
 
     await noda.close()
   })

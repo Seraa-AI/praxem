@@ -722,11 +722,13 @@ priority belong to the driver, which already has opinions about all of them. The
 reference app's BullMQ driver is about forty lines, and an unset `REDIS_URL`
 swaps in an in-process one that needs no infrastructure.
 
-A driver's own options reach plugin code without core learning them. `JobOptions`
-is an empty interface the application widens — `priority`, `attempts` — so every
-`ctx.schedule` call is checked against what this app's queue actually accepts.
-Declaration merging rather than a type parameter, because a plugin is written
-without knowing which app installs it.
+A driver's own options reach plugin code without core learning them.
+`RunnerOptions` is an empty interface the application widens, one entry per
+runner name: `background: { priority, attempts }`. `ctx.schedule` takes a
+runner's options only with that runner named, so an option for one driver can't
+be handed to another that ignores it. `JobOptions` remains for options every
+runner accepts. Declaration merging rather than a type parameter, because a
+plugin is written without knowing which app installs it.
 
 `ctx.schedule` takes an Action object, as `ctx.invoke` does, so a scheduled call
 is checked against the target's schema at the keystroke that wrote it rather
