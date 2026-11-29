@@ -33,5 +33,14 @@ export async function typed() {
   // @ts-expect-error nor can it be asked about
   await notes.can('notes.delete')
 
-  return note
+  // The nested tree has the same types.
+  const nested: { id: string; title: string } = await notes.actions.notes.create({ title: 'x' })
+  // @ts-expect-error its input is the action's own
+  await notes.actions.notes.create({ title: 7 })
+  // @ts-expect-error and only declared actions are on it
+  await notes.actions.notes.delete({ id: 'n1' })
+  // @ts-expect-error nor are undeclared plugins
+  await notes.actions.billing.close({})
+
+  return [note, nested]
 }

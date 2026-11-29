@@ -191,9 +191,11 @@ agent's tools. It's typed by the app the way a client is:
 import { createCaller } from '@noda/core'
 import type { App } from './app'
 
-const notes = createCaller<App>(noda.runtime, principal)
-const note = await notes.invoke('notes.create', { title: 'Brief' })
+const caller = createCaller<App>(noda.runtime, principal)
+const note = await caller.actions.notes.create({ title: 'Brief' })
 ```
+
+`caller.actions['notes.create']` works too, for an id held in a variable.
 
 Each call goes through the same guards, validation and transaction as a call from the browser. A
 service that used to reach into another domain's tables now meets that domain's rules. An agent acts
@@ -204,7 +206,9 @@ const tools = createCaller<App>(noda.runtime, principal, { surface: 'agent' })
 await tools.can('notes.archive') // false where a guard allows only people
 ```
 
-Inside an action, use `ctx.invoke` instead. It inherits the action's principal and surface.
+Inside an action, use `ctx.invoke` instead. It runs in the action's own transaction and inherits its
+principal and surface.
+
 ## Connecting a socket
 
 A socket's first frame is `hello`, carrying the protocol version and, optionally, a credential. The

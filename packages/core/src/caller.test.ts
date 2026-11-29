@@ -53,6 +53,25 @@ describe('createCaller', () => {
     })
   })
 
+  it('calls through the nested tree and by id, as a client does', async () => {
+    const caller = createCaller<typeof app>(runtime(), { orgId: 'acme', userId: 'ana' })
+    expect(await caller.actions.notes.create({ title: 'Brief' })).toEqual({
+      title: 'Brief',
+      by: 'ana',
+    })
+    expect(await caller.actions['notes.create']({ title: 'Memo' })).toMatchObject({
+      title: 'Memo',
+    })
+  })
+
+  it('can be returned from an async function without being taken for a promise', async () => {
+    // A plugin's node is the risky one: without care, `notes.then` reads as
+    // an action, and awaiting the node calls it and never settles.
+    const make = async () => createCaller<typeof app>(runtime(), { orgId: 'acme' }).actions.notes
+    const notes = await make()
+    expect(await notes.archive({ id: 'n1' })).toBe(true)
+  })
+
   it('validates input as any call does', async () => {
     const notes = createCaller<typeof app>(runtime(), { orgId: 'acme' })
     await expect(notes.invoke('notes.create', JSON.parse('{"title": 7}'))).rejects.toMatchObject({

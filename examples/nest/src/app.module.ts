@@ -15,8 +15,8 @@ export class NoteStats {
 
   async summary() {
     // Typed by the app, as a client is: the id, the input and the output.
-    const notes = createCaller<NotesApp>(this.noda.runtime, { orgId: 'demo', userId: 'demo' })
-    const all = await notes.invoke('notes.list', undefined)
+    const caller = createCaller<NotesApp>(this.noda.runtime, { orgId: 'demo', userId: 'demo' })
+    const all = await caller.actions.notes.list(undefined)
     return { total: all.length, open: all.filter((note) => !note.done).length }
   }
 }

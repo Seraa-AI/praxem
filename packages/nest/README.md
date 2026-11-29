@@ -37,7 +37,7 @@ export class Billing {
   constructor(@Inject(NODA) private readonly noda: Noda) {}
 
   close(invoiceId: string, principal: Principal) {
-    return createCaller<App>(this.noda.runtime, principal).invoke('billing.close', { invoiceId })
+    return createCaller<App>(this.noda.runtime, principal).actions.billing.close({ invoiceId })
   }
 }
 ```

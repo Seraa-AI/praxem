@@ -27,6 +27,29 @@ export interface CallOptions {
   signal?: AbortSignal
 }
 
+/** One typed call, reached either way. */
+export type ServerActionCaller<Action> = (
+  input: ActionInputOf<Action>,
+  options?: CallOptions,
+) => Promise<ActionOutputOf<Action>>
+
+type PluginIdOf<Id> = Id extends `${infer Plugin}.${string}` ? Plugin : never
+type ActionKeyOf<Id, Plugin extends string> = Id extends `${Plugin}.${infer Key}` ? Key : never
+
+/**
+ * `caller.actions.notes.create(input)`, and `caller.actions['notes.create']`
+ * for an id held in a variable: the same tree a client has.
+ */
+export type ServerActionCallers<A> = {
+  [Id in ActionIdOf<A>]: ServerActionCaller<ActionsOf<A>[Id]>
+} & {
+  [Plugin in PluginIdOf<ActionIdOf<A>>]: {
+    [Key in ActionKeyOf<ActionIdOf<A>, Plugin>]: ServerActionCaller<
+      ActionsOf<A>[`${Plugin}.${Key}` & ActionIdOf<A>]
+    >
+  }
+}
+
 /**
  * Typed calls into the runtime, as one principal, from server code.
  *
@@ -37,6 +60,8 @@ export interface CallOptions {
  */
 export interface Caller<A> {
   readonly principal: Principal
+  /** Every action, as `actions.notes.create(input)`. */
+  readonly actions: ServerActionCallers<A>
   invoke<Id extends ActionIdOf<A>>(
     actionId: Id,
     input: ActionInputOf<ActionsOf<A>[Id]>,
@@ -50,8 +75,8 @@ export interface Caller<A> {
  * ```ts
  * import type { App } from './app'
  *
- * const notes = createCaller<App>(noda.runtime, principal)
- * const note = await notes.invoke('notes.create', { title: 'Brief' })
+ * const caller = createCaller<App>(noda.runtime, principal)
+ * const note = await caller.actions.notes.create({ title: 'Brief' })
  * ```
  *
  * Inside an action, use `ctx.invoke` instead: it joins the caller's
@@ -65,22 +90,64 @@ export function createCaller<A>(
   options: CallerOptions = {},
 ): Caller<A> {
   const surface = options.surface ?? 'ui'
+  const call = async (actionId: string, input: unknown, callOptions: CallOptions = {}) => {
+    const { output } = await runtime.invoke(actionId, input, {
+      principal,
+      surface,
+      ...spreadIf('requestKey', callOptions.requestKey),
+      ...spreadIf('signal', callOptions.signal),
+      ...spreadIf('trace', options.trace),
+    })
+    return output
+  }
   return {
     principal,
+    actions: actionTree<A>(call),
     async invoke<Id extends ActionIdOf<A>>(
       actionId: Id,
       input: ActionInputOf<ActionsOf<A>[Id]>,
-      call: CallOptions = {},
+      callOptions: CallOptions = {},
     ): Promise<ActionOutputOf<ActionsOf<A>[Id]>> {
       const { output } = await runtime.invoke<ActionOutputOf<ActionsOf<A>[Id]>>(actionId, input, {
         principal,
         surface,
-        ...spreadIf('requestKey', call.requestKey),
-        ...spreadIf('signal', call.signal),
+        ...spreadIf('requestKey', callOptions.requestKey),
+        ...spreadIf('signal', callOptions.signal),
         ...spreadIf('trace', options.trace),
       })
       return output
     },
     can: (actionId) => runtime.can(principal, actionId, { surface }),
   }
+}
+
+type Call = (actionId: string, input: unknown, options?: CallOptions) => Promise<unknown>
+
+/**
+ * The tree behind `caller.actions`. A plugin id reached first gives the
+ * plugin's actions, and a namespaced id gives the call itself.
+ *
+ * The public signature says what the app's types promise. The
+ * implementation can only promise a record of callers, since the tree is
+ * built from property names as they are read. An overload says that
+ * honestly: TypeScript checks the two signatures agree, and nothing is
+ * asserted. Ids the app does not declare are refused by the runtime, as
+ * `not_found`, like any unknown action.
+ */
+function actionTree<A>(call: Call): ServerActionCallers<A>
+function actionTree(call: Call, plugin?: string): Record<string, unknown>
+function actionTree(call: Call, plugin?: string): Record<string, unknown> {
+  return new Proxy<Record<string, unknown>>(
+    {},
+    {
+      get: (_target, property) => {
+        // Not an action: `then` would make the tree look like a promise to
+        // `await`, and symbols are the runtime asking about the object.
+        if (typeof property !== 'string' || property === 'then') return undefined
+        const id = plugin ? `${plugin}.${property}` : property
+        if (!id.includes('.')) return actionTree(call, id)
+        return (input: unknown, options?: CallOptions) => call(id, input, options)
+      },
+    },
+  )
 }
