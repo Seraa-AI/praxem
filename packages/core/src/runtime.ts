@@ -299,6 +299,27 @@ interface HeldSchedules {
   count: number
 }
 
+/**
+ * The transaction a nested call joins instead of opening its own.
+ *
+ * One invocation is one transaction however many actions it calls. A nested
+ * call that opened its own committed on its own: on Prisma, a second
+ * interactive transaction on another connection, which outlived its caller's
+ * rollback and could deadlock on a row the caller held.
+ */
+interface JoinedTransaction {
+  tx: TransactionHandle
+  scheduled: HeldSchedules
+  /** Shared, so the outermost call records and repairs every change once. */
+  changes: ChangeSet
+  /**
+   * A nested call that failed. Its partial writes cannot be undone alone
+   * inside one transaction, so nothing may commit past it, even when the
+   * caller caught the error.
+   */
+  failure?: RuntimeError
+}
+
 export interface CanOptions {
   /** Defaults to `'ui'`, the surface `invoke` assumes when none is named. */
   surface?: Surface
@@ -1222,6 +1243,17 @@ export class Runtime {
     }
   }
 
+  /** `ctx.invoke`: authorized like any call, run in the caller's transaction. */
+  private async invokeNested<T = unknown>(
+    actionId: string,
+    input: unknown,
+    options: InvokeOptions,
+    joined: JoinedTransaction,
+  ): Promise<InvokeResult<T>> {
+    await this.authorize(actionId, options)
+    return this.run<T>(actionId, input, options, undefined, undefined, joined)
+  }
+
   private async run<T = unknown>(
     actionId: string,
     input?: unknown,
@@ -1235,13 +1267,15 @@ export class Runtime {
       lease: ClaimLease
     },
     idempotencyKey?: string,
+    /** The caller's transaction, when this is a nested call. */
+    joined?: JoinedTransaction,
   ): Promise<InvokeResult<T>> {
     const action = this.app.actions[actionId]
     const plugin = this.app.pluginOf[actionId]
     if (!action || !plugin) throw new RuntimeError('not_found', `Unknown action: ${actionId}`)
 
     const parsed = action.input ? await validateOrThrow(action.input, input) : undefined
-    const changeSet = new ChangeSet()
+    const changeSet = joined?.changes ?? new ChangeSet()
     const projection = this.options.projection ?? 'on-success'
     const controller = new AbortController()
     options.signal?.addEventListener('abort', () => controller.abort(options.signal?.reason))
@@ -1263,18 +1297,15 @@ export class Runtime {
     }
 
     // The action's writes and the version bumps they produce run inside one
-    // transaction. The projection intent does not, whatever this looks like:
-    // `Outbox.append` takes no transaction handle, and neither idempotency
-    // implementation uses the one it is passed. So the runner rolls back the
-    // store and nothing else.
-    //
-    // That is a real limit rather than an oversight — an outbox on Redis and a
-    // store on Postgres cannot commit together, and no runner can make them.
-    // What holds instead is stated on `TransactionRunner`, in three tiers.
-    // → `docs/ideas/noda-execution-journal.md`
+    // transaction, and so do nested calls: they join it rather than open their
+    // own. Projection intent and scheduled jobs join it too when the outbox is
+    // `transactional`; otherwise they are recorded after the fact, and the
+    // idempotency stores never join it. What holds in each case is stated on
+    // `TransactionRunner`. → `docs/ideas/noda-execution-journal.md`
     try {
-      const scheduled: HeldSchedules = { pending: [], count: 0 }
-      const committed = await this.transactions.run(async (tx) => {
+      const scheduled: HeldSchedules = joined?.scheduled ?? { pending: [], count: 0 }
+      const work = async (tx: TransactionHandle): Promise<InvokeResult<T>> => {
+        const transaction: JoinedTransaction = joined ?? { tx, scheduled, changes: changeSet }
         // `on-commit` records each mutation as its store call returns. The
         // appends are collected rather than fired and forgotten, so the
         // transaction cannot commit before the intent it depends on is written —
@@ -1284,7 +1315,8 @@ export class Runtime {
         // A claimed attempt must cross its fence before any projection intent
         // becomes durable. `on-commit` remains available to unclaimed local
         // work, but cannot publish a stale attempt after another took over.
-        if (projection === 'on-commit' && !claim) {
+        // A nested call's writes reach the caller's hook: the change set is shared.
+        if (projection === 'on-commit' && !claim && !joined) {
           changeSet.onCommit((change) => {
             recorded.push(this.record([change], trace.invocationId, tx))
           })
@@ -1305,6 +1337,7 @@ export class Runtime {
           ...spreadIf('attemptId', claim?.token),
           tx,
           scheduled,
+          transaction,
         })
 
         const facilities = action.context ? await action.context(env) : {}
@@ -1341,6 +1374,9 @@ export class Runtime {
           // Rethrowing rolls the transaction back, so the writes go with it.
           throw asRuntimeError(error, actionId)
         }
+        // A nested call failed and the action carried on. Its writes are in
+        // this transaction and cannot be taken out of it alone.
+        if (transaction.failure) throw transaction.failure
 
         if (action.output) {
           output = await this.validateOutput(action, output)
@@ -1370,6 +1406,8 @@ export class Runtime {
           if (!accepted) throw new AttemptSupersededError(claim.requestKey)
         }
 
+        // The outermost call records for every call it made, once.
+        if (joined) return result
         if (projection === 'on-success' || claim)
           await this.record(changeSet.changes(), trace.invocationId, tx)
         else await Promise.all(recorded)
@@ -1400,7 +1438,10 @@ export class Runtime {
         }
 
         return result
-      })
+      }
+      const committed = joined ? await work(joined.tx) : await this.transactions.run(work)
+      // Committed by the caller, later: delivery is the caller's too.
+      if (joined) return committed
 
       // Only now, with the data durable, is there anything worth telling anyone.
       this.deliver()
@@ -1418,6 +1459,13 @@ export class Runtime {
           traceId: trace.traceId,
           actionId,
         })
+      }
+
+      // The caller's transaction is now unable to commit, and the caller repairs
+      // everything it touched, this call's changes included, when it rolls back.
+      if (joined) {
+        joined.failure ??= failure
+        throw failure
       }
 
       // Ownership loss is not an Action failure. Its outcome and projections
@@ -1980,6 +2028,8 @@ export class Runtime {
       tx?: TransactionHandle
       /** Jobs `ctx.schedule` holds until this invocation commits. */
       scheduled?: HeldSchedules
+      /** What `ctx.invoke` joins, so a nested call shares this transaction. */
+      transaction?: JoinedTransaction
     },
   ): RuntimeEnv {
     // Bound once per invocation. Every record written from inside the action —
@@ -2043,16 +2093,24 @@ export class Runtime {
           const result = await this.asTurnOf(
             options.threadId,
             call.principal,
-            (thread, signal) => this.invoke(actionId, input, { ...nested, signal, thread }),
+            (thread, signal) =>
+              call.transaction
+                ? this.invokeNested(
+                    actionId,
+                    input,
+                    { ...nested, signal, thread },
+                    call.transaction,
+                  )
+                : this.invoke(actionId, input, { ...nested, signal, thread }),
             { signal: call.signal, ...spreadIf('turn', call.thread) },
           )
           return result.output
         }
 
-        const result = await this.invoke(actionId, input, {
-          ...nested,
-          ...spreadIf('thread', call.thread),
-        })
+        const inherited = { ...nested, ...spreadIf('thread', call.thread) }
+        const result = call.transaction
+          ? await this.invokeNested(actionId, input, inherited, call.transaction)
+          : await this.invoke(actionId, input, inherited)
         return result.output
       }) as Invoke,
       schedule: ((actionOrId: string | Action, input: unknown, options: EnqueueOptions = {}) => {

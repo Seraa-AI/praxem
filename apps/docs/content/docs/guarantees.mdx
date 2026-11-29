@@ -13,6 +13,7 @@ guarantee.
 | ----------------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
 | Input is validated before the action runs; guards run before that | Always                                                       |                                                                                                                    |
 | An action's writes commit or roll back together                   | A `TransactionRunner` is configured and every store joins it | Without one, writes land as they happen and a failing action leaves them behind. The runtime warns at construction |
+| A nested call commits and rolls back with its caller              | Always: `ctx.invoke` runs in the caller's transaction        | A nested failure fails the invocation even if the caller catches it: its writes cannot be undone alone             |
 | A refused call did nothing                                        | Refusal by a guard, validation or admission (`overloaded`)   |                                                                                                                    |
 | A failed mutation tells clients what to re-read                   | Always: `invalidate` on the error, and frames on the topics  | The refs are what the action touched, not what it would have touched                                               |
 
