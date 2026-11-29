@@ -12,7 +12,8 @@ import type { App } from './server' // a type-only import: no server code reache
 
 const client = createClient<App>({
   http: httpTransport('/api'),
-  realtime: websocketTransport('/_ai'),
+  // `token` is optional: for an app that authenticates with bearer tokens.
+  realtime: websocketTransport('/_ai', { token: () => auth.getAccessToken() }),
 })
 
 await client.actions.todos.create({ title: 'Buy milk' })

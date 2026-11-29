@@ -10,9 +10,13 @@ import { createSession, toWireError } from '@noda/core'
 import {
   FrameError,
   MAX_CLIENT_FRAME_BYTES,
+  MIN_PROTOCOL_VERSION,
+  PROTOCOL_VERSION,
+  SOCKET_CLOSE,
   decodeClientFrame,
   encodeFrame,
   HANDSHAKE,
+  type ClientFrame,
   type ServerFrame,
 } from '@noda/protocol'
 import { WebSocketServer, type WebSocket } from 'ws'
@@ -30,6 +34,10 @@ export interface NodeWebSocketOptions {
    * Resolve the caller from the upgrade request, overriding the one the runtime
    * was built with. Rarely wanted: an upgrade carries the same cookies and
    * headers an ordinary request does, so the same resolver should answer both.
+   *
+   * A `token` the client sends in `hello` arrives as `Authorization: Bearer`
+   * on that request: the header a browser cannot set on an upgrade, so an app
+   * authenticated by bearer tokens needs no second resolver for its sockets.
    */
   principal?: (request: Request) => Principal | Promise<Principal>
   onError?: (error: unknown) => void
@@ -67,10 +75,15 @@ export interface NodeWebSocketOptions {
   validateSession?: (principal: Principal) => boolean | Principal | Promise<boolean | Principal>
   /** How often to ask `validateSession`. Defaults to a minute; `0` only on demand. */
   revalidateEveryMs?: number
+  /**
+   * How long a new socket has to send `hello` before it is closed. Defaults to
+   * `DEFAULT_HELLO_TIMEOUT_MS`.
+   */
+  helloTimeoutMs?: number
 }
 
-/** "Unauthorized": the close code for a socket whose session ended. */
-const SESSION_ENDED = 4401
+/** See `NodeWebSocketOptions.helloTimeoutMs`. */
+export const DEFAULT_HELLO_TIMEOUT_MS = 10_000
 
 /** Which live sockets a revalidation is for. Absent fields match everyone. */
 export interface SessionMatch {
@@ -80,9 +93,6 @@ export interface SessionMatch {
 
 /** See `NodeWebSocketOptions.maxBufferedBytes`. */
 export const DEFAULT_MAX_BUFFERED_BYTES = 8 * 1024 * 1024
-
-/** "Try again later": the close code for a peer dropped for not keeping up. */
-const OVERLOADED = 1013
 
 export interface NodeWebSocketAdapter {
   /** Attach to a Node server: handles only upgrades on `path`. */
@@ -167,7 +177,7 @@ export function attachNodeSockets(
         reason,
       })
       // A close reason is capped at 123 bytes by the protocol.
-      socket.close(OVERLOADED, reason.slice(0, 120))
+      socket.close(SOCKET_CLOSE.overloaded, reason.slice(0, 120))
     }
     const send = (frame: ServerFrame) => {
       if (socket.readyState !== socket.OPEN) return
@@ -178,17 +188,64 @@ export function attachNodeSockets(
       socket.send(encodeFrame(frame))
     }
 
+    // Listening from the first byte. A frame that arrived while the principal
+    // was still being resolved used to reach no listener at all, and was lost:
+    // with a resolver that reads a database, the first joins of a connection
+    // silently never became ready.
+    const early: string[] = []
+    let receive: ((raw: string) => void) | undefined
+    let greet: ((raw: string | undefined) => void) | undefined
+    const greeting = new Promise<string | undefined>((resolve) => (greet = resolve))
+    const helloTimer = setTimeout(
+      () => greet?.(undefined),
+      options.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS,
+    )
+    helloTimer.unref()
+    socket.on('message', (raw: Buffer | string) => {
+      const text = raw.toString()
+      if (receive) receive(text)
+      else if (greet) {
+        const first = greet
+        greet = undefined
+        first(text)
+      } else early.push(text)
+    })
+    socket.once('close', () => greet?.(undefined))
+
+    const first = await greeting
+    greet = undefined
+    clearTimeout(helloTimer)
+    if (socket.readyState !== socket.OPEN) return
+    const hello = first === undefined ? undefined : helloOf(first, maxFrameBytes)
+    if (!hello) {
+      send({ t: 'error', code: 'bad_request', message: 'Expected hello as the first frame' })
+      socket.close(SOCKET_CLOSE.incompatible, `Send hello with v ${PROTOCOL_VERSION}`)
+      return
+    }
+    if (hello.v < MIN_PROTOCOL_VERSION || hello.v > PROTOCOL_VERSION) {
+      const supported = `${MIN_PROTOCOL_VERSION}-${PROTOCOL_VERSION}`
+      send({
+        t: 'error',
+        code: 'bad_request',
+        message: `Protocol version ${hello.v} is not supported; this server speaks ${supported}`,
+      })
+      socket.close(SOCKET_CLOSE.incompatible, `Supports ${supported}`)
+      return
+    }
+
     let principal: Principal
     try {
       // The upgrade as a web Request: same shape the HTTP surface resolves
       // against, so one resolver can answer both without a second signature.
-      principal = await resolvePrincipal(await toWebRequest(request))
+      principal = await resolvePrincipal(withToken(await toWebRequest(request), hello.token))
     } catch (error) {
       report('socket.principal-failed', 'A WebSocket principal could not be resolved.', error)
       send({ t: 'error', code: 'unauthorized', message: 'Rejected' })
-      socket.close()
+      socket.close(SOCKET_CLOSE.unauthorized, 'Rejected')
       return
     }
+    // Gone while the principal was resolving: nothing to bind.
+    if (socket.readyState !== socket.OPEN) return
 
     const session = createSession({
       runtime: noda.runtime,
@@ -202,10 +259,13 @@ export function attachNodeSockets(
       overloaded: drop,
     })
 
-    socket.on('message', (raw: Buffer | string) => {
+    const handle = (raw: string) => {
       void (async () => {
         try {
-          await session.handle(decodeClientFrame(raw.toString(), { maxBytes: maxFrameBytes }))
+          const frame = decodeClientFrame(raw, { maxBytes: maxFrameBytes })
+          // Once per socket: a second hello cannot re-bind a bound session.
+          if (frame.t === 'hello') throw new FrameError('hello was already accepted')
+          await session.handle(frame)
         } catch (error) {
           // A malformed frame is the client's mistake, and its message says
           // what was wrong without echoing what was sent — not a fault of ours
@@ -222,7 +282,11 @@ export function attachNodeSockets(
           send({ t: 'error', code, message })
         }
       })()
-    })
+    }
+    send({ t: 'welcome', v: PROTOCOL_VERSION })
+    // In the order they arrived, then live.
+    for (const raw of early.splice(0)) handle(raw)
+    receive = handle
 
     const check = async () => {
       if (socket.readyState !== socket.OPEN) return
@@ -238,7 +302,7 @@ export function attachNodeSockets(
       }
       if (verdict === false) {
         send({ t: 'error', code: 'unauthorized', message: 'Session ended' })
-        socket.close(SESSION_ENDED, 'Session ended')
+        socket.close(SOCKET_CLOSE.sessionEnded, 'Session ended')
         return
       }
       await session.revalidate(verdict === true ? undefined : verdict)
@@ -306,4 +370,26 @@ export function attachNodeSockets(
       wss.close()
     },
   }
+}
+
+/** The client's `hello`, or `undefined` for anything else in its place. */
+function helloOf(raw: string, maxBytes: number): Extract<ClientFrame, { t: 'hello' }> | undefined {
+  try {
+    const frame = decodeClientFrame(raw, { maxBytes })
+    return frame.t === 'hello' ? frame : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The upgrade with `hello`'s token as its `Authorization` header. The token
+ * wins over a header the upgrade already carried: it is what the client chose
+ * to send for this connection.
+ */
+function withToken(request: Request, token: string | undefined): Request {
+  if (token === undefined) return request
+  const headers = new Headers(request.headers)
+  headers.set('authorization', `Bearer ${token}`)
+  return new Request(request.url, { method: request.method, headers })
 }

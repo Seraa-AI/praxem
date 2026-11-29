@@ -182,6 +182,42 @@ entry correctly: a further page is still unread, or the list is already owed a r
 in a particular order needs a read to place new entries. A list that nobody has read yet takes its
 entries from its first read.
 
+## Connecting a socket
+
+A socket's first frame is `hello`, carrying the protocol version and, optionally, a credential. The
+server reads nothing else before it. It checks the version, resolves the principal, and answers
+`welcome`. Only then does the client send what it queued.
+
+A browser can't set `Authorization` on a WebSocket. An app that authenticates with bearer tokens
+passes `token` instead:
+
+```ts
+websocketTransport('/_ai', {
+  // Asked on every connect, so a reconnect carries a fresh one.
+  token: () => auth.getAccessToken(),
+})
+```
+
+The server hands the token to your principal resolver as `Authorization: Bearer <token>`, so the
+resolver you wrote for HTTP answers the socket too. An app authenticated by cookies leaves `token`
+out.
+
+How the server closes a socket says whether to come back:
+
+| Close                 | Code | The client                                                |
+| --------------------- | ---- | --------------------------------------------------------- |
+| Fell behind           | 1013 | reconnects and resumes from its cursors                   |
+| Session ended         | 4401 | reconnects with a fresh `token`; refused if there is none |
+| No principal resolved | 4403 | stops, as `unauthorized`                                  |
+| Unsupported version   | 4426 | stops, as `incompatible`                                  |
+
+`unauthorized` and `incompatible` are where a stale tab ends up: signed out elsewhere, or older code
+than the server. Retrying can't help, so the transport waits. Show "sign in again" or "reload to
+update", and call `reconnect()` when the app knows something changed.
+
+An expiring token needs nothing more. Have `validateSession` end the session once it lapses. The
+client reconnects with a fresh token and resumes from its cursors.
+
 ## When access changes
 
 A join is checked when it happens. After that, Noda re-checks a live socket when asked:
