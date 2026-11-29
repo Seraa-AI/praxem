@@ -1384,7 +1384,7 @@ export class Runtime {
 
         const result = {
           output: output as T,
-          changes: changeSet.changes(),
+          changes: this.shareable(changeSet.changes()),
           resources: this.envelopesFrom(action, output),
         }
 
@@ -1784,14 +1784,18 @@ export class Runtime {
     const declaration = action.returns
     if (!declaration || output === undefined || output === null) return []
 
-    if (typeof declaration === 'string') return this.envelopesOf(declaration, output)
+    // An action's output for a per-viewer resource is whatever the action
+    // built, not what `resolve` would hand this caller, so it is not lifted
+    // into the cache. The change announces it, and the caller reads it again.
+    // A `list` or `resolve` result is that read, and is lifted as usual.
+    const lifted = (type: string, value: unknown) =>
+      this.app.resources[type]?.perViewer ? [] : this.envelopesOf(type, value)
+    if (typeof declaration === 'string') return lifted(declaration, output)
 
     if (typeof output !== 'object') return []
     const record = output as Record<string, unknown>
 
-    return Object.entries(declaration).flatMap(([property, type]) =>
-      this.envelopesOf(type, record[property]),
-    )
+    return Object.entries(declaration).flatMap(([property, type]) => lifted(type, record[property]))
   }
 
   /** One value or an array of them, each resolved against its resource. */
@@ -1836,6 +1840,28 @@ export class Runtime {
    * because publishing something a transaction then rolls back is the failure
    * this whole boundary exists to prevent.
    */
+  /**
+   * Changes as they may leave this process: a per-viewer record's data is
+   * replaced by an invalidation, and a list change that would carry such a
+   * record becomes a plain invalidation of the list. What a store returned
+   * was computed for nobody in particular.
+   */
+  private shareable(changes: Change[]): Change[] {
+    const perViewer = (type: string) => this.app.resources[type]?.perViewer === true
+    return changes.map((change): Change => {
+      if (change.kind === 'updated' && perViewer(change.ref.type)) {
+        return { kind: 'invalidated', ref: change.ref }
+      }
+      if (
+        change.kind === 'collection' &&
+        change.added?.some((entry) => perViewer(entry.ref.type))
+      ) {
+        return { kind: 'collection', collection: change.collection, ...spreadIf('key', change.key) }
+      }
+      return change
+    })
+  }
+
   private async record(
     changes: Change[],
     invocationId: string,
@@ -1843,7 +1869,7 @@ export class Runtime {
   ): Promise<void> {
     if (changes.length === 0) return
 
-    const records = changes.map((change) => ({
+    const records = this.shareable(changes).map((change) => ({
       id: this.newId('proj'),
       // The invocation that produced it, not a fresh id — otherwise a
       // projection cannot be traced back to the work that caused it, which is
@@ -1878,6 +1904,12 @@ export class Runtime {
 
   /** Which topic a change projects onto, and the frame it becomes. */
   private frameFor(change: Change): { topic: Topic; frame: ServerFrame } {
+    if (change.kind === 'invalidated') {
+      return {
+        topic: this.topics.resource(change.ref.type, change.ref.id),
+        frame: { t: 'resource.invalidated', resource: change.ref },
+      }
+    }
     if (change.kind === 'updated') {
       return {
         topic: this.topics.resource(change.ref.type, change.ref.id),

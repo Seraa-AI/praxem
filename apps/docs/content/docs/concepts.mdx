@@ -245,6 +245,30 @@ update", and call `reconnect()` when the app knows something changed.
 An expiring token needs nothing more. Have `validateSession` end the session once it lapses. The
 client reconnects with a fresh token and resumes from its cursors.
 
+## Records that read differently per person
+
+Some records depend on who is reading. Whether a step awaits you, what you may do next, or which
+fields a guest may see. `resolve` computes those from `ctx.principal`. Such a record can't be
+broadcast, because the copy a store returned after a write belongs to nobody in particular.
+
+Declare it `perViewer`:
+
+```ts
+step: resource({
+  schema: StepSchema,
+  perViewer: true,
+  resolve: (ids, ctx) => steps.forViewer(ids, ctx.principal),
+}),
+```
+
+A change to it is announced, never sent. Watchers get `resource.invalidated`. The action's caller
+gets the same in its response, and the action's output is not put in the cache. A list entry that
+would carry it becomes an invalidation of the list. Each client then reads the record again through
+`resolve`, as itself. `useResource` does this already for anything it's showing.
+
+That costs one read per watcher per change. Only declare it where the record really differs by
+reader.
+
 ## When access changes
 
 A join is checked when it happens. After that, Noda re-checks a live socket when asked:

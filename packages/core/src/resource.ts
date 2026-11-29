@@ -49,6 +49,18 @@ export interface ResourceDefinition<
   /** Natural-language description handed to models alongside actions. */
   describe?: string
   /**
+   * The record reads differently to different callers: `resolve` computes
+   * fields from who is asking (whether a step awaits them, what they may do
+   * next) or leaves out what they may not see.
+   *
+   * Such a record is never broadcast. A change to it is announced as an
+   * invalidation, on its topic and in the response to the action that made
+   * it, and each client reads it again through `resolve` as itself. An
+   * action's output is not lifted into the cache either, for the same reason.
+   * One read per watcher per change is the price.
+   */
+  perViewer?: boolean
+  /**
    * Where to read this resource's version. Defaults to a `version` field, then
    * an `updatedAt` field. A resource with neither has no version, and its
    * projections fall back to last-write-wins.
@@ -121,6 +133,8 @@ export interface Resource<
   readonly schema: S
   readonly key: K
   readonly describe: string | undefined
+  /** See `ResourceDefinition.perViewer`. */
+  readonly perViewer: boolean
   /** Reads this entity's version, or undefined when the resource has none. */
   readonly versionOf: (entity: InferOut<S>) => string | number | undefined
   readonly list:
@@ -152,6 +166,7 @@ export function defineResource<
     schema: definition.schema,
     key: (definition.key ?? 'id') as K,
     describe: definition.describe,
+    perViewer: definition.perViewer ?? false,
     versionOf: versionReader(definition.version),
     list: definition.list,
     resolve: definition.resolve,

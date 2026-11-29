@@ -367,6 +367,7 @@ export class Client<A extends App<any>> {
     for (const change of changes ?? []) {
       if (change.kind === 'updated') this.project(change.resource, change.data, change.version)
       else if (change.kind === 'deleted') this.cache.deleteEntity(change.resource, change.version)
+      else if (change.kind === 'invalidated') this.cache.invalidateEntity(change.resource)
       else if (change.added || change.removed)
         this.cache.mergeCollection(change.collection, change.added ?? [], change.removed ?? [])
       else this.cache.invalidateCollection(change.collection)
