@@ -69,6 +69,7 @@ guarantee.
 | A client never chooses its identity                                                | Always: the principal comes from your resolver                                                                | The resolver is yours                                                                                             |
 | Nothing a socket sends is read before it is authenticated, or lost while it is     | Always: frames sent before `welcome` wait until the principal is resolved, then are read in order             |                                                                                                                   |
 | A client too old or too new for the server is told so, once                        | Always: `hello` carries the protocol version; outside the server's range the socket closes 4426               | The client stops as `incompatible` and waits for the app to reload                                                |
+| A per-viewer record reaches a client only as `resolve` computes it for that client | The resource is declared `perViewer`                                                                          | Changes cost one read per watcher; what is shown meanwhile is the reader's previous copy, marked stale            |
 
 ## External effects
 

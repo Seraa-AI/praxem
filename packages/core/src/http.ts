@@ -16,6 +16,8 @@ export type WireChange =
       version?: string | number
     }
   | { kind: 'deleted'; resource: { type: string; id: string }; version?: string | number }
+  /** A per-viewer record changed: read it again, as yourself. */
+  | { kind: 'invalidated'; resource: { type: string; id: string } }
   | {
       kind: 'collection'
       collection: string
@@ -196,12 +198,14 @@ function wireChanges(changes: Change[]): WireChange[] {
             resource: change.ref,
             ...spreadIf('version', change.version),
           }
-        : {
-            kind: 'updated',
-            resource: change.ref,
-            data: change.data,
-            ...spreadIf('version', change.version),
-          },
+        : change.kind === 'invalidated'
+          ? { kind: 'invalidated', resource: change.ref }
+          : {
+              kind: 'updated',
+              resource: change.ref,
+              data: change.data,
+              ...spreadIf('version', change.version),
+            },
   )
 }
 

@@ -141,6 +141,11 @@ export type ResourceVersion = string | number
 
 export type Change =
   | { kind: 'updated'; ref: ResourceRef; data: unknown; version?: ResourceVersion }
+  /**
+   * A per-viewer record changed. Carries no data: what the record is depends
+   * on who reads it, so each reader reads it again as itself.
+   */
+  | { kind: 'invalidated'; ref: ResourceRef }
   | { kind: 'deleted'; ref: ResourceRef; version?: ResourceVersion }
   | {
       kind: 'collection'
