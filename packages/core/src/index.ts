@@ -263,7 +263,15 @@ export type {
 
 export { definedEntries, spreadIf, suppliedEntries } from './optional'
 export { createCaller } from './caller'
-export type { Caller, CallerOptions, CallOptions } from './caller'
+export type {
+  Caller,
+  CallerOptions,
+  CallOptions,
+  ServerActionCaller,
+  ServerActionCallers,
+} from './caller'
+export { announcements } from './announce'
+export type { AnnounceOptions, ExternalChange } from './announce'
 
 // Validation
 export { ValidationError, validate } from './schema'

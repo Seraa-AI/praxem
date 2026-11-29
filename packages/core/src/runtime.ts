@@ -53,6 +53,7 @@ import type { TranscriptMessage } from './thread'
 import { validate, ValidationError } from './schema'
 import type { StandardSchemaV1 } from './schema'
 import { unrefIfPossible } from './timers'
+import { announcements, type ExternalChange } from './announce'
 
 export class RuntimeError extends Error {
   /**
@@ -1952,6 +1953,30 @@ export class Runtime {
         ...spreadIf('key', change.key),
       },
     }
+  }
+
+  /**
+   * Tell watchers that something changed which no action wrote: a legacy
+   * code path, a script, an import. Each change goes out as an invalidation
+   * and every client holding it reads it again, as itself.
+   *
+   * Pass `tx` to record the announcement in the transaction that made the
+   * write, on a `transactional` outbox: it then goes out only if that write
+   * commits, on the next drain after it does. A process without the runtime
+   * appends `announcements(...)` to its own outbox instead.
+   */
+  async announce(
+    changes: readonly ExternalChange[],
+    options: { tx?: TransactionHandle; source?: string } = {},
+  ): Promise<void> {
+    if (changes.length === 0) return
+    await this.options.outbox!.append(
+      announcements(changes, { topics: this.topics, source: options.source ?? 'announce' }),
+      options.tx,
+    )
+    // Without a transaction the records are already durable. With one they
+    // become visible at its commit, and the poll or the next drain sends them.
+    this.deliver()
   }
 
   /**

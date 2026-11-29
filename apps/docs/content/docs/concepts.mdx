@@ -269,6 +269,24 @@ would carry it becomes an invalidation of the list. Each client then reads the r
 That costs one read per watcher per change. Only declare it where the record really differs by
 reader.
 
+## Changes made outside an action
+
+Some writes don't go through an action: a code path you haven't moved yet, a script, an import. Its
+watchers still need to know. Announce the change, and every client holding it reads it again as
+itself:
+
+```ts
+await noda.runtime.announce([
+  { resource: { type: 'note', id } },
+  { collection: 'notes', key: orgId },
+])
+```
+
+An announcement is always an invalidation, never data. The writer can't know what each reader may
+see or what version the record now has, and an invalidation is right either way. For a process that
+writes the same database without running Noda, see
+[writes from another process](/docs/prisma#writes-from-another-process).
+
 ## When access changes
 
 A join is checked when it happens. After that, Noda re-checks a live socket when asked:
