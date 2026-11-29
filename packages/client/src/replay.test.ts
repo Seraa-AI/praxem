@@ -193,7 +193,11 @@ describe('thread frames', () => {
     })
     // Arrives after the part, needs no validation, and appends to it.
     push({ type: 'message.part.delta', messageId: 'm1', partId: 'p1', delta: ', world' })
-    await settle()
+    // Until the slow part has landed, not for a fixed time: a 5ms validation
+    // behind a 10ms sleep failed on a loaded CI runner.
+    const parts = () => client.thread('t1').state().messages[0]?.parts ?? []
+    const deadline = Date.now() + 2_000
+    while (parts().length === 0 && Date.now() < deadline) await settle()
 
     expect(client.thread('t1').state().messages[0]?.parts).toEqual([
       expect.objectContaining({ id: 'p1', data: { text: 'Hello, world' } }),
