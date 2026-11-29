@@ -3,14 +3,70 @@
 Everything known-not-done, in one place. The session task list disappears when a
 session does; this does not.
 
-Each item says what it is and where the reasoning lives. Ordered within each
-section by what blocks the most.
+Each item says what it is and where the reasoning lives. The tracker below
+ranks them; the sections after it hold the reasoning, tagged with the same ID.
+
+---
+
+## Tracker
+
+IDs are stable: re-ranking moves a row, it never renames it. When an item
+lands, set its status to `done` here and strike its entry below, rather than
+deleting it.
+
+- **P0, the v0.1 release.** Nothing else ships until these are done.
+- **P1, before Seraa runs it in production.** Correctness or contract gaps a
+  real deployment will hit, or that get expensive once clients exist.
+- **P2, before 1.0.** Public API that should settle before people depend on it,
+  and limits that matter at scale.
+- **P3, parked.** Waiting on evidence of need, or deliberately deferred.
+
+Size: **S** is about a day, **M** a few days, **L** needs a design note first.
+Status: `open`, `partial` (some of it has landed; the entry says what),
+`parked`, `done`.
+
+| Rank | ID  | Item                                                              | Pri | Size | Status  | Why here                                                                           |
+| ---- | --- | ----------------------------------------------------------------- | --- | ---- | ------- | ---------------------------------------------------------------------------------- |
+| 1    | N1  | Claim the `@noda` npm scope                                       | P0  | S    | open    | Nothing publishes without it                                                       |
+| 2    | N2  | Bench PR (`feat/bench`)                                           | P0  | M    | open    | The release states numbers; they should come from the published workspace          |
+| 3    | N3  | v0.1.0 "Version packages" PR                                      | P0  | S    | open    | Merging it publishes                                                               |
+| 4    | N4  | First manual publish of all ten packages, then trusted publishing | P0  | S    | open    | Trusted publishing needs the packages to exist                                     |
+| 5    | N5  | Protocol version handshake                                        | P1  | S    | open    | Cheap now; every client released without it can never be told it is too old        |
+| 6    | N6  | Write down the turn vs part lifecycle rule                        | P1  | S    | open    | A loop waiting to happen: `todos.execute` already nests `todos.start`              |
+| 7    | N7  | Thread definition's remaining half (`startThread`, `input`)       | P1  | L    | partial | Until then every client invents thread ids                                         |
+| 8    | N8  | Idempotency outcome joins the transaction                         | P1  | M    | partial | Last hole in the invocation boundary; a Postgres store in `@noda/prisma` closes it |
+| 9    | N9  | Schema versioning for queued work and suspended threads           | P1  | L    | open    | A deploy can invalidate work already accepted                                      |
+| 10   | N10 | Session contract behind `Principal`                               | P1  | L    | open    | Authorization is only as good as an unverified principal                           |
+| 11   | N11 | Plugin extensions step 6, and the Seraa adapter                   | P1  | M    | partial | The adoption path itself                                                           |
+| 12   | N12 | Per-runner option types on `ctx.schedule`                         | P2  | M    | open    | Public type shape; wrong options reach the wrong runner                            |
+| 13   | N13 | Reserved topic prefixes                                           | P2  | S    | open    | A naming rule nothing enforces                                                     |
+| 14   | N14 | Development assertion for `returns`                               | P2  | S    | partial | A silent empty cache with nothing to explain it                                    |
+| 15   | N15 | Brand `_types`                                                    | P2  | S    | open    | A phantom field that reads as real                                                 |
+| 16   | N16 | Type-check performance budget in CI                               | P2  | S    | open    | Turns slow drift into a failing build                                              |
+| 17   | N17 | Know when access changed, not only when asked                     | P2  | M    | partial | A revoked share stays live until the next check                                    |
+| 18   | N18 | Backpressure policy for producers                                 | P2  | M    | open    | The outbox grows without bound under sustained overload                            |
+| 19   | N19 | `send` that can say "not yet"                                     | P2  | M    | partial | Bounded by paging and the buffer ceiling, not solved                               |
+| 20   | N20 | Resume from a thread snapshot                                     | P2  | L    | partial | Full replay does not scale to long threads                                         |
+| 21   | N21 | Per-part status, thread lifecycle, vendor adapters                | P2  | L    | partial | Asked for; part of the thread protocol                                             |
+| 22   | N22 | A second orchestrator adapter                                     | P2  | M    | open    | Proves the message model is vendor-neutral                                         |
+| 23   | N23 | Catch a `resourceType` typo                                       | P3  | M    | open    | Needs a real answer, not an obvious one                                            |
+| 24   | N24 | Snapshot vs live-frame order for unversioned records              | P3  | M    | open    | Declaring a version avoids it today                                                |
+| 25   | N25 | Optimistic creation                                               | P3  | M    | open    | Wants client-generated ids first                                                   |
+| 26   | N26 | Client cache garbage collection                                   | P3  | L    | open    | Needs a reachability model first                                                   |
+| 27   | N27 | One projection-boundary primitive                                 | P3  | L    | open    | Refactor for maintainers; no user-visible change                                   |
+| 28   | N28 | Readable duplicate-resource error at `defineApp`                  | P3  | S    | open    | Already fails at boot                                                              |
+| 29   | N29 | Persistent thread message list                                    | P3  | M    | parked  | Measured: not needed below tens of thousands of messages                           |
+| 30   | N30 | Todo demo: cursor paging, filter after                            | P3  | S    | open    | Demo only                                                                          |
+| 31   | N31 | Approval as an `interaction` part                                 | P3  | L    | parked  | Deliberately deferred until a tools surface exists                                 |
+| —    | D1  | Lease renewal for slow actions                                    | —   | —    | done    | Kept below for the history                                                         |
+| —    | D2  | Retryable refusals with `retryAfterMs`                            | —   | —    | done    | Kept below for the history                                                         |
+| —    | D3  | Unique plugin ids                                                 | —   | —    | done    | Kept below for the history                                                         |
 
 ---
 
 ## Blocking real use
 
-**The protocol negotiates no version.** Frames are now checked structurally
+**[N5] The protocol negotiates no version.** Frames are now checked structurally
 on both ends, with a size limit and bounded string and list lengths for client
 frames. Each buffer has a ceiling: a join's replay buffer, `node-ws`'s unsent
 backlog per socket (the client is dropped with 1013 and resumes from its
@@ -18,12 +74,12 @@ cursors), and the client's outbound queue. What is still missing is the
 handshake: `PROTOCOL_VERSION` exists, but neither end sends or checks it, so an
 incompatible peer is found by its first malformed frame rather than at connect.
 
-**Authorization has no session behind it.** `Principal` is resolved by the host
+**[N10] Authorization has no session behind it.** `Principal` is resolved by the host
 and nothing verifies it. There is no session contract, no host binding, no
 `SessionPort`. Middleware can enforce rules against whatever principal arrives,
 which is only as good as the thing that produced it. → `docs/ideas/auth-ideas.md`
 
-**Live sockets are re-checked only when asked.** Every kind of topic is
+**[N17] Live sockets are re-checked only when asked.** Every kind of topic is
 authorized on join: a thread by its definition's `read` policy, a record by
 whether `resolve` would hand it to the caller, a list by the resource type that
 owns its name, and an app-declared topic by the definition whose `parse` claims
@@ -37,7 +93,7 @@ the next periodic check. A record a socket is watching stays delivered between
 those points.
 → `docs/ideas/auth-ideas.md`
 
-**Schema versioning.** What happens today is tested (`schema-drift.test.ts` in core and client) and written up on the guarantees page. Measured for queued invocations: a job accepted under one
+**[N9] Schema versioning.** What happens today is tested (`schema-drift.test.ts` in core and client) and written up on the guarantees page. Measured for queued invocations: a job accepted under one
 input schema is validated against whatever is installed when it runs, so a
 deploy can retroactively invalidate accepted work. Loud, dead-lettered, and
 unrecoverable in place. → `docs/ideas/noda-contract-restoration.md`
@@ -52,7 +108,7 @@ need `since`/`migrate`, and the replay path needs a documented answer per case.
 
 ## Correctness gaps
 
-**Nothing pushes back on a producer faster than delivery.** Projections are
+**[N18] Nothing pushes back on a producer faster than delivery.** Projections are
 recorded in the outbox and delivered as fast as the backplane and sockets
 allow, and the drain now yields to other work between passes so a burst
 cannot hold the event loop. But a producer that keeps outpacing delivery
@@ -63,14 +119,14 @@ bound needs a policy: refuse new mutations with `overloaded`, coalesce
 updates to the same record, or drop to invalidations. Each changes what a
 client sees, so none is the default yet.
 
-**The client's thread reducer copies the message list per event.** Each event
+**[N29] The client's thread reducer copies the message list per event.** Each event
 replaces the thread's `messages` array, so its cost grows with the thread.
 Measured: 5,000 streamed deltas cost 0.5 µs each in a 10-message thread and
 8 µs each in a 5,000-message one, 41 ms in total. A model streams tens of
 tokens a second, so this is not worth a persistent data structure yet.
 Revisit if a client holds threads of tens of thousands of messages.
 
-**A Redis idempotency outcome can outlive a failed commit if the process dies.**
+**[N8] A Redis idempotency outcome can outlive a failed commit if the process dies.**
 `complete` records the outcome inside the invocation's transaction, and when
 the commit fails the runtime releases it, so a retry executes instead of
 replaying rolled-back work. A store that joins the transaction (`tx` on
@@ -81,7 +137,7 @@ reconciliation (checking the domain write before trusting the outcome) or a
 store in the same database. Moving completion after the commit would only swap
 this for the opposite window: committed work with no recorded outcome.
 
-**An unversioned record has no order between its snapshot and a live frame.**
+**[N24] An unversioned record has no order between its snapshot and a live frame.**
 A resource join now sends the record's current value before `topic.ready`,
 inside the same buffered boundary threads use, and a list read waits for its
 topic's join to be acknowledged. So a write between a read and a subscription
@@ -90,7 +146,7 @@ relies on the client's version guard, so a resource with no version falls back
 to last-write-wins in that one window. Declare a version.
 → `docs/ideas/noda-client-runtime.md`
 
-**Resume from an expired cursor replays everything.** Correct — a silently wrong
+**[N20] Resume from an expired cursor replays everything.** Correct — a silently wrong
 offset is worse than a re-send — but a long-lived thread is eventually tens of
 thousands of events, and full replay is not a recovery strategy at that size.
 Replay is paged now (1,000 events at a time, yielding between pages, #34), so a
@@ -98,7 +154,7 @@ long one no longer holds the process; it still sends the whole history.
 Needs a thread snapshot at a cursor: resume becomes `snapshot@N + events after
 N`, reaching the same materialized state without the history.
 
-**`send` cannot exert backpressure.** `send(frame): void` has no way to say "not
+**[N19] `send` cannot exert backpressure.** `send(frame): void` has no way to say "not
 yet". Two things now bound the damage: replay is paged with a yield between
 pages (#34), and `node-ws` drops a socket whose unsent backlog passes
 `maxBufferedBytes` (8 MiB), which then reconnects and resumes. Neither lets a
@@ -106,18 +162,18 @@ transport say "wait". The transport should be able to accept a frame under its o
 policy — `send(frame): Promise<void>`, awaited during replay — which is the same
 reason the client transport is a stream factory rather than a socket.
 
-**No garbage collection.** Entities live until the page reloads. Needs a
+**[N26] No garbage collection.** Entities live until the page reloads. Needs a
 reachability model — active subscriptions, collection refs, threads, explicit
 retain — before it can be built. The one-door write path is what makes it
 possible later.
 
-**Optimistic creation.** Updates and removals are overlays now
+**[N25] Optimistic creation.** Updates and removals are overlays now
 (`optimistic` on an action call); creating a record optimistically is not,
 because a temporary identity has to be renamed across keys, membership,
 subscriptions and pending operations. Wants a client-generated id the server
 accepts. → `docs/ideas/noda-client-runtime.md`
 
-**The invocation transaction is not the boundary it claims to be — half fixed.**
+**[N8] The invocation transaction is not the boundary it claims to be — half fixed.**
 The outbox half is done: `Outbox.append` takes the transaction handle, and an
 outbox that declares itself `transactional` (`@noda/prisma`) commits projections
 and scheduled jobs with the data (#54, #55). What remains: neither
@@ -142,7 +198,7 @@ by an outbox append retains the same crash window. Retiring the durable port
 touches core and `@noda/redis` together.
 → `docs/ideas/noda-execution-journal.md`, item 6 of `noda-api-shape.md`
 
-**~~An Action slower than its lease is silently not idempotent.~~ Fixed.** Kept
+**[D1] ~~An Action slower than its lease is silently not idempotent.~~ Fixed.** Kept
 because it is the sharpest thing the crash tests have turned up and because two
 items below now rest on it.
 
@@ -186,7 +242,7 @@ lease the job is dead-lettered with the body never having run and 26s still on
 the claim; changing only the lease, the same crash recovers on the first
 redelivery.
 
-**~~Both things that fell out of it.~~ Fixed.** A refusal now says whether
+**[D2] ~~Both things that fell out of it.~~ Fixed.** A refusal now says whether
 repeating it can help — `retryable` on `RuntimeError`, defaulted per code by
 `retryableForCode` and overridden at the two `conflict` sites that need it: a
 reused request key is terminal, a contended one is not. It also says _when_, via
@@ -209,7 +265,7 @@ configured lease rather than what is left of the holder's, since `begin` says a
 claim is live without saying when it expires.
 → `docs/ideas/noda-execution-journal.md`
 
-**Runner options are one global type for every driver.** `JobOptions` is widened
+**[N12] Runner options are one global type for every driver.** `JobOptions` is widened
 by declaration merging, so an app that declares BullMQ's `priority` and
 `attempts` offers them on every `ctx.schedule` — including one routed to a
 runner that cannot use them. This was a known imperfection while there was one
@@ -219,7 +275,7 @@ hole rather than a principled one. The fix is per-runner option types threaded
 through `ctx.schedule`.
 → `docs/ideas/noda-api-shape.md`
 
-**`returns` is unvalidated against the resource it names.** An action declaring
+**[N14] `returns` is unvalidated against the resource it names.** An action declaring
 `returns: 'todo'` whose output is a summary produces envelopes that fail
 `TodoSchema` on the client, are dropped, and leave the cache empty — so a later
 `useResource` misses and nothing explains why except a console report naming a
@@ -228,12 +284,12 @@ closes the other half of this; the action side is still open, and wants a
 development assertion naming the action.
 → `docs/ideas/noda-resource-projection-contract.md` §1
 
-**A typo in `resourceType` is silent.** It becomes `change.ref.type` and projects
+**[N23] A typo in `resourceType` is silent.** It becomes `change.ref.type` and projects
 under a topic nobody is subscribed to. Catching it at boot means instantiating
 every store with a synthetic principal, which is its own hazard — so it needs a
 real answer rather than an obvious one.
 
-**~~Plugin ids are never checked for uniqueness.~~ Fixed.** One `Set` in
+**[D3] ~~Plugin ids are never checked for uniqueness.~~ Fixed.** One `Set` in
 `defineApp`, reusing the one the middleware scope check already built. It also
 made three guards below it unreachable through the public API — duplicate action,
 part and thread ids are all `${pluginId}.${key}`, so unique plugin ids are what
@@ -241,7 +297,7 @@ makes them unique. They are kept as defence rather than deleted, and the test
 that used to reach the thread one now asserts that the plugin id is caught first.
 → `docs/ideas/noda-plugin-registry-and-versioning.md` §1
 
-**Custom topics can shadow identity topics.** The naming rule (identity and
+**[N13] Custom topics can shadow identity topics.** The naming rule (identity and
 routing names are global, behaviour names are namespaced) is real but
 undocumented and unguarded. Needs stating, plus reserved prefixes.
 → same note, §2
@@ -250,7 +306,7 @@ undocumented and unguarded. Needs stating, plus reserved prefixes.
 
 ## Asked for, not yet built
 
-**Streaming and thread management.** Deltas, transient parts, live resource
+**[N21] Streaming and thread management.** Deltas, transient parts, live resource
 parts, optimistic send and resume negotiation are done, and `textStream` maps a
 vendor stream into thread writes so an adapter is a filter rather than a loop.
 Still open from
@@ -261,19 +317,19 @@ live; backpressure for fast producers; and `fromVercelAI` then `fromMastra` — 
 second being what turns vendor-neutrality from an intention into a tested
 property.
 
-**Turn lifecycle versus part lifecycle.** The production runtime studied in the
+**[N6] Turn lifecycle versus part lifecycle.** The production runtime studied in the
 streaming lessons hit an infinite replay loop by treating a terminal-looking
 chunk as the end of a turn, when it was a nested stream's own finish. Noda will
 meet this the moment one action's stream contains another's — which the Todo app
 already does, since `todos.execute` invokes `todos.start`. Write the rule down
 before it presents as a loop. → `docs/ideas/noda-streaming-lessons.md`
 
-**A second orchestrator.** `fromVercelAI` exists in the Todo app and works
+**[N22] A second orchestrator.** `fromVercelAI` exists in the Todo app and works
 against a real model. Vendor-neutrality stays an intention until a second
 adapter — even a bad one — proves the message model isn't shaped by the first.
 → `docs/ideas/noda-thread-protocol.md`
 
-**Approval as an `interaction` part.** The `PartCategory: 'interaction'` exists
+**[N31] Approval as an `interaction` part.** The `PartCategory: 'interaction'` exists
 and nothing uses it.
 
 Deliberately unanswered, and deliberately not answered in the invocation
@@ -294,7 +350,7 @@ decision is a guarded action the agent is never offered. It needed no runtime
 waiting state, which is evidence for leaving `interaction` unbuilt.
 → `docs/ideas/noda-runtime-boundary.md`
 
-**A thread definition's remaining half.** `threads:` exists on a plugin now, with
+**[N7] A thread definition's remaining half.** `threads:` exists on a plugin now, with
 parts, an access policy and the action that answers a message. Still missing from
 `docs/ideas/noda-thread-definition-migration.md`: `input` and `subject` (Phase 3),
 `runtime.startThread` and the HTTP start route, `thread: required | optional |
@@ -305,7 +361,7 @@ thread ids and every thread in the reference app is a conversation.
 
 ---
 
-## The concept this keeps pointing at
+## [N27] The concept this keeps pointing at
 
 > Written up properly in `docs/ideas/projection-boundary.md`.
 
@@ -326,7 +382,7 @@ would be hardest to see. This probably deserves to be one internal primitive —
 a _projection boundary_ — that each subsystem uses rather than reimplements. Not
 something plugin authors see; something runtime maintainers can point at.
 
-**Plugin extensions, step 6.** Metadata, validation and public projection are in
+**[N11] Plugin extensions, step 6.** Metadata, validation and public projection are in
 core, and so is step 5: `serverBinding` for per-plugin server halves, and host
 adapters contributing guards, middleware and `onStart`/`onStop` through
 `ExtensionHost`. Still open: extension contract versions for persisted or
@@ -334,28 +390,31 @@ client-bound payloads, and the Seraa integration adapter itself. → `docs/ideas
 
 ## Ergonomics and hygiene
 
-- `_types` is a phantom field that reads as a real one. Brand it, or it will be
+- **[N15]** `_types` is a phantom field that reads as a real one. Brand it, or it will be
   read at runtime and return `undefined`.
-- Duplicate resource types intersect at the type level and only throw at boot.
+- **[N28]** Duplicate resource types intersect at the type level and only throw at boot.
   A `DetectDuplicates` conditional would put a readable error at `defineApp`.
-- No type-check performance budget. A synthetic twenty-plugin app plus
+- **[N16]** No type-check performance budget. A synthetic twenty-plugin app plus
   `tsc --extendedDiagnostics` in CI turns a slow drift into a failing build.
-- The Todo store's `list` filter is applied before paging, and paging is an
+- **[N30]** The Todo store's `list` filter is applied before paging, and paging is an
   offset. Fine for a demo, wrong for a real dataset.
 
 ---
 
 ## Before publishing
 
-- `npm login`, and claim the `@noda` scope (claiming is free and separate from
+- **[N1]** `npm login`, and claim the `@noda` scope (claiming is free and separate from
   publishing).
-- npm trusted publishing is configured per package and needs the package to
+- **[N4]** npm trusted publishing is configured per package and needs the package to
   exist, so 0.1.0 goes out once with an `NPM_TOKEN` secret (or the packages are
   created by hand), and is linked to `release.yml` after. That is every package
   in the changesets `fixed` group: `core`, `protocol`, `client`, `react`,
   `node-ws`, `redis`, and the four added since, `vite`, `nest`,
   `tanstack-start` and `prisma`.
-- Versions and publishing are otherwise the release workflow's: merging the
+- **[N2]** The bench PR: `feat/bench` holds a benchmark workspace for the
+  runtime, HTTP, Redis and socket fan-out. The numbers this file quotes should
+  come from it.
+- **[N3]** Versions and publishing are otherwise the release workflow's: merging the
   "Version packages" PR publishes. → `.changeset/README.md`
 
 ---
