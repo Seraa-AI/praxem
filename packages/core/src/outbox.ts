@@ -1,4 +1,5 @@
-import type { ServerFrame, Topic } from '@noda/protocol'
+import type { Topic } from '@noda/protocol'
+import type { BackplaneMessage } from './backplane'
 import { unrefIfPossible } from './timers'
 import type { Backplane } from './backplane'
 import type { EnqueueOptions, Job } from './jobs'
@@ -17,7 +18,8 @@ export interface ProjectionRecord {
   kind?: 'projection'
   id: string
   topic: Topic
-  frame: ServerFrame
+  /** A frame for clients, or a control message for processes (re-check sessions). */
+  frame: BackplaneMessage
   invocationId: string
   createdAt: string
 }
@@ -130,7 +132,7 @@ function hasKey(value: unknown): value is EnqueueOptions & { key: string } {
   )
 }
 
-function isFrame(value: unknown): value is ServerFrame {
+function isFrame(value: unknown): value is BackplaneMessage {
   return typeof value === 'object' && value !== null && 't' in value && typeof value.t === 'string'
 }
 

@@ -81,7 +81,9 @@ and nothing verifies it. There is no session contract, no host binding, no
 `SessionPort`. Middleware can enforce rules against whatever principal arrives,
 which is only as good as the thing that produced it. → `docs/ideas/auth-ideas.md`
 
-**[N17] Live sockets are re-checked only when asked.** Every kind of topic is
+**[N17] Live sockets are re-checked only when asked.** Partly answered: a resource
+declared `grantsAccess` re-checks live sockets whenever an action writes one, recorded in
+the same transaction as the change. Writes outside actions still have to ask. Every kind of topic is
 authorized on join: a thread by its definition's `read` policy, a record by
 whether `resolve` would hand it to the caller, a list by the resource type that
 owns its name, and an app-declared topic by the definition whose `parse` claims

@@ -38,6 +38,12 @@ export interface ResourceListResult<Entity> {
   nextCursor?: string
 }
 
+/** Which live sockets a re-check is for. Absent fields match every socket. */
+export interface SessionMatch {
+  orgId?: string
+  userId?: string
+}
+
 export interface ResourceDefinition<
   S extends StandardSchemaV1,
   K extends keyof InferOut<S> & string,
@@ -60,6 +66,18 @@ export interface ResourceDefinition<
    * One read per watcher per change is the price.
    */
   perViewer?: boolean
+  /**
+   * Records of this type decide who may see other records: a share, a grant,
+   * a membership, a task link.
+   *
+   * Changing one re-checks live sockets, recorded with the change itself, in
+   * the same transaction when the outbox is `transactional`: a revoked grant
+   * and the sockets that relied on it are dropped together. `true` re-checks
+   * every socket. A function narrows it to whom a record concerns, from the
+   * record as written. A deletion carries no record, so it re-checks every
+   * socket either way.
+   */
+  grantsAccess?: boolean | ((entity: InferOut<S>) => SessionMatch | readonly SessionMatch[])
   /**
    * Where to read this resource's version. Defaults to a `version` field, then
    * an `updatedAt` field. A resource with neither has no version, and its
@@ -150,6 +168,9 @@ export interface Resource<
     | ((entity: InferOut<S>, ctx: ActionContext<Facilities>) => boolean | Promise<boolean>)
     | undefined
   readonly collections: CollectionPolicy<Facilities> | undefined
+  /** See `ResourceDefinition.grantsAccess`. */
+  readonly grantsAccess:
+    boolean | ((entity: InferOut<S>) => SessionMatch | readonly SessionMatch[]) | undefined
   readonly extensions: readonly ExtensionAttachment<'resource'>[]
   /** Phantom carrier for the entity type; never populated. */
   readonly _entity: InferOut<S>
@@ -172,6 +193,7 @@ export function defineResource<
     resolve: definition.resolve,
     canRead: definition.canRead,
     collections: definition.collections,
+    grantsAccess: definition.grantsAccess,
     extensions: definition.extensions ?? [],
   } as Resource<S, K, string, Facilities>
 }
