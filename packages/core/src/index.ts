@@ -262,6 +262,8 @@ export type {
 } from './logger'
 
 export { definedEntries, spreadIf, suppliedEntries } from './optional'
+export { createCaller } from './caller'
+export type { Caller, CallerOptions, CallOptions } from './caller'
 
 // Validation
 export { ValidationError, validate } from './schema'

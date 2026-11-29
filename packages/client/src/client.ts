@@ -236,7 +236,7 @@ export class Client<A extends App<any>> {
 
   constructor(private readonly options: ClientOptions) {
     this.topics = options.topics ?? defaultTopicScheme
-    this.actions = this.actionProxy()
+    this.actions = callerTree<A>((id, input, options) => this.callAction(id, input, options))
 
     if (options.realtime) {
       this.topicManager = new TopicManager(options.realtime, (topic) => {
@@ -283,58 +283,46 @@ export class Client<A extends App<any>> {
     return `req_${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`
   }
 
-  private actionProxy(prefix = ''): ActionCallers<A> {
-    return new Proxy({} as ActionCallers<A>, {
-      get: (_target, property: string) => {
-        const id = prefix ? `${prefix}.${property}` : property
-        if (!id.includes('.')) return this.actionProxy(id)
-
-        return async (
-          input: unknown,
-          callOptions?: ActionCallOptions<A> & { requestKey?: string },
-        ) => {
-          // Captured before the request leaves. A response that comes back after
-          // `reset` describes the previous principal's data and is not applied.
-          const epoch = this.cache.epoch
-          const { optimistic, ...transportOptions } = callOptions ?? {}
-          const operation = optimistic ? this.predict(optimistic) : undefined
-          try {
-            const response = await this.options.http.call(id, input, {
-              ...transportOptions,
-              // One per call unless the caller names one. A generated key gives
-              // the invocation an attempt to be fenced by; a caller-supplied one
-              // additionally makes a retry safe, because it says "this is the
-              // same intent I sent before" — which only the caller can know.
-              requestKey: transportOptions.requestKey ?? this.newRequestKey(),
-            })
-            if (this.cache.epoch !== epoch) {
-              if (operation) this.cache.removeOverlay(operation)
-              throw new ClientResetError(`"${id}"`)
-            }
-            this.applyChanges(response.changes)
-            this.applyResources(response.resources)
-            // After the canonical changes, so the record goes straight from the
-            // prediction to the server's value without showing the old one.
-            if (operation) this.cache.removeOverlay(operation)
-            return response.data
-          } catch (error) {
-            if (operation) this.cache.removeOverlay(operation)
-            // A failed mutation says what it touched. Whatever this client holds
-            // for those was formed against a state that may have been rolled
-            // back, and it cannot tell which — so it stops trusting them rather
-            // than guessing, and reads again.
-            if (
-              error instanceof ActionCallError &&
-              error.invalidate &&
-              this.cache.epoch === epoch
-            ) {
-              this.repair(error.invalidate)
-            }
-            throw error
-          }
-        }
-      },
-    })
+  private async callAction(
+    id: string,
+    input: unknown,
+    callOptions?: ActionCallOptions<A> & { requestKey?: string },
+  ): Promise<unknown> {
+    // Captured before the request leaves. A response that comes back after
+    // `reset` describes the previous principal's data and is not applied.
+    const epoch = this.cache.epoch
+    const { optimistic, ...transportOptions } = callOptions ?? {}
+    const operation = optimistic ? this.predict(optimistic) : undefined
+    try {
+      const response = await this.options.http.call(id, input, {
+        ...transportOptions,
+        // One per call unless the caller names one. A generated key gives
+        // the invocation an attempt to be fenced by; a caller-supplied one
+        // additionally makes a retry safe, because it says "this is the
+        // same intent I sent before" — which only the caller can know.
+        requestKey: transportOptions.requestKey ?? this.newRequestKey(),
+      })
+      if (this.cache.epoch !== epoch) {
+        if (operation) this.cache.removeOverlay(operation)
+        throw new ClientResetError(`"${id}"`)
+      }
+      this.applyChanges(response.changes)
+      this.applyResources(response.resources)
+      // After the canonical changes, so the record goes straight from the
+      // prediction to the server's value without showing the old one.
+      if (operation) this.cache.removeOverlay(operation)
+      return response.data
+    } catch (error) {
+      if (operation) this.cache.removeOverlay(operation)
+      // A failed mutation says what it touched. Whatever this client holds
+      // for those was formed against a state that may have been rolled
+      // back, and it cannot tell which — so it stops trusting them rather
+      // than guessing, and reads again.
+      if (error instanceof ActionCallError && error.invalidate && this.cache.epoch === epoch) {
+        this.repair(error.invalidate)
+      }
+      throw error
+    }
   }
 
   /** Draw a prediction over the cache; returns the operation that owns it. */
@@ -980,4 +968,53 @@ function pageOf(action: string, data: unknown): { items: unknown[]; nextCursor?:
   return typeof nextCursor === 'string'
     ? { items: data['items'], nextCursor }
     : { items: data['items'] }
+}
+
+/**
+ * The tree behind `client.actions`: a plugin id read first gives the plugin's
+ * actions, and a namespaced id gives the call.
+ *
+ * Built from property names as they are read, so the implementation can only
+ * promise a record of callers. The public overload states what the app's
+ * types promise, and TypeScript checks that the two agree, so nothing is
+ * asserted.
+ */
+function callerTree<A>(
+  call: (
+    id: string,
+    input: unknown,
+    options?: ActionCallOptions<A> & { requestKey?: string },
+  ) => Promise<unknown>,
+): ActionCallers<A>
+function callerTree<A>(
+  call: (
+    id: string,
+    input: unknown,
+    options?: ActionCallOptions<A> & { requestKey?: string },
+  ) => Promise<unknown>,
+  plugin?: string,
+): Record<string, unknown>
+function callerTree<A>(
+  call: (
+    id: string,
+    input: unknown,
+    options?: ActionCallOptions<A> & { requestKey?: string },
+  ) => Promise<unknown>,
+  plugin?: string,
+): Record<string, unknown> {
+  return new Proxy<Record<string, unknown>>(
+    {},
+    {
+      get: (_target, property) => {
+        // `then` would make a plugin's node look like a promise: awaiting it
+        // called `plugin.then` as an action and never settled. Symbols are the
+        // runtime asking about the object, not for an action.
+        if (typeof property !== 'string' || property === 'then') return undefined
+        const id = plugin ? `${plugin}.${property}` : property
+        if (!id.includes('.')) return callerTree(call, id)
+        return (input: unknown, options?: ActionCallOptions<A> & { requestKey?: string }) =>
+          call(id, input, options)
+      },
+    },
+  )
 }

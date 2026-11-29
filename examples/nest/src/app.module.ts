@@ -1,7 +1,7 @@
 import { Controller, Get, Inject, Injectable, Module } from '@nestjs/common'
 import { createNotesNoda } from '@noda-examples/notes/server'
-import type { Note } from '@noda-examples/notes/server'
-import type { Noda } from '@noda/core'
+import type { NotesApp } from '@noda-examples/notes/server'
+import { createCaller, type Noda } from '@noda/core'
 import { NODA, NodaModule } from '@noda/nest'
 
 // Injection tokens are named with @Inject throughout. tsx and vitest compile
@@ -14,10 +14,10 @@ export class NoteStats {
   constructor(@Inject(NODA) private readonly noda: Noda) {}
 
   async summary() {
-    const { output } = await this.noda.runtime.invoke<Note[]>('notes.list', undefined, {
-      principal: { orgId: 'demo', userId: 'demo' },
-    })
-    return { total: output.length, open: output.filter((note) => !note.done).length }
+    // Typed by the app, as a client is: the id, the input and the output.
+    const caller = createCaller<NotesApp>(this.noda.runtime, { orgId: 'demo', userId: 'demo' })
+    const all = await caller.actions.notes.list(undefined)
+    return { total: all.length, open: all.filter((note) => !note.done).length }
   }
 }
 
