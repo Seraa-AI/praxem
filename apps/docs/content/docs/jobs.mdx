@@ -217,3 +217,53 @@ What Temporal adds over a queue is visibility and long delays: every job is a wo
 inspect and cancel, and a job scheduled for next month survives every deploy in between. What it
 does not change is the contract above. Noda still decides whether a repeated `jobId` runs again,
 and side effects still need provider keys.
+
+## Options per runner
+
+Each driver has options the others don't: BullMQ's `priority` and `attempts`, a Temporal workflow's
+timeout. Declare them once, under the name each runner has in `runners`:
+
+```ts
+declare module '@noda/core' {
+  interface RunnerOptions {
+    background: { priority?: number; attempts?: number }
+    durable: { workflowTimeout?: string }
+  }
+}
+```
+
+Every plugin's `ctx.schedule` is then checked against it. A runner's options come with that runner
+named:
+
+```ts
+await ctx.schedule(remediate, input, { runner: 'background', priority: 1 })
+
+// Type errors: Temporal doesn't take BullMQ's option, a runner's own option needs the runner named,
+// and `nightly` isn't a runner.
+await ctx.schedule(remediate, input, { runner: 'durable', priority: 1 })
+await ctx.schedule(remediate, input, { priority: 1 })
+await ctx.schedule(remediate, input, { runner: 'nightly' })
+```
+
+Without a runner a call is offered only what every runner accepts. That's `delayMs`, `key` and
+`threadId`, plus anything in `JobOptions`, the interface for options every runner understands.
+
+The driver reads its own options, typed:
+
+```ts
+export const bullmq = defineRunner<{ queue: Queue }, RunnerOptionsOf<'background'>>({
+  name: 'bullmq',
+  start: () => ({ queue: new Queue(QUEUE, { connection }) }),
+  enqueue: async ({ queue }, job, options) => {
+    const added = await queue.add(job.actionId, job, {
+      ...spreadIf('priority', options.priority),
+      ...spreadIf('attempts', options.attempts),
+      ...spreadIf('jobId', options.key),
+    })
+    return String(added.id)
+  },
+})
+```
+
+They are optional to the driver even if declared required, because a call to the default runner
+may name none.

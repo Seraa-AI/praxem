@@ -7,20 +7,24 @@ import {
   type ConnectionOptions,
 } from 'bullmq'
 import { defineRunner, inlineRunner, isTerminal, retryAfterOf, spreadIf } from '@noda/core'
-import type { Job, Logger, Runner } from '@noda/core'
+import type { Job, Logger, Runner, RunnerOptionsOf } from '@noda/core'
 
 /**
- * What this driver accepts beyond what Noda knows about.
+ * What this driver accepts beyond what Noda knows about, under the name the
+ * app gives it in `runners`.
  *
  * Declared once by the application; from here every plugin's `ctx.schedule`
- * takes these and checks them, without any plugin knowing BullMQ exists.
+ * takes these with `runner: 'background'` and checks them, without any plugin
+ * knowing BullMQ exists, and no other runner is offered them.
  */
 declare module '@noda/core' {
-  interface JobOptions {
-    /** Higher runs sooner. BullMQ's own semantics, unchanged. */
-    priority?: number
-    /** How many times BullMQ retries before the job is dead-lettered. */
-    attempts?: number
+  interface RunnerOptions {
+    background: {
+      /** Higher runs sooner. BullMQ's own semantics, unchanged. */
+      priority?: number
+      /** How many times BullMQ retries before the job is dead-lettered. */
+      attempts?: number
+    }
   }
 }
 
@@ -85,8 +89,14 @@ function connection(): ConnectionOptions {
  * constructing a BullMQ connection with nothing to connect to is not a decision
  * worth making at import time.
  */
+/** What the BullMQ driver opens, and every other method is handed. */
+interface BullValue {
+  queue: Queue
+  log: Logger
+}
+
 export const background: Runner = usingBull()
-  ? defineRunner({
+  ? defineRunner<BullValue, RunnerOptionsOf<'background'>>({
       name: 'bullmq:noda-jobs',
 
       // The logger is captured here and threaded into every other method, which

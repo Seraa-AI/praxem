@@ -38,7 +38,7 @@ Status: `open`, `partial` (some of it has landed; the entry says what),
 | 9    | N9  | Schema versioning for queued work and suspended threads           | P1  | L    | partial | A deploy can invalidate work already accepted                                      |
 | 10   | N10 | Session contract behind `Principal`                               | P1  | L    | open    | Authorization is only as good as an unverified principal                           |
 | 11   | N11 | Plugin extensions step 6, and the Seraa adapter                   | P1  | M    | partial | The adoption path itself                                                           |
-| 12   | N12 | Per-runner option types on `ctx.schedule`                         | P2  | M    | open    | Public type shape; wrong options reach the wrong runner                            |
+| 12   | N12 | Per-runner option types on `ctx.schedule`                         | P2  | M    | done    | Public type shape; wrong options reach the wrong runner                            |
 | 13   | N13 | Reserved topic prefixes                                           | P2  | S    | open    | A naming rule nothing enforces                                                     |
 | 14   | N14 | Development assertion for `returns`                               | P2  | S    | partial | A silent empty cache with nothing to explain it                                    |
 | 15   | N15 | Brand `_types`                                                    | P2  | S    | open    | A phantom field that reads as real                                                 |
@@ -271,7 +271,7 @@ configured lease rather than what is left of the holder's, since `begin` says a
 claim is live without saying when it expires.
 → `docs/ideas/noda-execution-journal.md`
 
-**[N12] Runner options are one global type for every driver.** `JobOptions` is widened
+**[N12] ~~Runner options are one global type for every driver.~~ Fixed:** `RunnerOptions` declares options per runner name, and `ctx.schedule` takes them only with that runner named. `JobOptions` is widened
 by declaration merging, so an app that declares BullMQ's `priority` and
 `attempts` offers them on every `ctx.schedule` — including one routed to a
 runner that cannot use them. This was a known imperfection while there was one
