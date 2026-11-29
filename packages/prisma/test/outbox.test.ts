@@ -96,6 +96,44 @@ function setup() {
           }),
         }),
       }),
+      // Another plugin whose action approves through a nested call, then
+      // records its own row: one invocation, one Postgres transaction.
+      definePlugin({
+        id: 'reviews',
+        store:
+          () =>
+          ({ tx }) => {
+            const db = isTransaction(tx) ? tx : prisma
+            return {
+              reviews: resourceStore(
+                'review',
+                {
+                  get: (id: string) => db.approval.findUnique({ where: { id } }),
+                  list: () => db.approval.findMany(),
+                  create: (data: { id: string }) =>
+                    db.approval.create({ data: { id: data.id, status: 'review' } }),
+                  update: (id: string, patch: { status: string }) =>
+                    db.approval.update({ where: { id }, data: patch }),
+                  delete: async (id: string) => {
+                    await db.approval.delete({ where: { id } })
+                  },
+                },
+                { serves: ApprovalSchema },
+              ),
+            }
+          },
+        actions: (action) => ({
+          conclude: action({
+            input: z.object({ id: z.string(), thenFail: z.boolean().optional() }),
+            execute: async ({ id, thenFail }, ctx) => {
+              await ctx.invoke('approvals.approve', { id })
+              // The row the nested call just wrote, in the same transaction.
+              await ctx.store.reviews.update(id, { status: 'concluded' })
+              if (thenFail) throw new Error('failed after the nested approval')
+            },
+          }),
+        }),
+      }),
     ],
   })
 
@@ -153,6 +191,32 @@ describe('prismaOutbox, in Postgres', () => {
     const runtime = process()
     await expect(
       runtime.invoke('approvals.approve', { id: 'apr_1', thenFail: true }, { principal }),
+    ).rejects.toThrow()
+    await runtime.drainProjections()
+
+    expect(await prisma.approval.count()).toBe(0)
+    expect(await prisma.nodaOutbox.count()).toBe(0)
+    expect(queued).toEqual([])
+  })
+
+  it('commits a nested call with its caller, in one transaction', async () => {
+    const { process, queued } = setup()
+    const runtime = process()
+    await runtime.invoke('reviews.conclude', { id: 'apr_1' }, { principal })
+    await runtime.drainProjections()
+
+    expect(await prisma.approval.findUnique({ where: { id: 'apr_1' } })).toEqual({
+      id: 'apr_1',
+      status: 'concluded',
+    })
+    expect(queued.map((entry) => entry.options.key)).toEqual(['remediate:apr_1'])
+  })
+
+  it('rolls a nested call back with its caller', async () => {
+    const { process, queued } = setup()
+    const runtime = process()
+    await expect(
+      runtime.invoke('reviews.conclude', { id: 'apr_1', thenFail: true }, { principal }),
     ).rejects.toThrow()
     await runtime.drainProjections()
 
