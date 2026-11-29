@@ -1,10 +1,18 @@
 import type { ResourceRefWire } from '@noda/protocol'
 import type { ProjectionRecord } from './outbox'
 import { spreadIf } from './optional'
+import type { SessionMatch } from './resource'
 import { defaultTopicScheme, type TopicScheme } from './topics'
 
-/** Something changed that no action wrote: a record, or a list. */
-export type ExternalChange = { resource: ResourceRefWire } | { collection: string; key?: string }
+/**
+ * Something changed that no action wrote: a record, a list, or who may see
+ * what. `revalidate` re-checks the live sockets it matches (`{}` is every
+ * socket), for a write that granted or revoked access.
+ */
+export type ExternalChange =
+  | { resource: ResourceRefWire }
+  | { collection: string; key?: string }
+  | { revalidate: SessionMatch }
 
 export interface AnnounceOptions {
   /** Must match the runtime's scheme; both default to the same one. */
@@ -49,6 +57,17 @@ export function announcements(
       invocationId,
       createdAt,
     } as const
+    if ('revalidate' in change) {
+      return {
+        ...base,
+        topic: topics.sessionControl(),
+        frame: {
+          t: 'sessions.revalidate',
+          ...spreadIf('orgId', change.revalidate.orgId),
+          ...spreadIf('userId', change.revalidate.userId),
+        },
+      }
+    }
     if ('resource' in change) {
       return {
         ...base,

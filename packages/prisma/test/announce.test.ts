@@ -66,4 +66,36 @@ describe('a change written outside the runtime', () => {
     expect(await prisma.approval.count()).toBe(0)
     expect(frames).toEqual([])
   })
+
+  it('re-checks sockets with a revocation made outside the runtime, or not at all', async () => {
+    // Legacy code revoking a share during the migration: the row and the
+    // re-check of whoever relied on it, in one transaction.
+    const revoke = (fail: boolean) =>
+      prisma.$transaction(async (tx) => {
+        await tx.approval.create({ data: { id: 'apr_1', status: 'revoked' } })
+        await prismaOutbox(prisma).append(
+          announcements([{ revalidate: { userId: 'bob' } }], { source: 'graphql' }),
+          tx,
+        )
+        if (fail) throw new Error('the revocation failed')
+      })
+    const backplane = createMemoryBackplane()
+    const control: unknown[] = []
+    void backplane.subscribe('control/sessions', (message) => void control.push(message))
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [] }),
+      backplane,
+      threads: createMemoryThreadStore(),
+      outbox: prismaOutbox(prisma),
+      log: silentSink,
+    })
+
+    await expect(revoke(true)).rejects.toThrow()
+    await runtime.drainProjections()
+    expect(control).toEqual([])
+
+    await revoke(false)
+    await runtime.drainProjections()
+    expect(control).toEqual([{ t: 'sessions.revalidate', userId: 'bob' }])
+  })
 })
