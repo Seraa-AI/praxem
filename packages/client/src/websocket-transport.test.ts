@@ -109,8 +109,10 @@ describe('websocket transport bounds', () => {
 })
 
 describe('websocket transport hello', () => {
+  // Built rather than `new CloseEvent`: Node only has that global from v23,
+  // and the transport reads nothing but the code.
   const closeWith = (socket: FakeSocket | undefined, code: number) =>
-    socket?.onclose?.(new CloseEvent('close', { code }))
+    socket?.onclose?.(Object.assign(new Event('close'), { code, reason: '', wasClean: true }))
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
   it('says hello with the token, and is open only once the server welcomes it', async () => {
