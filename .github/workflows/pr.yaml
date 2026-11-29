@@ -86,6 +86,11 @@ jobs:
       # tree a reviewer read.
       - run: pnpm install --frozen-lockfile
 
+      # Everything, apps included, as Release builds it. Typecheck and test
+      # build only what they depend on, so an app's own build failing was first
+      # seen on main, where Release had been failing unnoticed.
+      - run: pnpm build
+
       # Both turbo tasks declare `dependsOn: ["^build"]`, so the packages are
       # built on the way in and a build failure surfaces here too.
       - run: pnpm typecheck
