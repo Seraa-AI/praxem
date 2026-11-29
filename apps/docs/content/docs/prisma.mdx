@@ -129,3 +129,24 @@ decide: async (id, { expectedVersion, decision, by }) => {
 Exactly one of two concurrent decisions matches the `WHERE`. The loser gets `conflict`, and the
 client shows it and asks for a fresh review. The incident desk example (`apps/incident-desk`) does
 the same in memory and lists the full statement in `src/server/db.ts`.
+
+## Writes from another process
+
+A process that writes the same tables without running Noda can still tell clients. A collaboration
+server saving a document is one. It appends `announcements(...)` to the outbox in the transaction
+that made the write, and any process running Noda delivers them:
+
+```ts
+import { announcements } from '@noda/core'
+import { prismaOutbox } from '@noda/prisma'
+
+const outbox = prismaOutbox(prisma)
+
+await prisma.$transaction(async (tx) => {
+  await tx.revision.create({ data: body })
+  await outbox.append(announcements([{ resource: { type: 'note', id } }], { source: 'collab' }), tx)
+})
+```
+
+The announcement exists only if the write committed. The next drain after it sends a
+`resource.invalidated`. Pass the same `topics` scheme as the runtime if you changed it.
