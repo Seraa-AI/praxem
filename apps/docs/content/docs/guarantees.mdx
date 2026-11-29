@@ -66,6 +66,8 @@ guarantee.
 | A thread is never readable by everyone by default                                  | A thread with no definition is its organization's; a log with no thread record is nobody's                    |                                                                                                                   |
 | A socket stops receiving what it can no longer see                                 | Someone asks: `runtime.revalidateSessions`, or node-ws's `validateSession` timer                              | Between a change of access and that check, the socket still receives                                              |
 | A client never chooses its identity                                                | Always: the principal comes from your resolver                                                                | The resolver is yours                                                                                             |
+| Nothing a socket sends is read before it is authenticated, or lost while it is     | Always: frames sent before `welcome` wait until the principal is resolved, then are read in order             |                                                                                                                   |
+| A client too old or too new for the server is told so, once                        | Always: `hello` carries the protocol version; outside the server's range the socket closes 4426               | The client stops as `incompatible` and waits for the app to reload                                                |
 
 ## External effects
 

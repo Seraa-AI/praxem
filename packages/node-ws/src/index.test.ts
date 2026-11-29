@@ -24,6 +24,21 @@ function server(): Promise<{ http: Server; url: string }> {
 
 const runtimes: Array<{ close: () => Promise<void> }> = []
 
+/** Opens the session as every client does: `hello`, then wait for `welcome`. */
+async function greet(client: WebSocket, token?: string): Promise<void> {
+  await new Promise((resolve) => client.once('open', resolve))
+  const welcomed = new Promise<void>((resolve) => {
+    const listen = (data: Buffer) => {
+      if (JSON.parse(data.toString()).t !== 'welcome') return
+      client.off('message', listen)
+      resolve()
+    }
+    client.on('message', listen)
+  })
+  client.send(JSON.stringify({ t: 'hello', v: 1, ...(token ? { token } : {}) }))
+  await welcomed
+}
+
 function noda() {
   const instance = createNoda({
     app: defineApp({ plugins: [] }),
@@ -88,12 +103,16 @@ describe('attachNodeSockets shutdown', () => {
 })
 
 describe('attachNodeSockets bounds', () => {
-  async function connected(options: Parameters<typeof attachNodeSockets>[1] = {}) {
+  async function connected(
+    options: Parameters<typeof attachNodeSockets>[1] = {},
+    { greeted = true } = {},
+  ) {
     const { http, url } = await server()
     const sockets = attachNodeSockets(noda(), options)
     sockets.attach(http)
     const client = new WebSocket(`${url}/_ai`)
-    await new Promise((resolve) => client.on('open', resolve))
+    if (greeted) await greet(client)
+    else await new Promise((resolve) => client.once('open', resolve))
     const received: unknown[] = []
     client.on('message', (data: Buffer) => received.push(JSON.parse(data.toString())))
     const closed = new Promise<{ code: number; reason: string }>((resolve) =>
@@ -138,9 +157,13 @@ describe('attachNodeSockets bounds', () => {
   })
 
   it('drops a client whose unsent backlog passes the ceiling, telling it to come back later', async () => {
-    // A ceiling below anything buffered, so the first frame the server sends finds it passed.
-    const { client, closed, received, done } = await connected({ maxBufferedBytes: -1 })
-    client.send(JSON.stringify({ t: 'topic.join', topic: 'thread/t1' }))
+    // A ceiling below anything buffered, so the first frame the server sends —
+    // `welcome` — finds it passed.
+    const { client, closed, received, done } = await connected(
+      { maxBufferedBytes: -1 },
+      { greeted: false },
+    )
+    client.send(JSON.stringify({ t: 'hello', v: 1 }))
 
     const { code, reason } = await closed
     expect(code).toBe(1013)
@@ -192,7 +215,7 @@ describe('attachNodeSockets session revalidation', () => {
         const closed = new Promise<number>((resolve) =>
           client.on('close', (code: number) => resolve(code)),
         )
-        await new Promise((resolve) => client.on('open', resolve))
+        await greet(client)
         client.send(JSON.stringify({ t: 'topic.join', topic: 'resource/note/n1' }))
         await until(() => frames.some((frame) => frame['t'] === 'topic.ready'))
         // How many the join itself brought — its snapshot, then `topic.ready` —
@@ -264,7 +287,11 @@ describe('attachNodeSockets session revalidation', () => {
     await new Promise((r) => setTimeout(r, 20))
 
     expect(ann?.frames.at(-1)).toMatchObject({ t: 'error', code: 'forbidden' })
-    expect(bob?.frames.map((frame) => frame['t'])).toEqual(['resource.updated', 'topic.ready'])
+    expect(bob?.frames.map((frame) => frame['t'])).toEqual([
+      'welcome',
+      'resource.updated',
+      'topic.ready',
+    ])
     await done()
   })
 })

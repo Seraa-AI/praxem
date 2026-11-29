@@ -1,7 +1,7 @@
 import type { ActionManifestEntry, ResourceEnvelope, WireChange } from '@noda/core'
 import { spreadIf } from '@noda/core'
 import type { ClientFrame, ServerFrame, Topic, WireError } from '@noda/protocol'
-import { decodeServerFrame, encodeFrame } from '@noda/protocol'
+import { PROTOCOL_VERSION, SOCKET_CLOSE, decodeServerFrame, encodeFrame } from '@noda/protocol'
 
 /** HTTP carries canonical reads and ordinary action calls (brief §11). */
 export interface HttpTransport {
@@ -225,7 +225,17 @@ export interface RealtimeTransport {
   close(): void
 }
 
-export type RealtimeStatus = 'idle' | 'connecting' | 'open' | 'closed'
+/**
+ * Where the socket stands.
+ *
+ * `open` means the server accepted `hello`, not only that a connection exists.
+ * `unauthorized` and `incompatible` are refusals, and the transport stops
+ * there: reconnecting cannot help until the user signs in again or the page
+ * loads newer code. `reconnect()` tries again when the app knows something
+ * changed.
+ */
+export type RealtimeStatus =
+  'idle' | 'connecting' | 'open' | 'closed' | 'unauthorized' | 'incompatible'
 
 /**
  * The part of a WebSocket this transport uses. The browser's `WebSocket` fits,
@@ -256,6 +266,17 @@ export interface WebSocketTransportOptions {
   maxPendingFrames?: number
   /** A server frame that failed validation and was dropped. */
   onError?: (error: Error) => void
+  /**
+   * The credential for each connection, sent in `hello`. The server reads it
+   * as `Authorization: Bearer <token>`, which a browser cannot set on a
+   * WebSocket itself.
+   *
+   * Asked on every connect, so a reconnect after the session ended (an
+   * expired access token) carries a fresh one. Leave it out when cookies
+   * authenticate the socket. A function that throws is treated as no
+   * credential the server will accept: the transport stops as `unauthorized`.
+   */
+  token?: () => string | undefined | Promise<string | undefined>
 }
 
 /** See `WebSocketTransportOptions.maxPendingFrames`. */
@@ -276,6 +297,8 @@ export function websocketTransport(
   let status: RealtimeStatus = 'idle'
   let attempt = 0
   let closedByUser = false
+  /** Refused by the server, or by `token`: no reconnect until `reconnect()`. */
+  let refused = false
   let timer: ReturnType<typeof setTimeout> | undefined
 
   const setStatus = (next: RealtimeStatus) => {
@@ -284,18 +307,27 @@ export function websocketTransport(
   }
 
   const connect = () => {
-    if (socket || closedByUser) return
+    if (socket || closedByUser || refused) return
     setStatus('connecting')
     const next = new Impl(url)
     socket = next
 
     next.onopen = () => {
-      attempt = 0
-      setStatus('open')
-      while (pending.length) {
-        const frame = pending.shift()
-        if (frame) next.send(encodeFrame(frame))
-      }
+      void (async () => {
+        let token: string | undefined
+        try {
+          token = await options.token?.()
+        } catch (error) {
+          options.onError?.(error instanceof Error ? error : new Error(String(error)))
+          refuse(next, 'unauthorized')
+          return
+        }
+        // Replaced or closed while the token was being fetched.
+        if (socket !== next) return
+        // Only `hello` until the server answers; queued frames wait for
+        // `welcome`, so none is read before the session is bound.
+        next.send(encodeFrame({ t: 'hello', v: PROTOCOL_VERSION, ...(token ? { token } : {}) }))
+      })()
     }
     next.onmessage = (event: MessageEvent) => {
       let frame: ServerFrame
@@ -307,16 +339,41 @@ export function websocketTransport(
         options.onError?.(error instanceof Error ? error : new Error(String(error)))
         return
       }
+      if (frame.t === 'welcome') {
+        // Accepted, not merely connected: only now does a reconnect count as
+        // having worked, and only now may the queued frames go.
+        attempt = 0
+        setStatus('open')
+        while (pending.length) {
+          const queued = pending.shift()
+          if (queued) next.send(encodeFrame(queued))
+        }
+        return
+      }
       for (const handler of [...frameHandlers]) handler(frame)
     }
-    next.onclose = () => {
+    next.onclose = (event: CloseEvent) => {
+      if (socket !== next) return
       socket = undefined
+      if (event.code === SOCKET_CLOSE.unauthorized) return refuse(next, 'unauthorized')
+      if (event.code === SOCKET_CLOSE.incompatible) return refuse(next, 'incompatible')
       setStatus('closed')
       if (closedByUser) return
       const delay = retryDelays[Math.min(attempt++, retryDelays.length - 1)] ?? 5000
       timer = setTimeout(connect, delay)
     }
     next.onerror = () => next.close()
+  }
+
+  /** Stop for good: retrying a refusal would only be refused again. */
+  const refuse = (which: WebSocketLike, reason: 'unauthorized' | 'incompatible') => {
+    if (socket === which) {
+      socket = undefined
+      which.onclose = null
+      which.close()
+    }
+    refused = true
+    setStatus(reason)
   }
 
   return {
@@ -348,6 +405,9 @@ export function websocketTransport(
     },
     reconnect() {
       if (closedByUser) return
+      // The app knows something changed — signed in again, say — so a
+      // refusal is worth asking again.
+      refused = false
       if (timer) clearTimeout(timer)
       const previous = socket
       socket = undefined

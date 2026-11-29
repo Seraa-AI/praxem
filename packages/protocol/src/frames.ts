@@ -2,6 +2,35 @@ import type { Topic } from './topics'
 
 export const PROTOCOL_VERSION = 1
 
+/**
+ * The oldest version a server built from this package still accepts. A client
+ * outside `[MIN_PROTOCOL_VERSION, PROTOCOL_VERSION]` is closed with
+ * `SOCKET_CLOSE.incompatible` at `hello`, rather than found out by its first
+ * frame this end cannot read.
+ */
+export const MIN_PROTOCOL_VERSION = 1
+
+/**
+ * Why a server closed a socket, as the close code the client reads.
+ *
+ * Two of them end the connection for good: retrying them cannot help until
+ * something outside the socket changes (the user signs in again, the page
+ * reloads newer code). The other two are worth a reconnect.
+ */
+export const SOCKET_CLOSE = {
+  /** Fell behind on unsent frames. Reconnect and resume from cursors. */
+  overloaded: 1013,
+  /**
+   * The session stopped being valid: revoked, or its credential expired.
+   * Reconnect, with fresh credentials; `hello` is refused if there are none.
+   */
+  sessionEnded: 4401,
+  /** `hello` was refused: no principal could be resolved. Do not retry. */
+  unauthorized: 4403,
+  /** The client speaks a protocol version this server does not. Do not retry. */
+  incompatible: 4426,
+} as const
+
 /** A pointer to a resource, as it travels on the wire. */
 export interface ResourceRefWire {
   type: string
@@ -85,6 +114,15 @@ export type ThreadEvent =
 // ---------------------------------------------------------------------------
 
 export type ClientFrame =
+  /**
+   * The first frame on every socket, and nothing is read before it.
+   *
+   * `token` is the credential a browser cannot put on a WebSocket upgrade:
+   * the server resolves the principal as though it had arrived as
+   * `Authorization: Bearer <token>`, so one resolver answers HTTP and the
+   * socket alike. An app authenticated by cookies leaves it out.
+   */
+  | { t: 'hello'; v: number; token?: string }
   | { t: 'topic.join'; topic: Topic; cursor?: Cursor }
   | { t: 'topic.leave'; topic: Topic }
   /**
@@ -123,6 +161,11 @@ export type OutboundPart =
 // ---------------------------------------------------------------------------
 
 export type ServerFrame =
+  /**
+   * `hello` was accepted, and the session is bound to a principal. Nothing a
+   * client sends before this is read as anything but a protocol error.
+   */
+  | { t: 'welcome'; v: number }
   /**
    * A topic is joined. For a thread, `resume` says what kind of replay just
    * happened — the client cannot render honestly without knowing whether it was

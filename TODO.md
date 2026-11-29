@@ -31,7 +31,7 @@ Status: `open`, `partial` (some of it has landed; the entry says what),
 | 2    | N2  | Bench PR (`feat/bench`)                                           | P0  | M    | open    | The release states numbers; they should come from the published workspace          |
 | 3    | N3  | v0.1.0 "Version packages" PR                                      | P0  | S    | open    | Merging it publishes                                                               |
 | 4    | N4  | First manual publish of all ten packages, then trusted publishing | P0  | S    | open    | Trusted publishing needs the packages to exist                                     |
-| 5    | N5  | Protocol version handshake                                        | P1  | S    | open    | Cheap now; every client released without it can never be told it is too old        |
+| 5    | N5  | Protocol version handshake                                        | P1  | S    | done    | Cheap now; every client released without it can never be told it is too old        |
 | 6    | N6  | Write down the turn vs part lifecycle rule                        | P1  | S    | open    | A loop waiting to happen: `todos.execute` already nests `todos.start`              |
 | 7    | N7  | Thread definition's remaining half (`startThread`, `input`)       | P1  | L    | partial | Until then every client invents thread ids                                         |
 | 8    | N8  | Idempotency outcome joins the transaction                         | P1  | M    | partial | Last hole in the invocation boundary; a Postgres store in `@noda/prisma` closes it |
@@ -66,13 +66,15 @@ Status: `open`, `partial` (some of it has landed; the entry says what),
 
 ## Blocking real use
 
-**[N5] The protocol negotiates no version.** Frames are now checked structurally
-on both ends, with a size limit and bounded string and list lengths for client
-frames. Each buffer has a ceiling: a join's replay buffer, `node-ws`'s unsent
-backlog per socket (the client is dropped with 1013 and resumes from its
-cursors), and the client's outbound queue. What is still missing is the
-handshake: `PROTOCOL_VERSION` exists, but neither end sends or checks it, so an
-incompatible peer is found by its first malformed frame rather than at connect.
+**[N5] ~~The protocol negotiates no version.~~ Fixed.** A socket's first frame is
+`hello`, with the protocol version and an optional bearer token, and the server
+answers `welcome` before it reads anything else. A version outside
+`[MIN_PROTOCOL_VERSION, PROTOCOL_VERSION]` closes the socket 4426, and a refused
+principal closes it 4403. On either, the client stops as `incompatible` or
+`unauthorized` instead of reconnecting forever. Doing this also fixed a bug:
+frames sent while the principal was still resolving reached no listener and
+were lost, so the first joins of a connection with a slow resolver never became
+ready.
 
 **[N10] Authorization has no session behind it.** `Principal` is resolved by the host
 and nothing verifies it. There is no session contract, no host binding, no

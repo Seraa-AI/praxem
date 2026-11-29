@@ -247,7 +247,9 @@ export class Client<A extends App<any>> {
       let opened = false
       options.realtime.onStatus((status) => {
         // A join sent on a socket that went away will never be acknowledged.
-        if (status === 'closed') this.topicManager?.settle()
+        if (status === 'closed' || status === 'unauthorized' || status === 'incompatible') {
+          this.topicManager?.settle()
+        }
         if (status !== 'open') return
         // Anything published while the socket was down never arrived. The first
         // open has nothing to have missed; every later one might.

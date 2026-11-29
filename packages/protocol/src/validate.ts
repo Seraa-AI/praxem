@@ -21,6 +21,8 @@ const LIMITS = {
   parts: 100,
   /** One text part. */
   text: 256 * 1024,
+  /** A `hello` credential: a JWT with generous claims fits several times over. */
+  token: 16 * 1024,
 } as const
 
 /** Why a frame was refused. Its message is safe to send back to the peer. */
@@ -36,6 +38,15 @@ export class FrameError extends Error {
 export function clientFrameProblem(value: unknown): string | undefined {
   if (!isRecord(value)) return 'a frame must be an object'
   switch (value['t']) {
+    case 'hello':
+      return (
+        version(value) ??
+        (value['token'] === undefined
+          ? undefined
+          : typeof value['token'] === 'string' && value['token'].length <= LIMITS.token
+            ? undefined
+            : `"token" must be a string of at most ${LIMITS.token} characters`)
+      )
     case 'topic.join':
       return (
         identifier(value, 'topic') ??
@@ -70,6 +81,8 @@ export function isClientFrame(value: unknown): value is ClientFrame {
 export function serverFrameProblem(value: unknown): string | undefined {
   if (!isRecord(value)) return 'a frame must be an object'
   switch (value['t']) {
+    case 'welcome':
+      return version(value)
     case 'topic.ready':
       return string(value, 'topic') ?? optionalString(value, 'cursor')
     case 'thread.event':
@@ -147,6 +160,13 @@ function partProblem(part: unknown): string | undefined {
     default:
       return `unknown part type ${describe(part['type'])}`
   }
+}
+
+function version(record: Record<string, unknown>): string | undefined {
+  const value = record['v']
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+    ? undefined
+    : '"v" must be a non-negative integer'
 }
 
 function identifier(record: Record<string, unknown>, field: string): string | undefined {
