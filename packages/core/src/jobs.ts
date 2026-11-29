@@ -55,6 +55,12 @@ export interface Job {
    * what happened, at the time it happened.
    */
   thread?: { threadId: string }
+  /**
+   * The version of the action's plugin when the job was scheduled. A process
+   * running an older one refuses the job, as retryable, rather than read it.
+   * Absent means 1: a job recorded before plugins had versions.
+   */
+  pluginVersion?: number
 }
 
 /**

@@ -35,7 +35,7 @@ Status: `open`, `partial` (some of it has landed; the entry says what),
 | 6    | N6  | Write down the turn vs part lifecycle rule                        | P1  | S    | open    | A loop waiting to happen: `todos.execute` already nests `todos.start`              |
 | 7    | N7  | Thread definition's remaining half (`startThread`, `input`)       | P1  | L    | partial | Until then every client invents thread ids                                         |
 | 8    | N8  | Idempotency outcome joins the transaction                         | P1  | M    | partial | Last hole in the invocation boundary; a Postgres store in `@noda/prisma` closes it |
-| 9    | N9  | Schema versioning for queued work and suspended threads           | P1  | L    | open    | A deploy can invalidate work already accepted                                      |
+| 9    | N9  | Schema versioning for queued work and suspended threads           | P1  | L    | partial | A deploy can invalidate work already accepted                                      |
 | 10   | N10 | Session contract behind `Principal`                               | P1  | L    | open    | Authorization is only as good as an unverified principal                           |
 | 11   | N11 | Plugin extensions step 6, and the Seraa adapter                   | P1  | M    | partial | The adoption path itself                                                           |
 | 12   | N12 | Per-runner option types on `ctx.schedule`                         | P2  | M    | open    | Public type shape; wrong options reach the wrong runner                            |
@@ -95,7 +95,9 @@ the next periodic check. A record a socket is watching stays delivered between
 those points.
 → `docs/ideas/auth-ideas.md`
 
-**[N9] Schema versioning.** What happens today is tested (`schema-drift.test.ts` in core and client) and written up on the guarantees page. Measured for queued invocations: a job accepted under one
+**[N9] Schema versioning.** A plugin now has a `version`, every job records it,
+and a process older than a job's version refuses it as retryable. Still open: migrating
+an older job's input forward, and the same for thread parts. What happens today is tested (`schema-drift.test.ts` in core and client) and written up on the guarantees page. Measured for queued invocations: a job accepted under one
 input schema is validated against whatever is installed when it runs, so a
 deploy can retroactively invalidate accepted work. Loud, dead-lettered, and
 unrecoverable in place. → `docs/ideas/noda-contract-restoration.md`

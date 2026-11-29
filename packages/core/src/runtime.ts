@@ -294,6 +294,9 @@ export interface InvokeOptions {
   surface?: Surface
 }
 
+/** How long a job from a newer plugin version waits before it is offered again. */
+export const JOB_VERSION_RETRY_MS = 30_000
+
 /** Jobs an invocation scheduled, held until it commits. */
 interface HeldSchedules {
   pending: Array<{ runner: Runner; runnerName: string; job: Job; options: EnqueueOptions }>
@@ -818,6 +821,7 @@ export class Runtime {
           ? { trace: { traceId: call.trace.traceId, parentInvocationId: call.trace.invocationId } }
           : {}),
         ...(options.threadId ? { thread: { threadId: options.threadId } } : {}),
+        pluginVersion: this.app.pluginOf[actionId]?.version ?? 1,
       },
     }
   }
@@ -893,6 +897,19 @@ export class Runtime {
    * outcome instead of running it twice.
    */
   async runJob(job: Job, options: { jobId: string }): Promise<InvokeResult> {
+    const plugin = this.app.pluginOf[job.actionId]
+    const recorded = job.pluginVersion ?? 1
+    if (plugin && recorded > plugin.version) {
+      throw new RuntimeError(
+        'conflict',
+        `"${job.actionId}" was scheduled by version ${recorded} of plugin "${plugin.id}", and this ` +
+          `process runs version ${plugin.version}. It is left for a process that runs ${recorded} ` +
+          'or later rather than read by code older than the work.',
+        // A rollback or a rolling deploy: a newer process will take it, so
+        // wait rather than spend an attempt.
+        { retryable: true, retryAfterMs: JOB_VERSION_RETRY_MS },
+      )
+    }
     const call = {
       principal: job.principal,
       requestKey: options.jobId,
