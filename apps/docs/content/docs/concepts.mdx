@@ -306,3 +306,19 @@ Every topic the socket holds is checked again as the current identity. Each one 
 dropped, and the client is sent a `forbidden` error naming the topic, so it forgets the record,
 list or thread it held for it. `revalidateSessions` is broadcast, so it reaches the sockets of
 every process, not only the one that handled the change.
+
+When access is itself a record, a share, a grant or a membership, declare it and the re-check
+happens on its own:
+
+```ts
+grant: resource({
+  schema: GrantSchema,
+  // Re-check this person's sockets when a grant for them is written.
+  grantsAccess: (grant) => ({ userId: grant.userId }),
+}),
+```
+
+An action that writes one records the re-check with the change, in the same transaction on a
+transactional outbox. A revoked grant and the sockets relying on it are then dropped together, or
+not at all. A deletion carries no record to narrow by, so it re-checks every socket. `grantsAccess:
+true` always does. A write that isn't an action still calls `revalidateSessions` after it commits.

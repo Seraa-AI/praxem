@@ -9,7 +9,7 @@ import type {
 } from '@noda/protocol'
 import { spreadIf } from './optional'
 import type { Action, ActionEffect } from './action'
-import type { Resource, ResourceListInput, ResourceListResult } from './resource'
+import type { Resource, ResourceListInput, ResourceListResult, SessionMatch } from './resource'
 import { chainMiddleware } from './middleware'
 import type { InvocationMeta, Middleware, MiddlewareContext } from './middleware'
 import type { Backplane, BackplaneMessage, Subscription } from './backplane'
@@ -40,7 +40,7 @@ import {
   type StoreRecord,
 } from './store'
 import { createMemoryOutbox, createProjectionWorker } from './outbox'
-import type { JobRecord } from './outbox'
+import type { JobRecord, ProjectionRecord } from './outbox'
 import type { Outbox, ProjectionWorker } from './outbox'
 import type { IdempotencyStore } from './idempotency'
 import type { EnqueueOptions, Job, Runner, Schedule } from './jobs'
@@ -1887,17 +1887,54 @@ export class Runtime {
   ): Promise<void> {
     if (changes.length === 0) return
 
-    const records = this.shareable(changes).map((change) => ({
-      id: this.newId('proj'),
-      // The invocation that produced it, not a fresh id — otherwise a
-      // projection cannot be traced back to the work that caused it, which is
-      // exactly what you want during a recovery.
-      invocationId,
-      createdAt: new Date().toISOString(),
-      ...this.frameFor(change),
-    }))
+    const records: ProjectionRecord[] = [
+      ...this.shareable(changes).map((change) => ({
+        id: this.newId('proj'),
+        // The invocation that produced it, not a fresh id — otherwise a
+        // projection cannot be traced back to the work that caused it, which is
+        // exactly what you want during a recovery.
+        invocationId,
+        createdAt: new Date().toISOString(),
+        ...this.frameFor(change),
+      })),
+      // With the change, so a revoked grant and the re-check of the sockets
+      // that relied on it commit together, or neither does. From the changes
+      // as written, not as shared: narrowing reads the grant's own fields.
+      ...this.revalidationsFor(changes).map((match) => ({
+        id: this.newId('proj'),
+        invocationId,
+        createdAt: new Date().toISOString(),
+        topic: this.topics.sessionControl(),
+        frame: {
+          t: 'sessions.revalidate' as const,
+          ...spreadIf('orgId', match.orgId),
+          ...spreadIf('userId', match.userId),
+        },
+      })),
+    ]
 
     await this.options.outbox!.append(records, tx)
+  }
+
+  /**
+   * Whose live sockets to re-check, after changes to records that decide
+   * access. One entry per distinct match, and an empty match (every socket)
+   * replaces the rest: a deletion carries no record to narrow by.
+   */
+  private revalidationsFor(changes: Change[]): SessionMatch[] {
+    const matches = new Map<string, SessionMatch>()
+    for (const change of changes) {
+      if (change.kind === 'collection') continue
+      const policy = this.app.resources[change.ref.type]?.grantsAccess
+      if (!policy) continue
+      if (policy === true || change.kind !== 'updated') return [{}]
+      const named = policy(change.data)
+      for (const match of isMatchList(named) ? named : [named]) {
+        if (match.orgId === undefined && match.userId === undefined) return [{}]
+        matches.set(`${match.orgId ?? ''}\u0000${match.userId ?? ''}`, match)
+      }
+    }
+    return [...matches.values()]
   }
 
   /** Hand a recorded job to its runner, under the key it was scheduled with. */
@@ -2612,4 +2649,10 @@ async function requestIdentityOf(
   // under this one. Outcomes retained under the old, ambiguous keys are not
   // consulted; they expire with the store's TTL.
   return { requestKey, claimKey: `v2:${hash}`, idempotencyKey: `noda_${hash}` }
+}
+
+function isMatchList(
+  value: SessionMatch | readonly SessionMatch[],
+): value is readonly SessionMatch[] {
+  return Array.isArray(value)
 }

@@ -21,6 +21,7 @@ export type {
   ResourceListInput,
   ResourceListResult,
   ResourceRef,
+  SessionMatch,
   VersionSource,
 } from './resource'
 
