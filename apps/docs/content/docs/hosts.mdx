@@ -74,7 +74,8 @@ export class AppModule {}
 
 The routes are served under `/api` on Nest's Express instance, every other path still reaches your
 controllers, the socket upgrade is taken on Nest's HTTP server, and the runtime starts with the module
-and closes on `app.close()`. Inject it to call actions from your own providers:
+and closes on `app.close()`. Inject it to call actions from your own providers, typed by the app
+(see [Calling actions from server code](/docs/concepts#calling-actions-from-server-code)):
 
 ```ts
 @Injectable()
@@ -82,7 +83,7 @@ export class Reports {
   constructor(@Inject(NODA) private readonly noda: Noda) {}
 
   run(principal: Principal) {
-    return this.noda.runtime.invoke('reports.generate', {}, { principal })
+    return createCaller<App>(this.noda.runtime, principal).invoke('reports.generate', {})
   }
 }
 ```

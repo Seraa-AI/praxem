@@ -182,6 +182,29 @@ entry correctly: a further page is still unread, or the list is already owed a r
 in a particular order needs a read to place new entries. A list that nobody has read yet takes its
 entries from its first read.
 
+## Calling actions from server code
+
+Code that isn't an action calls actions through a caller: a socket gateway, a queue processor, an
+agent's tools. It's typed by the app the way a client is:
+
+```ts
+import { createCaller } from '@noda/core'
+import type { App } from './app'
+
+const notes = createCaller<App>(noda.runtime, principal)
+const note = await notes.invoke('notes.create', { title: 'Brief' })
+```
+
+Each call goes through the same guards, validation and transaction as a call from the browser. A
+service that used to reach into another domain's tables now meets that domain's rules. An agent acts
+as `surface: 'agent'`, so a guard that keeps an action from models refuses it there too:
+
+```ts
+const tools = createCaller<App>(noda.runtime, principal, { surface: 'agent' })
+await tools.can('notes.archive') // false where a guard allows only people
+```
+
+Inside an action, use `ctx.invoke` instead. It inherits the action's principal and surface.
 ## Connecting a socket
 
 A socket's first frame is `hello`, carrying the protocol version and, optionally, a credential. The

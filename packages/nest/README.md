@@ -29,14 +29,15 @@ the same guards as every other caller:
 ```ts
 import { Inject, Injectable } from '@nestjs/common'
 import { NODA } from '@noda/nest'
-import type { Noda } from '@noda/core'
+import { createCaller, type Noda, type Principal } from '@noda/core'
+import type { App } from './app'
 
 @Injectable()
 export class Billing {
   constructor(@Inject(NODA) private readonly noda: Noda) {}
 
-  close(invoiceId: string, principal: { orgId: string; userId: string }) {
-    return this.noda.runtime.invoke('billing.close', { invoiceId }, { principal })
+  close(invoiceId: string, principal: Principal) {
+    return createCaller<App>(this.noda.runtime, principal).invoke('billing.close', { invoiceId })
   }
 }
 ```
