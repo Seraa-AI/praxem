@@ -93,12 +93,16 @@ to last-write-wins in that one window. Declare a version.
 **Resume from an expired cursor replays everything.** Correct — a silently wrong
 offset is worse than a re-send — but a long-lived thread is eventually tens of
 thousands of events, and full replay is not a recovery strategy at that size.
+Replay is paged now (1,000 events at a time, yielding between pages, #34), so a
+long one no longer holds the process; it still sends the whole history.
 Needs a thread snapshot at a cursor: resume becomes `snapshot@N + events after
 N`, reaching the same materialized state without the history.
 
 **`send` cannot exert backpressure.** `send(frame): void` has no way to say "not
-yet", so a replay of a large thread pushes every frame into socket memory at
-once. The transport should be able to accept a frame under its own buffering
+yet". Two things now bound the damage: replay is paged with a yield between
+pages (#34), and `node-ws` drops a socket whose unsent backlog passes
+`maxBufferedBytes` (8 MiB), which then reconnects and resumes. Neither lets a
+transport say "wait". The transport should be able to accept a frame under its own buffering
 policy — `send(frame): Promise<void>`, awaited during replay — which is the same
 reason the client transport is a stream factory rather than a socket.
 
@@ -113,12 +117,14 @@ because a temporary identity has to be renamed across keys, membership,
 subscriptions and pending operations. Wants a client-generated id the server
 accepts. → `docs/ideas/noda-client-runtime.md`
 
-**The invocation transaction is not the boundary it claims to be.** The runner
-rolls back the store and nothing else: `Outbox.append` takes no transaction
-handle, and neither `IdempotencyStore` implementation uses the one its signature
-offers. With `projection: 'on-commit'` this is observable in memory — an action
-that writes and then throws publishes projections for writes that were rolled
-back, repaired by invalidations arriving behind them.
+**The invocation transaction is not the boundary it claims to be — half fixed.**
+The outbox half is done: `Outbox.append` takes the transaction handle, and an
+outbox that declares itself `transactional` (`@noda/prisma`) commits projections
+and scheduled jobs with the data (#54, #55). What remains: neither
+`IdempotencyStore` implementation uses the `tx` its signature offers, so an
+outcome is still not atomic with the work (see the Redis window above), and with
+a non-transactional outbox `projection: 'on-commit'` can still publish for writes
+that rolled back, repaired by invalidations arriving behind them.
 
 Measured rather than argued, now that the store is real: `todos.execute` took
 **24.5 seconds** in the worker. A runner spanning the invocation would have held
@@ -281,6 +287,11 @@ needs it exists.
 So `interaction` stays unused until there is a tools surface to design it
 against, and a developer who needs a wait today composes one from invocations
 and whatever coordinates them.
+
+`apps/incident-desk` is that composition worked through: the approval is a
+durable resource, the conversation carries a `content` part naming it, and the
+decision is a guarded action the agent is never offered. It needed no runtime
+waiting state, which is evidence for leaving `interaction` unbuilt.
 → `docs/ideas/noda-runtime-boundary.md`
 
 **A thread definition's remaining half.** `threads:` exists on a plugin now, with
@@ -315,11 +326,11 @@ would be hardest to see. This probably deserves to be one internal primitive —
 a _projection boundary_ — that each subsystem uses rather than reimplements. Not
 something plugin authors see; something runtime maintainers can point at.
 
-**Plugin extensions, steps 4–6.** Metadata, validation and public projection
-are in core. Still open: server bindings and host adapters that contribute
-middleware and lifecycle hooks through `ExtensionHost` (step 5), extension
-contract versions for persisted or client-bound payloads, and the Seraa
-integration adapter itself. → `docs/ideas/noda-plugin-extensions.md`
+**Plugin extensions, step 6.** Metadata, validation and public projection are in
+core, and so is step 5: `serverBinding` for per-plugin server halves, and host
+adapters contributing guards, middleware and `onStart`/`onStop` through
+`ExtensionHost`. Still open: extension contract versions for persisted or
+client-bound payloads, and the Seraa integration adapter itself. → `docs/ideas/noda-plugin-extensions.md`
 
 ## Ergonomics and hygiene
 
@@ -340,7 +351,10 @@ integration adapter itself. → `docs/ideas/noda-plugin-extensions.md`
   publishing).
 - npm trusted publishing is configured per package and needs the package to
   exist, so 0.1.0 goes out once with an `NPM_TOKEN` secret (or the packages are
-  created by hand), and is linked to `release.yml` after.
+  created by hand), and is linked to `release.yml` after. That is every package
+  in the changesets `fixed` group: `core`, `protocol`, `client`, `react`,
+  `node-ws`, `redis`, and the four added since, `vite`, `nest`,
+  `tanstack-start` and `prisma`.
 - Versions and publishing are otherwise the release workflow's: merging the
   "Version packages" PR publishes. → `.changeset/README.md`
 
