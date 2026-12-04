@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
-import { useAction, useCollection, useNodaClient, useResource } from '../noda/hooks'
+import { useAction, useCollection, usePraxemClient, useResource } from '../praxem/hooks'
 import { useEffect, useRef, useState } from 'react'
 import type { Todo } from '../todos/schema'
 import { TodoStatusById } from '../components/TodoStatusBadge'
@@ -82,7 +82,7 @@ const LATER_SECONDS = 30
  * such thing, only small lists that know when they changed.
  */
 function TodoRow({ todo: listed, roots }: { todo: Todo; roots: readonly Todo[] }) {
-  const client = useNodaClient()
+  const client = usePraxemClient()
   const scheduleRun = useAction('todos.schedule')
   // The collection's copy can lag; the cache entry is the live one, and this row
   // is already subscribed to it through the badge below.

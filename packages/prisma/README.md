@@ -1,6 +1,6 @@
 # @praxem/prisma
 
-Noda on Prisma: one transaction per invocation, and an outbox in your database, so an action's
+Praxem on Prisma: one transaction per invocation, and an outbox in your database, so an action's
 projections and the jobs it schedules commit with its writes and roll back with them.
 
 ```bash
@@ -10,7 +10,7 @@ pnpm add @praxem/prisma @praxem/core
 ## 1. Add the outbox model
 
 ```prisma
-model NodaOutbox {
+model PraxemOutbox {
   seq       Int      @id @default(autoincrement())
   id        String   @unique
   kind      String
@@ -19,14 +19,14 @@ model NodaOutbox {
 }
 ```
 
-The same text is exported as `NODA_OUTBOX_MODEL`. Migrate as you migrate everything else.
+The same text is exported as `PRAXEM_OUTBOX_MODEL`. Migrate as you migrate everything else.
 
 ## 2. Give the runtime both
 
 ```ts
 import { prismaOutbox, prismaTransactions } from '@praxem/prisma'
 
-createNoda({
+createPraxem({
   app,
   storage: {
     ...redis(process.env.REDIS_URL), // backplane, threads, idempotency
@@ -63,4 +63,4 @@ and before the delete enqueues again under the same key, which BullMQ's `jobId` 
 Keep a transaction short: an action that waits on a model or a provider should be split into
 actions that each commit.
 
-Apache-2.0. Part of [Noda](https://github.com/Seraa-AI/noda#readme).
+Apache-2.0. Part of [Praxem](https://github.com/Seraa-AI/noda#readme).

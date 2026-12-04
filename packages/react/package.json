@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "React bindings for @praxem/client.",
   "keywords": [
-    "noda",
+    "praxem",
     "react",
     "hooks"
   ],

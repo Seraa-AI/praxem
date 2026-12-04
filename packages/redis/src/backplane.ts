@@ -33,7 +33,7 @@ export function createRedisBackplane(
   options: RedisBackplaneOptions,
 ): Backplane {
   const { key } = options
-  const onError = options.onError ?? ((error) => console.error('[noda:redis:backplane]', error))
+  const onError = options.onError ?? ((error) => console.error('[praxem:redis:backplane]', error))
 
   const channelFor = (topic: Topic) => key('topic', topic)
 

@@ -1,4 +1,4 @@
-import { useConnection } from '../noda/hooks'
+import { useConnection } from '../praxem/hooks'
 
 /**
  * Shows whether this window is actually live. Worth having in the demo: the

@@ -1,18 +1,18 @@
-Noda Auth & Session Design
+Praxem Auth & Session Design
 
 Status
 
-Working design note for the Noda runtime.
+Working design note for the Praxem runtime.
 
-This document captures the current direction for authentication, session handling, identity propagation, and authorization inside Noda.
+This document captures the current direction for authentication, session handling, identity propagation, and authorization inside Praxem.
 
-The goal is to make authentication fully developer-controlled while still making identity and session state available consistently across Noda plugins, actions, threads, topics, HTTP requests, and WebSocket sessions.
+The goal is to make authentication fully developer-controlled while still making identity and session state available consistently across Praxem plugins, actions, threads, topics, HTTP requests, and WebSocket sessions.
 
 Core Principle
 
-Authentication is a plugin concern. Session persistence is a host concern. Noda connects the two.
+Authentication is a plugin concern. Session persistence is a host concern. Praxem connects the two.
 
-Noda should not implement an authentication system.
+Praxem should not implement an authentication system.
 
 It should not own:
 
@@ -46,7 +46,7 @@ Auth0
 
 custom enterprise identity systems
 
-Instead, Noda provides the primitives required for a developer to build or integrate authentication as a normal plugin.
+Instead, Praxem provides the primitives required for a developer to build or integrate authentication as a normal plugin.
 
 The host framework remains responsible for binding that authentication state to its native session mechanism.
 
@@ -56,13 +56,13 @@ The design should satisfy the following invariants.
 
 1. Auth is optional
 
-A Noda application must work without installing or defining an authentication plugin.
+A Praxem application must work without installing or defining an authentication plugin.
 
 Anonymous applications should remain valid.
 
 2. Auth is not special domain logic
 
-An authentication plugin should use the same primitives as any other Noda plugin:
+An authentication plugin should use the same primitives as any other Praxem plugin:
 
 resources
 
@@ -76,17 +76,17 @@ topics
 
 stores
 
-There should not be a separate "Noda auth framework."
+There should not be a separate "Praxem auth framework."
 
 3. The host owns session persistence
 
 TanStack Start, Next.js, Hono, Fastify, plain Node, or any other host may persist sessions differently.
 
-Noda should not care.
+Praxem should not care.
 
 4. Session state is available during plugin execution
 
-Once the host has resolved a session, Noda should make that session available inside the plugin execution world.
+Once the host has resolved a session, Praxem should make that session available inside the plugin execution world.
 
 Actions should be able to access:
 
@@ -115,11 +115,11 @@ A plugin answers:
 
 Are you allowed to do this?
 
-Noda should provide common enforcement points without attempting to invent one universal authorization model.
+Praxem should provide common enforcement points without attempting to invent one universal authorization model.
 
 High-Level Architecture
 
-                     Noda Application
+                     Praxem Application
                             │
                      Session Contract
                             │
@@ -145,7 +145,7 @@ The auth plugin owns identity behavior.
 
 The session binding owns persistence.
 
-Noda owns propagation and enforcement across its runtime.
+Praxem owns propagation and enforcement across its runtime.
 
 Auth as a Plugin
 
@@ -189,11 +189,11 @@ Auth0
 Enterprise SSO
 Custom identity service
 
-Noda does not need to know which approach is used.
+Praxem does not need to know which approach is used.
 
 Session Contract
 
-Noda should provide a portable session contract.
+Praxem should provide a portable session contract.
 
 A possible shape:
 
@@ -239,11 +239,11 @@ serviceAccountId: string;
 scopes: string[];
 };
 
-Noda should not force one session shape.
+Praxem should not force one session shape.
 
 Principal
 
-Noda may normalize the current actor into a small common representation.
+Praxem may normalize the current actor into a small common representation.
 
 interface Principal {
 id: string;
@@ -272,7 +272,7 @@ principal()
 ↓
 Principal
 
-This gives Noda a common actor identity for:
+This gives Praxem a common actor identity for:
 
 action execution
 
@@ -315,7 +315,7 @@ The exact API may change during implementation.
 
 The important invariant is:
 
-A Noda session is portable. Its binding to the host runtime is not.
+A Praxem session is portable. Its binding to the host runtime is not.
 
 TanStack Start Example
 
@@ -350,7 +350,7 @@ todosPlugin,
 
 And the host connects the session contract to TanStack Start:
 
-serveNoda(app, {
+servePraxem(app, {
 session: sessionBinding,
 });
 
@@ -360,7 +360,7 @@ SessionPort
 
 Inside execution, actions should not manipulate cookies or framework responses directly.
 
-Instead, Noda should expose a narrow session facility.
+Instead, Praxem should expose a narrow session facility.
 
 interface SessionPort<TSession> {
 readonly current: TSession | null;
@@ -413,7 +413,7 @@ It only knows the portable session contract.
 
 Execution Context
 
-The current session should be available throughout Noda's plugin execution environment.
+The current session should be available throughout Praxem's plugin execution environment.
 
 Conceptually:
 
@@ -528,7 +528,7 @@ throw new UnauthorizedError();
 },
 });
 
-Noda may provide helpers for common checks later, but those helpers must not become a mandatory RBAC framework.
+Praxem may provide helpers for common checks later, but those helpers must not become a mandatory RBAC framework.
 
 Resource Authorization
 
@@ -555,7 +555,7 @@ When a client requests:
 
 resource/todo/123
 
-Noda must not simply join the topic.
+Praxem must not simply join the topic.
 
 It should resolve the resource and run the access check.
 
@@ -608,7 +608,7 @@ Session
 ↓
 Principal
 ↓
-Noda WebSocket Session
+Praxem WebSocket Session
 
 Conceptually:
 
@@ -622,7 +622,7 @@ await sessionBinding.read(
 toWebRequest(request),
 );
 
-noda.acceptSocket({
+praxem.acceptSocket({
 socket,
 session,
 });
@@ -684,7 +684,7 @@ organization membership changes
 
 credentials are revoked
 
-Noda should support session revalidation without defining the policy itself.
+Praxem should support session revalidation without defining the policy itself.
 
 A possible host hook:
 
@@ -710,7 +710,7 @@ session.updated topic
 connection invalidation
 host-controlled socket close
 
-Noda should provide lifecycle hooks rather than own expiration semantics.
+Praxem should provide lifecycle hooks rather than own expiration semantics.
 
 Session Projection to the Client
 
@@ -727,13 +727,13 @@ name: z.string(),
 }).optional(),
 });
 
-Noda could expose:
+Praxem could expose:
 
 client.session.current
 
 or React:
 
-const session = useNodaSession();
+const session = usePraxemSession();
 
 This should contain only the server-approved public session projection.
 
@@ -745,7 +745,7 @@ When an auth action calls:
 
 await ctx.session.set(session);
 
-Noda may project a safe updated session state to the active client.
+Praxem may project a safe updated session state to the active client.
 
 Conceptually:
 
@@ -775,7 +775,7 @@ Session State vs Session Resource
 
 These concepts should remain distinct.
 
-Current Noda Session
+Current Praxem Session
 
 Infrastructure state bound to the active request/connection.
 
@@ -789,11 +789,11 @@ For example:
 
 auth.resources.session
 
-An application may choose to persist session records as resources, but Noda should not require that.
+An application may choose to persist session records as resources, but Praxem should not require that.
 
 Auth and Threads
 
-Because auth is a plugin, it can participate in Noda's thread/part model.
+Because auth is a plugin, it can participate in Praxem's thread/part model.
 
 For example:
 
@@ -826,7 +826,7 @@ Account selection
 Organization selection
 Permission escalation
 
-Noda does not implement those flows.
+Praxem does not implement those flows.
 
 It gives them the same typed interaction surface as every other plugin.
 
@@ -863,7 +863,7 @@ todosPlugin,
 
 TanStack Start host:
 
-serveNoda(app, {
+servePraxem(app, {
 session: tanstackSessionBinding({
 read: readTodoCookie,
 write: setTodoCookie,
@@ -933,9 +933,9 @@ enterprise SSO
 passkeys
 anything else
 
-and implement or wrap it inside a Noda plugin.
+and implement or wrap it inside a Praxem plugin.
 
-The Noda runtime only needs the resulting session contract and host binding.
+The Praxem runtime only needs the resulting session contract and host binding.
 
 Conceptually:
 
@@ -945,13 +945,13 @@ Auth Plugin
 ↓
 SessionPort
 ↓
-Noda Execution Context
+Praxem Execution Context
 ↓
 All Plugins
 
-What Noda Provides
+What Praxem Provides
 
-Noda should provide:
+Praxem should provide:
 
 session contract definition
 
@@ -977,9 +977,9 @@ session lifecycle hooks
 
 protocol-level prevention of client identity spoofing
 
-What Noda Does Not Provide
+What Praxem Does Not Provide
 
-Noda should not provide:
+Praxem should not provide:
 
 password hashing
 
@@ -1011,7 +1011,7 @@ Key Invariants
 
 Invariant 1
 
-Authentication is implemented by the application or an auth plugin, never by Noda core.
+Authentication is implemented by the application or an auth plugin, never by Praxem core.
 
 Invariant 2
 
@@ -1019,7 +1019,7 @@ The host binding controls how session state is persisted and recovered.
 
 Invariant 3
 
-Noda makes the resolved session and principal available throughout plugin execution.
+Praxem makes the resolved session and principal available throughout plugin execution.
 
 Invariant 4
 
@@ -1057,7 +1057,7 @@ as a composed context provider.
 
 The first is more convenient and reflects the fact that session is runtime identity infrastructure.
 
-The second preserves Noda's "context is composed" philosophy more strictly.
+The second preserves Praxem's "context is composed" philosophy more strictly.
 
 2. Should Principal always exist?
 
@@ -1096,7 +1096,7 @@ Only plugins explicitly given SessionPort mutation access can call set/clear.
 
 Other plugins may receive read-only session access.
 
-This may fit Noda's composed-context model better.
+This may fit Praxem's composed-context model better.
 
 5. How are session writes returned over HTTP?
 
@@ -1191,13 +1191,13 @@ Principal
 Authorization
 = plugin/domain policy
 
-Noda
+Praxem
 = propagation + enforcement + transport coordination
 
-The design should remain consistent with the broader Noda philosophy:
+The design should remain consistent with the broader Praxem philosophy:
 
-Noda defines coordination contracts; developers choose the implementations.
+Praxem defines coordination contracts; developers choose the implementations.
 
 For authentication specifically:
 
-The auth plugin owns identity behavior. The host binding owns session persistence. Noda connects the two and carries the resulting identity safely through the application runtime.
+The auth plugin owns identity behavior. The host binding owns session persistence. Praxem connects the two and carries the resulting identity safely through the application runtime.

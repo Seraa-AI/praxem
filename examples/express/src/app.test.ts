@@ -1,6 +1,6 @@
 import type { Server } from 'node:http'
 import { httpTransport } from '@praxem/client'
-import { createNotesNoda } from '@noda-examples/notes/server'
+import { createNotesPraxem } from '@praxem-examples/notes/server'
 import { afterEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
 import { createApi } from './app'
@@ -11,9 +11,9 @@ afterEach(async () => {
 })
 
 async function start() {
-  const noda = createNotesNoda()
-  const { app, api } = createApi(noda)
-  await noda.startCombined()
+  const praxem = createNotesPraxem()
+  const { app, api } = createApi(praxem)
+  await praxem.startCombined()
   const server = await new Promise<Server>((resolve) => {
     const started = app.listen(0, () => resolve(started))
   })

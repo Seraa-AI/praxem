@@ -100,7 +100,7 @@ export function unless<Facilities extends object>(
 }
 
 /** Attached to a scoped middleware so `defineApp` can check the names resolve. */
-export const SCOPED_PLUGINS = Symbol.for('noda.scopedPlugins')
+export const SCOPED_PLUGINS = Symbol.for('praxem.scopedPlugins')
 
 export interface ScopeOptions {
   /** Only these plugins. */

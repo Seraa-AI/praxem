@@ -1,7 +1,7 @@
 /**
  * Crash scenario: the process dies after the claim and before the Action begins.
  *
- * The first of the five in `docs/ideas/noda-runtime-boundary.md`'s crash model,
+ * The first of the five in `docs/ideas/praxem-runtime-boundary.md`'s crash model,
  * and the last of them to be run. `crash-lease.ts` kills a worker whose body is
  * already executing, so the interesting question there is "did the effect happen
  * twice". Here the body never runs at all, and the question is the opposite one:
@@ -179,7 +179,7 @@ async function crash({ label, leaseMs }: { label: string; leaseMs: number }): Pr
   // claim is only reported, because the short-lease run is meant to have none
   // left by now — that is the variable being changed.
   //
-  // The key is derived rather than written out. Reassembling `noda:<ns>:idem:`
+  // The key is derived rather than written out. Reassembling `praxem:<ns>:idem:`
   // plus core's `orgId:subject:actionId:requestKey` by hand reads a key nobody
   // maintains: `runtime.ts` calls that composition the *legacy* identity kept
   // for rolling deploys, so the day it moves to the hashed one every read here

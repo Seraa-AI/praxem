@@ -3,7 +3,7 @@
  * stricter. `priority` is required and the queued job does not have one.
  */
 import '../src/server/env'
-import { consoleSink, createNoda, defineApp, defineRunner, definePlugin } from '@praxem/core'
+import { consoleSink, createPraxem, defineApp, defineRunner, definePlugin } from '@praxem/core'
 import type { Job } from '@praxem/core'
 import { redis as redisStorage } from '@praxem/redis'
 import { Queue, Worker } from 'bullmq'
@@ -60,12 +60,12 @@ const runner = defineRunner({
   stop: ({ queue }) => queue.close(),
 })
 
-const noda = createNoda({
+const praxem = createPraxem({
   app: defineApp({ plugins: [plugin], runners: { background: runner } }),
   storage: redisStorage(REDIS_URL, { namespace: queueName }),
   singleton: false,
   log: consoleSink({ level: 'debug' }),
 })
 
-noda.log.info('worker.up', 'the deployed worker is consuming')
-await noda.work()
+praxem.log.info('worker.up', 'the deployed worker is consuming')
+await praxem.work()

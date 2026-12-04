@@ -44,7 +44,7 @@ A process past its capacity says so, rather than slowing down for everyone:
 
 | Where                          | Ceiling                                                  | Past it                                                        |
 | ------------------------------ | -------------------------------------------------------- | -------------------------------------------------------------- |
-| HTTP requests in flight        | `createNoda({ maxInFlight })`, default 1,024             | 503 `overloaded`, `retryable`, `Retry-After: 1`                |
+| HTTP requests in flight        | `createPraxem({ maxInFlight })`, default 1,024             | 503 `overloaded`, `retryable`, `Retry-After: 1`                |
 | Frames in flight on one socket | `attachNodeSockets({ maxFramesInFlight })`, default 256  | an `overloaded` error naming the frame                         |
 | A slow socket's unsent backlog | `attachNodeSockets({ maxBufferedBytes })`, default 8 MiB | the socket closes with 1013; the client reconnects and resumes |
 

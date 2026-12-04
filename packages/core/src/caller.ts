@@ -75,7 +75,7 @@ export interface Caller<A> {
  * ```ts
  * import type { App } from './app'
  *
- * const caller = createCaller<App>(noda.runtime, principal)
+ * const caller = createCaller<App>(praxem.runtime, principal)
  * const note = await caller.actions.notes.create({ title: 'Brief' })
  * ```
  *

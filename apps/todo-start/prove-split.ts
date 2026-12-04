@@ -16,7 +16,7 @@
  * Run it with both processes already up:
  *
  *     pnpm --filter docker dev
- *     NODA_SPLIT=1 pnpm --filter todo-start dev
+ *     PRAXEM_SPLIT=1 pnpm --filter todo-start dev
  *     pnpm --filter todo-start worker:dev
  *     pnpm --filter todo-start prove:split
  *

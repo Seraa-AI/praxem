@@ -2,18 +2,18 @@ import type { Action } from './action'
 import type { Guard } from './guard'
 import type { LifecycleHooks } from './lifecycle'
 import type { Middleware } from './middleware'
-import type { ProcessRole } from './noda'
+import type { ProcessRole } from './praxem'
 import type { AnyPlugin } from './plugin'
 import type { Resource } from './resource'
 import type { InferIn, InferOut, StandardSchemaV1 } from './schema'
 
 /**
- * Typed metadata an application attaches to the things Noda already declares.
+ * Typed metadata an application attaches to the things Praxem already declares.
  *
  * Core gives an extension a place to live, a validation step and a typed way
  * back out. It never interprets one: what `seraa.integration` means is Seraa's
  * business, and an extension nobody consumes is carried without changing how
- * anything executes. → `docs/ideas/noda-plugin-extensions.md`
+ * anything executes. → `docs/ideas/praxem-plugin-extensions.md`
  */
 export type ExtensionTarget = 'plugin' | 'action' | 'resource'
 
@@ -241,7 +241,7 @@ export interface ExtensionAttachment<
  * What a process does about an extension: the adapter that binds it to existing
  * runtime hooks.
  *
- * Every contribution goes through a mechanism Noda already has — guards,
+ * Every contribution goes through a mechanism Praxem already has — guards,
  * middleware, lifecycle hooks — rather than a parallel engine, so an
  * extension's behaviour meets the same ordering, rollback and authorization as
  * anything written by hand. An adapter reads its extension's payloads with the
@@ -395,7 +395,7 @@ type Entry =
  * symbol, so a second copy of core reads what the first wrote. Non-enumerable,
  * so it never appears in a spread, a manifest or a serialized declaration.
  */
-const ENTRIES = Symbol.for('noda.extensions')
+const ENTRIES = Symbol.for('praxem.extensions')
 
 function entriesOf(target: object): Map<string, Entry> | undefined {
   return (target as { [ENTRIES]?: Map<string, Entry> })[ENTRIES]
@@ -493,7 +493,7 @@ function settled(entry: Entry, extensionId: string, target: object): unknown {
         extensionId,
         describeTarget(target),
         'has an asynchronous schema and has not been validated yet. ' +
-          'Start the runtime (noda.start()) or await validateExtensions(app) first.',
+          'Start the runtime (praxem.start()) or await validateExtensions(app) first.',
       )
   }
 }
@@ -554,7 +554,7 @@ export function extensionsIn(sites: readonly ExtensionSite[]): Map<string, AnyEx
 
 /**
  * Await every asynchronous payload validation in the app, then throw the first
- * failure. `noda.start()` does this before anything opens; call it yourself
+ * failure. `praxem.start()` does this before anything opens; call it yourself
  * when driving `createRuntime` directly with async schemas.
  */
 export async function validateExtensions(app: ExtensionApp): Promise<void> {
@@ -581,7 +581,7 @@ export function pendingExtensionValidation(app: ExtensionApp): Promise<void> | u
 
 /**
  * Refuse a process that cannot honour an extension the app depends on.
- * Called by `createNoda` before any route exists.
+ * Called by `createPraxem` before any route exists.
  */
 export function assertExtensionHosts(
   sites: readonly ExtensionSite[],
@@ -604,7 +604,7 @@ export function assertExtensionHosts(
   if (missing.length > 0) {
     throw new Error(
       `This app attaches extension(s) that require host support this process does not ` +
-        `provide: ${missing.join(', ')}. Pass a host for each in createNoda({ extensionHosts }).`,
+        `provide: ${missing.join(', ')}. Pass a host for each in createPraxem({ extensionHosts }).`,
     )
   }
 }

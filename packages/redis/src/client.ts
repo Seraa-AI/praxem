@@ -74,7 +74,7 @@ export function connect(source: string | RedisClient, options: ConnectionOptions
     if (!isIoRedis(source)) {
       throw new TypeError(
         'redis(client) needs an ioredis 5 or 6 client; the object passed is missing the commands ' +
-          'Noda issues (eval, multi, call, duplicate, publish, subscribe).',
+          'Praxem issues (eval, multi, call, duplicate, publish, subscribe).',
       )
     }
     return { client: source, owned: false, ready: (signal) => ready(source, signal) }
@@ -82,7 +82,7 @@ export function connect(source: string | RedisClient, options: ConnectionOptions
 
   const client = new Redis(source, {
     ...options.redisOptions,
-    // Construction is not startup. Noda.start() owns the connection boundary,
+    // Construction is not startup. Praxem.start() owns the connection boundary,
     // so merely importing a composition root must not open a socket.
     lazyConnect: true,
     // Fail an operation rather than queue it forever. The alternative is a
@@ -130,8 +130,8 @@ function ready(client: IoRedis, signal?: AbortSignal): Promise<void> {
   })
 }
 
-/** `noda:{namespace}:` — every key this package writes lives under it. */
+/** `praxem:{namespace}:` — every key this package writes lives under it. */
 export function keyspace(namespace = 'default'): (...parts: string[]) => string {
-  const prefix = `noda:${namespace}`
+  const prefix = `praxem:${namespace}`
   return (...parts) => [prefix, ...parts].join(':')
 }

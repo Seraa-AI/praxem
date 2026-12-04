@@ -32,7 +32,7 @@ A collection is a named membership list plus the action that resolves it. When t
 membership may have changed — an entity created, deleted or moved — the collection is marked stale
 and refetched. Every handle for one collection shares its in-flight read.
 
-With `createNodaHooks`, the entry type comes from the action: its output is `Item[]`, or
+With `createPraxemHooks`, the entry type comes from the action: its output is `Item[]`, or
 `{ items: Item[] }` for a paginated one, and `input` is checked against the action. Give the action
 an `output` schema so there is a type to infer.
 
@@ -183,7 +183,7 @@ The server's guards decide every call. To decide what to _show_, ask them throug
 instead of calling the endpoint:
 
 ```tsx
-const { useCan } = createNodaHooks<App>()
+const { useCan } = createPraxemHooks<App>()
 
 function ApproveButton({ id }: { id: string }) {
   // undefined while asking, then true or false: the guard-filtered manifest's answer.

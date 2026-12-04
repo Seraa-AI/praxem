@@ -1,9 +1,9 @@
 {
   "name": "@praxem/core",
   "version": "0.1.0",
-  "description": "Noda runtime: plugins, resources, actions, parts, threads and projections.",
+  "description": "Praxem runtime: plugins, resources, actions, parts, threads and projections.",
   "keywords": [
-    "noda",
+    "praxem",
     "ai",
     "runtime",
     "actions",

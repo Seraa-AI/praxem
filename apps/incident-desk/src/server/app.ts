@@ -1,4 +1,4 @@
-import { createNoda, defineApp, inlineRunner, memoryStorage } from '@praxem/core'
+import { createPraxem, defineApp, inlineRunner, memoryStorage } from '@praxem/core'
 import { createDeskDb, type DeskDb } from './db'
 import { principalFor } from './directory'
 import { createIncidentsPlugin } from './incidents'
@@ -45,6 +45,6 @@ export type DeskApp = ReturnType<typeof createDeskApp>['app']
 export function createDesk(options: DeskOptions = {}) {
   const built = createDeskApp(options)
   const storage = memoryStorage()
-  const noda = createNoda({ app: built.app, storage, prefix: '/api', singleton: false })
-  return { ...built, storage, noda }
+  const praxem = createPraxem({ app: built.app, storage, prefix: '/api', singleton: false })
+  return { ...built, storage, praxem }
 }

@@ -59,7 +59,7 @@ function HomePage() {
         <section className="mx-auto max-w-5xl px-4 pt-16 pb-16 sm:px-8 sm:pt-28 sm:pb-24">
           <h1 className="max-w-[22ch] text-[2.25rem] leading-[1.08] font-semibold tracking-[-0.03em] text-balance sm:text-[3.5rem] lg:text-[4rem]">
             <span className="block text-fd-muted-foreground">AI SDKs solve inference.</span>
-            <span className="block">Noda solves the application around it.</span>
+            <span className="block">Praxem solves the application around it.</span>
           </h1>
           <p className="mt-6 max-w-[58ch] text-lg leading-relaxed text-fd-muted-foreground sm:mt-8">
             Actions, resources, threads, typed parts and realtime projection, with a typed client
@@ -71,7 +71,7 @@ function HomePage() {
             <Link
               to="/docs/$"
               params={{ _splat: 'getting-started' }}
-              className="inline-flex items-center justify-center rounded-md bg-noda-ink px-5 py-3 text-sm font-semibold text-noda-ink-foreground transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2"
+              className="inline-flex items-center justify-center rounded-md bg-praxem-ink px-5 py-3 text-sm font-semibold text-praxem-ink-foreground transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2"
             >
               Read the docs
             </Link>
@@ -131,7 +131,7 @@ function InstallCommand() {
         <span>{INSTALL_COMMAND}</span>
         <span
           aria-hidden="true"
-          className="noda-caret inline-block h-[1.1em] w-[0.55em] shrink-0 bg-fd-primary"
+          className="praxem-caret inline-block h-[1.1em] w-[0.55em] shrink-0 bg-fd-primary"
         />
       </code>
       <button

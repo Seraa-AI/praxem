@@ -4,7 +4,7 @@ import { consoleSink, createLogger, silentSink } from './logger'
 import type { LogRecord } from './logger'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import { createRuntime } from './runtime'
-import { createNoda } from './noda'
+import { createPraxem } from './praxem'
 import { defineApp, definePlugin } from './plugin'
 
 const principal = { orgId: 'org_1', userId: 'u1' }
@@ -307,8 +307,8 @@ describe('consoleSink defaults', () => {
     expect(levelsThatSurvive({ NODE_ENV: 'production' })).toEqual(['info', 'warn', 'error'])
   })
 
-  it('lets NODA_LOG_LEVEL turn the detail up on something already running', () => {
-    expect(levelsThatSurvive({ NODE_ENV: 'production', NODA_LOG_LEVEL: 'debug' })).toEqual([
+  it('lets PRAXEM_LOG_LEVEL turn the detail up on something already running', () => {
+    expect(levelsThatSurvive({ NODE_ENV: 'production', PRAXEM_LOG_LEVEL: 'debug' })).toEqual([
       'debug',
       'info',
       'warn',
@@ -319,7 +319,7 @@ describe('consoleSink defaults', () => {
   it('ignores a level it does not recognise rather than dropping everything', () => {
     // A typo in an environment variable silencing the logs is the worst
     // possible failure for a logger.
-    expect(levelsThatSurvive({ NODE_ENV: 'production', NODA_LOG_LEVEL: 'verbose' })).toEqual([
+    expect(levelsThatSurvive({ NODE_ENV: 'production', PRAXEM_LOG_LEVEL: 'verbose' })).toEqual([
       'info',
       'warn',
       'error',
@@ -365,7 +365,7 @@ describe('consoleSink defaults', () => {
 describe('which process wrote this', () => {
   it('stamps an instance and the role on every record', async () => {
     const records: LogRecord[] = []
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({ plugins: [] }),
       singleton: false,
       log: (record) => records.push(record),
@@ -376,23 +376,23 @@ describe('which process wrote this', () => {
     expect(early?.fields['instance']).toMatch(/^proc_/)
     expect('role' in early!.fields).toBe(false)
 
-    await noda.start()
-    noda.log.info('after.start', 'now the role is known')
+    await praxem.start()
+    praxem.log.info('after.start', 'now the role is known')
 
     const late = records.find((record) => record.event === 'after.start')
     expect(late?.fields['role']).toBe('server')
     // Same process, so the same instance — that is what ties the two lines
     // together across a role change.
     expect(late?.fields['instance']).toBe(early?.fields['instance'])
-    await noda.close()
+    await praxem.close()
   })
 
   it('gives two runtimes in one process different instances', () => {
     const seen: string[] = []
     const collect = (record: LogRecord) => void seen.push(String(record.fields['instance']))
 
-    createNoda({ app: defineApp({ plugins: [] }), singleton: false, log: collect })
-    createNoda({ app: defineApp({ plugins: [] }), singleton: false, log: collect })
+    createPraxem({ app: defineApp({ plugins: [] }), singleton: false, log: collect })
+    createPraxem({ app: defineApp({ plugins: [] }), singleton: false, log: collect })
 
     // A restarted worker takes a new instance even in the same millisecond,
     // which is exactly what a killed-and-restarted process looks like.
@@ -401,13 +401,13 @@ describe('which process wrote this', () => {
 
   it('does not let a caller spoof the runtime stamp', () => {
     const records: LogRecord[] = []
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({ plugins: [] }),
       singleton: false,
       log: (record) => records.push(record),
     })
 
-    noda.log.info('a.b', 'm', { instance: 'mine' })
+    praxem.log.info('a.b', 'm', { instance: 'mine' })
     expect(records.at(-1)?.fields['instance']).toMatch(/^proc_/)
     expect(records.at(-1)?.fields['instance']).not.toBe('mine')
   })
@@ -440,12 +440,12 @@ describe('attempt identity for a client call', () => {
       }),
     })
 
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({ plugins: [plugin], principal: () => ({ orgId: 'o', userId: 'u' }) }),
       singleton: false,
       log: (record) => records.push(record),
     })
-    return { noda, runs: () => runs }
+    return { praxem, runs: () => runs }
   }
 
   function post(actionId: string, key?: string): Request {
@@ -458,9 +458,9 @@ describe('attempt identity for a client call', () => {
 
   it('gives a mutation an attempt, the way a queued job has always had one', async () => {
     const records: LogRecord[] = []
-    const { noda } = setup(records)
+    const { praxem } = setup(records)
 
-    await noda.handler(post('notes.write', 'key_1'))
+    await praxem.handler(post('notes.write', 'key_1'))
 
     // The gap this closes: before, everything the execution journal calls
     // runtime state existed only for invocations a caller chose to deduplicate.
@@ -468,46 +468,46 @@ describe('attempt identity for a client call', () => {
     const written = records.find((record) => record.event === 'note.written')
     expect(written?.fields['requestKey']).toBe('key_1')
     expect(written?.fields['attemptId']).toEqual(expect.any(String))
-    await noda.close()
+    await praxem.close()
   })
 
   it('replays the first outcome when the same intent arrives twice', async () => {
     const records: LogRecord[] = []
-    const { noda, runs } = setup(records)
+    const { praxem, runs } = setup(records)
 
-    const first = await (await noda.handler(post('notes.write', 'same'))).json()
-    const second = await (await noda.handler(post('notes.write', 'same'))).json()
+    const first = await (await praxem.handler(post('notes.write', 'same'))).json()
+    const second = await (await praxem.handler(post('notes.write', 'same'))).json()
 
     expect(runs()).toBe(1)
     expect(second).toEqual(first)
-    await noda.close()
+    await praxem.close()
   })
 
   it('treats two calls without a key as two intents', async () => {
     const records: LogRecord[] = []
-    const { noda, runs } = setup(records)
+    const { praxem, runs } = setup(records)
 
-    await noda.handler(post('notes.write'))
-    await noda.handler(post('notes.write'))
+    await praxem.handler(post('notes.write'))
+    await praxem.handler(post('notes.write'))
 
     expect(runs()).toBe(2)
     const attempts = records
       .filter((record) => record.event === 'note.written')
       .map((record) => record.fields['attemptId'])
     expect(attempts).toEqual([undefined, undefined])
-    await noda.close()
+    await praxem.close()
   })
 
   it('does not claim a read, even when one is offered a key', async () => {
     const records: LogRecord[] = []
-    const { noda } = setup(records)
+    const { praxem } = setup(records)
 
-    await noda.handler(post('notes.read', 'key_2'))
+    await praxem.handler(post('notes.read', 'key_2'))
 
     // Replaying a stored read would hand back a snapshot from whenever the key
     // was first used, which is the opposite of what a read is for.
     const read = records.find((record) => record.event === 'note.read')
     expect(read?.fields['attemptId']).toBeUndefined()
-    await noda.close()
+    await praxem.close()
   })
 })

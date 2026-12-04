@@ -1,5 +1,5 @@
 import { createClient, httpTransport, websocketTransport } from '@praxem/client'
-import { createNodaHooks, NodaProvider } from '@praxem/react'
+import { createPraxemHooks, PraxemProvider } from '@praxem/react'
 import { useState, type CSSProperties, type FormEvent } from 'react'
 import { NoteSchema } from './schema.ts'
 import type { NotesApp } from './server.ts'
@@ -8,7 +8,7 @@ import type { NotesApp } from './server.ts'
  * The same view in every example. `import type` keeps the server out of the
  * browser bundle: the client learns every action and resource from the type.
  */
-const { useAction, useCollection, useConnection } = createNodaHooks<NotesApp>()
+const { useAction, useCollection, useConnection } = createPraxemHooks<NotesApp>()
 
 function createNotesClient() {
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -24,9 +24,9 @@ export function NotesRoot({ host }: { host: string }) {
   // Created in the browser, once: one client, one socket, per tab.
   const [client] = useState(createNotesClient)
   return (
-    <NodaProvider client={client}>
+    <PraxemProvider client={client}>
       <Notes host={host} />
-    </NodaProvider>
+    </PraxemProvider>
   )
 }
 

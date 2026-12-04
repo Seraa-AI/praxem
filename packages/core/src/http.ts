@@ -239,17 +239,17 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
  * ```ts
  * // TanStack Start — src/routes/api.$.ts
  * export const Route = createFileRoute('/api/$')({
- *   server: { handlers: noda },
+ *   server: { handlers: praxem },
  * })
  *
- * // Next — app/api/[...noda]/route.ts
- * export const { GET, POST } = noda
+ * // Next — app/api/[...praxem]/route.ts
+ * export const { GET, POST } = praxem
  *
  * // Hono
- * app.all('/api/*', (c) => noda.handler(c.req.raw))
+ * app.all('/api/*', (c) => praxem.handler(c.req.raw))
  * ```
  *
- * A bundler plugin is not required for any of this — Noda is a function that
+ * A bundler plugin is not required for any of this — Praxem is a function that
  * takes a `Request` and returns a `Response`, and mounting it is the host's job.
  */
 export interface RouteHandlers {

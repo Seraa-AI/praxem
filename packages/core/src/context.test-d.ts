@@ -176,7 +176,7 @@ definePlugin({
 // --- Scheduling is checked the same way invoking is ------------------------
 
 declare module './jobs' {
-  // What this app's driver accepts beyond what Noda knows about. An app writes
+  // What this app's driver accepts beyond what Praxem knows about. An app writes
   // this once; every plugin's `ctx.schedule` accepts it from then on.
   interface JobOptions {
     priority?: number

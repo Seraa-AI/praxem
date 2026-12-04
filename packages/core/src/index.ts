@@ -205,19 +205,19 @@ export type {
   RuntimeOptions,
 } from './runtime'
 
-export { createNoda, memoryStorage } from './noda'
+export { createPraxem, memoryStorage } from './praxem'
 export type { LifecycleContext, LifecycleHooks } from './lifecycle'
 export type {
   ConsumerOptions,
   MountOptions,
-  Noda,
-  NodaOptions,
+  Praxem,
+  PraxemOptions,
   ProcessRole,
   RunOptions,
   ShutdownSignal,
   Storage,
   StorageLifecycleContext,
-} from './noda'
+} from './praxem'
 
 export { DEFAULT_MAX_IN_FLIGHT, createHttpHandler, createRouteHandlers } from './http'
 export type { HttpHandlerOptions, RouteHandlers, RouteInput, WireChange } from './http'

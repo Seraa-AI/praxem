@@ -1,6 +1,6 @@
 # @praxem/client
 
-A typed client for a Noda app: actions inferred from the app type, a normalized cache keyed by resource identity and version, collections that refetch when the server invalidates them, and live updates over one WebSocket.
+A typed client for a Praxem app: actions inferred from the app type, a normalized cache keyed by resource identity and version, collections that refetch when the server invalidates them, and live updates over one WebSocket.
 
 ```bash
 pnpm add @praxem/client
@@ -19,4 +19,4 @@ const client = createClient<App>({
 await client.actions.todos.create({ title: 'Buy milk' })
 ```
 
-Browser-safe. Apache-2.0. Part of [Noda](https://github.com/Seraa-AI/noda#readme).
+Browser-safe. Apache-2.0. Part of [Praxem](https://github.com/Seraa-AI/noda#readme).

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { createClient, type HttpTransport } from '@praxem/client'
 import type { App } from '@praxem/core'
 import { useResourceState } from './hooks'
-import { NodaProvider } from './provider'
+import { PraxemProvider } from './provider'
 
 describe('useResourceState across client.reset()', () => {
   it('reads again for the new principal instead of failing, and never shows the old record', async () => {
@@ -21,7 +21,7 @@ describe('useResourceState across client.reset()', () => {
     }
     const client = createClient<App>({ http })
     const wrapper = ({ children }: { children: ReactNode }) => (
-      <NodaProvider client={client}>{children}</NodaProvider>
+      <PraxemProvider client={client}>{children}</PraxemProvider>
     )
     const { result } = renderHook(
       () => useResourceState({ type: 'note', id: 'n1', resolve: true }),

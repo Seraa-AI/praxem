@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ThreadView } from '@praxem/react'
-import { useThread } from '../noda/hooks'
+import { useThread } from '../praxem/hooks'
 import { useThreadSelection, WORKSPACE_THREAD } from './ThreadSelection'
 import { todoRenderers } from './renderers'
 

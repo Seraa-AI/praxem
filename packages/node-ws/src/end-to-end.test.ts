@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http'
 import { afterEach, expect, it } from 'vitest'
 import { websocketTransport, type RealtimeStatus } from '@praxem/client'
 import {
-  createNoda,
+  createPraxem,
   defineApp,
   definePlugin,
   memoryStorage,
@@ -24,7 +24,7 @@ afterEach(async () => {
 })
 
 async function serve() {
-  const noda = createNoda({
+  const praxem = createPraxem({
     app: defineApp({
       plugins: [
         definePlugin({
@@ -43,7 +43,7 @@ async function serve() {
     storage: memoryStorage(),
   })
   // Slow, as a resolver that verifies a token against a database is.
-  const sockets = attachNodeSockets(noda, {
+  const sockets = attachNodeSockets(praxem, {
     onError: () => {},
     principal: async (request): Promise<Principal> => {
       await new Promise((resolve) => setTimeout(resolve, 30))
@@ -58,7 +58,7 @@ async function serve() {
   if (!address || typeof address === 'string') throw new Error('Not listening on a port')
   cleanup.push(async () => {
     sockets.close()
-    await noda.close()
+    await praxem.close()
     await new Promise<void>((resolve) => http.close(() => resolve()))
   })
   return `ws://127.0.0.1:${address.port}/_ai`

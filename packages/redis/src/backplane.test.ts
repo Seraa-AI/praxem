@@ -5,7 +5,7 @@ import type { BackplaneMessage } from '@praxem/core'
 import { createRedisBackplane } from './backplane'
 import { connect, keyspace, type IoRedis } from './client'
 
-const url = process.env.NODA_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379'
+const url = process.env.PRAXEM_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379'
 
 let publisher: IoRedis
 let subscriber: IoRedis
@@ -108,7 +108,7 @@ it('cleans up every waiter when the shared Redis subscription fails', async () =
   retried.close()
 })
 
-describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis backplane', () => {
+describe.runIf(process.env.PRAXEM_SKIP_REDIS !== '1')('redis backplane', () => {
   it('delivers a published frame to a subscriber', async () => {
     const plane = backplane()
     const received: BackplaneMessage[] = []

@@ -12,7 +12,7 @@ documents.
 
 One framing correction first, because it decides what is worth copying.
 **DeepSeek Harness (`dsh`) is an agent harness — a product** you run with
-`npx @deepseek-ai/dsh web`. It sits a layer above Noda: where Noda is a library
+`npx @deepseek-ai/dsh web`. It sits a layer above Praxem: where Praxem is a library
 whose output is a typed application, dsh is an application whose output is an
 agent session. Borrow its mechanisms. Do not borrow its positioning, and do not
 read its package list as a roadmap.
@@ -21,14 +21,14 @@ read its package list as a roadmap.
 
 ## 1. Where the current corrections land
 
-The corrections in [architecture correction guide](./noda-architecture-correction-guide.md),
-[Todo compression redesign](./noda-todo-compression-redesign.md),
-[thread definition migration](./noda-thread-definition-migration.md) and
-[action-object invocation migration](./noda-action-object-invocation-migration.md)
+The corrections in [architecture correction guide](./praxem-architecture-correction-guide.md),
+[Todo compression redesign](./praxem-todo-compression-redesign.md),
+[thread definition migration](./praxem-thread-definition-migration.md) and
+[action-object invocation migration](./praxem-action-object-invocation-migration.md)
 cohere around one rule:
 
 > If the developer is making a domain decision, keep it explicit. If they are
-> making a coordination decision required to preserve that domain decision, Noda
+> making a coordination decision required to preserve that domain decision, Praxem
 > should absorb it.
 
 That rule is operational rather than aspirational. It keeps `start`, `finish`
@@ -36,7 +36,7 @@ and `fail` as separate Actions — work began, work ended — while deleting the
 comment that explains why nesting them creates a commit boundary. The
 "APIs that deserve suspicion" list is the right guardrail, because the tempting
 fix (`ctx.afterCommit`, `ctx.newTransaction`) would expose the runtime more
-cleanly while still exposing it, moving Noda toward a coordination toolkit
+cleanly while still exposing it, moving Praxem toward a coordination toolkit
 rather than a framework that owns coordination.
 
 [The projection boundary](./projection-boundary.md) is sharper than the earlier
@@ -54,8 +54,8 @@ deterministic child keys for retry deduplication, phase-aware resume, and
 scheduling that commits atomically with the domain transition it belongs to.
 That is a substantial portion of a durable executor, built in-house.
 
-[Adoption strategy](./noda-adoption-strategy.md) argues the opposite constraint:
-Noda cannot guarantee headline properties it does not own, and durable
+[Adoption strategy](./praxem-adoption-strategy.md) argues the opposite constraint:
+Praxem cannot guarantee headline properties it does not own, and durable
 suspension needs a durable executor.
 
 So the compression boundary is now **demanding the exact capability the
@@ -71,7 +71,7 @@ and exposed as a tool rather than as architecture.
 
 ## 2. What transfers
 
-Ranked by value to Noda specifically.
+Ranked by value to Praxem specifically.
 
 ### 2.1 "Model-visible means logged," enforced by a runtime invariant
 
@@ -80,9 +80,9 @@ The strongest idea in dsh, and it is a pattern rather than a feature:
 > Anything that reaches a model request must be reconstructable from the log,
 > and a runtime invariant asserts it.
 
-Noda has the exact analogue and states it only in a doc comment:
+Praxem has the exact analogue and states it only in a doc comment:
 
-> A write that does not go through a bound store is invisible to Noda.
+> A write that does not go through a bound store is invisible to Praxem.
 
 Today that is tribal knowledge. The day someone reaches past the tracked wrapper
 to the raw `impl`, the write lands, nothing projects, and no test fails. The same
@@ -151,9 +151,9 @@ dsh closes a turn durably **even when it spent no step**: a rejected or empty
 first claim still writes `turn/start` and `turn/end` with a `TurnEndReason`, so
 the log records that something was attempted and refused.
 
-Noda's `message.failed` carries an error, but there is no vocabulary for "this
+Praxem's `message.failed` carries an error, but there is no vocabulary for "this
 turn was correctly declined." Once thread access policy lands
-([thread definition migration](./noda-thread-definition-migration.md) §5), that
+([thread definition migration](./praxem-thread-definition-migration.md) §5), that
 distinction is exactly what a denied `create` or `send` needs — a refusal is not
 a failure, and a transcript that cannot tell them apart is a transcript that
 reads dishonestly.
@@ -187,7 +187,7 @@ spine, and consumer-facing.
 
 ## 3. What does not transfer
 
-### Cordis's dynamic plugin tree would cost Noda its type spine
+### Cordis's dynamic plugin tree would cost Praxem its type spine
 
 Cordis composes a plugin tree at boot from profiles, bundles and patch files.
 Services claim a stable `ctx.<key>`; `inject` makes a plugin wait until the
@@ -195,18 +195,18 @@ services it names exist, so load order is expressed as requirements rather than
 boot sequencing; and registrations are reversible effects installed through
 `ctx.effect()` so unload unwinds them.
 
-That directly addresses Noda's second adoption blocker — `defineApp` wants the
+That directly addresses Praxem's second adoption blocker — `defineApp` wants the
 whole plugin set — and it is genuinely elegant.
 
 Note what it costs them. `ctx.tools` is a **runtime registry keyed by string.**
 There is no `AppActions<Plugins>` intersection, no typed client without a
 codegen step, and no compile error for calling a capability that was never
-mounted. Noda's entire inference story depends on the plugin set being a static
+mounted. Praxem's entire inference story depends on the plugin set being a static
 tuple known to the compiler.
 
 **Dynamic composition and end-to-end static typing are in genuine tension.** dsh
 chose dynamism because it is a product that must be reconfigurable from a YAML
-patch by an end user. Noda is a library whose selling point is that the compiler
+patch by an end user. Praxem is a library whose selling point is that the compiler
 knows everything. Copying the mechanism would trade away the thing tRPC proved
 people adopt for.
 
@@ -218,8 +218,8 @@ is what incremental adoption actually requires.
 
 ### Reversible effects, however, should be taken
 
-Noda has no teardown story at all. That is why the reference app keeps its
-runtime on `globalThis.__nodaRuntime` — a workaround for a missing disposer, not
+Praxem has no teardown story at all. That is why the reference app keeps its
+runtime on `globalThis.__praxemRuntime` — a workaround for a missing disposer, not
 a dev-server quirk. Any future story for hot reload, runtime plugin installation,
 or test isolation needs registrations that unwind.
 

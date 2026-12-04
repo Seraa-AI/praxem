@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http'
 import { afterEach, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 import {
-  createNoda,
+  createPraxem,
   defineApp,
   definePlugin,
   memoryStorage,
@@ -26,7 +26,7 @@ const Note = z.object({ id: z.string() })
 
 it('drops a watched record from the socket when the grant it relied on is revoked', async () => {
   const grants = new Map([['g1', { id: 'g1', noteId: 'n1', userId: 'bob' }]])
-  const noda = createNoda({
+  const praxem = createPraxem({
     app: defineApp({
       plugins: [
         definePlugin({
@@ -75,7 +75,7 @@ it('drops a watched record from the socket when the grant it relied on is revoke
     storage: memoryStorage(),
     principal: (request) => ({ orgId: 'acme', userId: request.headers.get('x-user') ?? '' }),
   })
-  const sockets = attachNodeSockets(noda, { onError: () => {} })
+  const sockets = attachNodeSockets(praxem, { onError: () => {} })
   const http: Server = createServer()
   sockets.attach(http)
   await new Promise<void>((resolve) => http.listen(0, resolve))
@@ -83,7 +83,7 @@ it('drops a watched record from the socket when the grant it relied on is revoke
   if (!address || typeof address === 'string') throw new Error('Not listening on a port')
   cleanup.push(async () => {
     sockets.close()
-    await noda.close()
+    await praxem.close()
     await new Promise<void>((resolve) => http.close(() => resolve()))
   })
 
@@ -100,7 +100,7 @@ it('drops a watched record from the socket when the grant it relied on is revoke
   bob.send(JSON.stringify({ t: 'topic.join', topic: 'resource/note/n1' }))
   await until(() => frames.some((frame) => frame['t'] === 'topic.ready'))
 
-  await noda.runtime.invoke(
+  await praxem.runtime.invoke(
     'notes.revoke',
     { id: 'g1' },
     { principal: { orgId: 'acme', userId: 'ana' } },

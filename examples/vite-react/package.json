@@ -2,14 +2,14 @@
   "name": "example-vite-react",
   "private": true,
   "type": "module",
-  "description": "Noda in a plain React app on Vite: @praxem/vite serves the API and the socket in dev.",
+  "description": "Praxem in a plain React app on Vite: @praxem/vite serves the API and the socket in dev.",
   "scripts": {
     "dev": "vite --port 3031",
     "build": "vite build",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@noda-examples/notes": "workspace:*",
+    "@praxem-examples/notes": "workspace:*",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },

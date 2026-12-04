@@ -8,7 +8,7 @@ import {
   projectExtensions,
   validateExtensions,
 } from './extension'
-import { createNoda } from './noda'
+import { createPraxem } from './praxem'
 import { defineApp, definePlugin } from './plugin'
 import { defineResource } from './resource'
 import { createRuntime } from './runtime'
@@ -258,13 +258,13 @@ describe('plugin extensions', () => {
           opened.push('plugin')
         },
       })
-      const noda = createNoda({
+      const praxem = createPraxem({
         app: defineApp({ plugins: [plugin] }),
         log: silentSink,
         singleton: false,
       })
 
-      await expect(noda.start()).rejects.toThrow(
+      await expect(praxem.start()).rejects.toThrow(
         'Extension "test.slow" on plugin "slow": rejected by async schema',
       )
       expect(opened).toEqual([])
@@ -289,13 +289,17 @@ describe('plugin extensions', () => {
 
     it('fails construction when a required host is missing', () => {
       expect(() =>
-        createNoda({ app: defineApp({ plugins: [guarded()] }), log: silentSink, singleton: false }),
+        createPraxem({
+          app: defineApp({ plugins: [guarded()] }),
+          log: silentSink,
+          singleton: false,
+        }),
       ).toThrow('require host support this process does not provide: seraa.approval')
     })
 
     it('constructs when the host is provided', () => {
       expect(() =>
-        createNoda({
+        createPraxem({
           app: defineApp({ plugins: [guarded()] }),
           log: silentSink,
           singleton: false,
@@ -306,7 +310,7 @@ describe('plugin extensions', () => {
 
     it('rejects two hosts for one extension rather than letting order decide', () => {
       expect(() =>
-        createNoda({
+        createPraxem({
           app: defineApp({ plugins: [guarded()] }),
           log: silentSink,
           singleton: false,
@@ -317,7 +321,7 @@ describe('plugin extensions', () => {
 
     it('does not require a host for metadata-only extensions', () => {
       expect(() =>
-        createNoda({
+        createPraxem({
           app: defineApp({ plugins: [calendarPlugin()] }),
           log: silentSink,
           singleton: false,

@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
-import { createNotesNoda } from '@noda-examples/notes/server'
+import { createNotesPraxem } from '@praxem-examples/notes/server'
 import express from 'express'
 import { createApi } from './app'
 
@@ -8,9 +8,9 @@ const production = process.env.NODE_ENV === 'production'
 const port = Number(process.env.PORT ?? 3032)
 const root = fileURLToPath(new URL('..', import.meta.url))
 
-const noda = createNotesNoda()
-const { app, api } = createApi(noda)
-// Created first, so Vite's hot reload can share it with Noda's socket.
+const praxem = createNotesPraxem()
+const { app, api } = createApi(praxem)
+// Created first, so Vite's hot reload can share it with Praxem's socket.
 const server = createServer(app)
 
 if (production) {
@@ -28,7 +28,7 @@ if (production) {
   app.use(vite.middlewares)
 }
 
-await noda.startCombined()
+await praxem.startCombined()
 // The socket upgrade for /_ai. Vite's HMR upgrade on the same server is left alone.
 api.attach(server)
 server.listen(port, () => console.log(`Express example on http://localhost:${port}`))

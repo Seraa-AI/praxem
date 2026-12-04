@@ -5,7 +5,7 @@ import { createClient } from '@praxem/client'
 import type { Client, HttpTransport } from '@praxem/client'
 import type { App } from '@praxem/core'
 import { useCollection, useResource, useResourceState } from './hooks'
-import { NodaProvider } from './provider'
+import { PraxemProvider } from './provider'
 import { shallowEqual } from './select'
 
 interface Note {
@@ -34,7 +34,7 @@ function setup() {
   const client = createClient<App>({ http })
   client.normalize('note', stored('1'))
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <NodaProvider client={client}>{children}</NodaProvider>
+    <PraxemProvider client={client}>{children}</PraxemProvider>
   )
   // As a projection arrives: with its version, so the cache can order it.
   const write = (note: Note) =>

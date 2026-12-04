@@ -2,7 +2,7 @@ import type { Guard, Principal } from '@praxem/core'
 import type { Viewer } from '../domain/schema'
 
 /**
- * Who exists, and what they may do. The host's, not Noda's: a real deployment
+ * Who exists, and what they may do. The host's, not Praxem's: a real deployment
  * reads this from its identity provider and its own membership tables.
  *
  * Two organizations, so tenant isolation has something to isolate, and two

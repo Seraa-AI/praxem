@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { noda } from '../server/noda'
+import { praxem } from '../server/praxem'
 
-// Noda's routes accept Start's `{ request }` as they are.
+// Praxem's routes accept Start's `{ request }` as they are.
 export const Route = createFileRoute('/api/$')({
-  server: { handlers: { GET: noda.routes.GET, POST: noda.routes.POST } },
+  server: { handlers: { GET: praxem.routes.GET, POST: praxem.routes.POST } },
 })

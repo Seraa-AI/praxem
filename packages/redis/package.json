@@ -1,9 +1,9 @@
 {
   "name": "@praxem/redis",
   "version": "0.1.0",
-  "description": "Redis-backed storage for Noda: thread log, backplane, outbox and idempotency.",
+  "description": "Redis-backed storage for Praxem: thread log, backplane, outbox and idempotency.",
   "keywords": [
-    "noda",
+    "praxem",
     "redis",
     "storage"
   ],

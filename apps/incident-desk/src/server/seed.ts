@@ -1,14 +1,14 @@
-import type { Noda, Principal } from '@praxem/core'
+import type { Praxem, Principal } from '@praxem/core'
 import type { Incident } from '../domain/schema'
 
 /**
  * Something to look at on first load. Written through the actions, as the
  * people who would have written it, so the seed obeys the same rules as use.
  */
-export async function seed(noda: Noda): Promise<void> {
+export async function seed(praxem: Praxem): Promise<void> {
   const as = (principal: Principal) => ({
     call: async <T>(action: string, input: unknown) =>
-      (await noda.runtime.invoke<T>(action, input, { principal })).output,
+      (await praxem.runtime.invoke<T>(action, input, { principal })).output,
   })
   const ben = as({ orgId: 'acme', userId: 'ben' })
   const dev = as({ orgId: 'globex', userId: 'dev' })

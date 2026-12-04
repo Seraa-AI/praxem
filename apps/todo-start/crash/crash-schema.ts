@@ -1,7 +1,7 @@
 /**
  * Crash scenario: a job enqueued before a deploy, executed after it.
  *
- * The last of the five in `docs/ideas/noda-runtime-boundary.md`'s crash model,
+ * The last of the five in `docs/ideas/praxem-runtime-boundary.md`'s crash model,
  * and the one the execution journal calls most likely to be discovered in
  * production instead.
  *
@@ -107,7 +107,7 @@ await redis.quit()
 // assert — not the behaviour, which the note argues is wrong and which a fix
 // is expected to change. Printing these and exiting 0 meant the one harness
 // asking "does an operator learn about this" could not itself fail, while
-// `noda-contract-restoration.md` quoted the table as its only evidence.
+// `praxem-contract-restoration.md` quoted the table as its only evidence.
 //
 // A worker that never booted produces the same six lines as a regression: runs
 // 0, no state, three falses. Both must fail here.

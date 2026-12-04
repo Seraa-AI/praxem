@@ -15,7 +15,7 @@ export function fingerprintOf(value: unknown): string {
 }
 
 /**
- * In memory, because these scenarios are about Noda's contract with Seraa and
+ * In memory, because these scenarios are about Praxem's contract with Seraa and
  * not about Postgres. Each is a service rather than a module-level Map so the
  * app opens and closes it: a start after the last close begins empty, which is
  * what gives each test its own state.

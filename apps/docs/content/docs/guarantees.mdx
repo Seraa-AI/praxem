@@ -1,6 +1,6 @@
 ---
 title: Guarantees
-description: What Noda promises, under which conditions, and what it leaves to you.
+description: What Praxem promises, under which conditions, and what it leaves to you.
 ---
 
 Each row says what holds, what it depends on, and where it stops. Where a promise needs something from
@@ -75,7 +75,7 @@ guarantee.
 
 | Guarantee                                        | Condition                                               | Where it stops                                                                                                                                                                                |
 | ------------------------------------------------ | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A provider can deduplicate retries of one intent | You pass `ctx.execution.idempotencyKey` to the provider | **Exactly once is never guaranteed.** A worker that dies after the provider accepted, and before Noda recorded the outcome, will try again. Reconcile by asking the provider before repeating |
+| A provider can deduplicate retries of one intent | You pass `ctx.execution.idempotencyKey` to the provider | **Exactly once is never guaranteed.** A worker that dies after the provider accepted, and before Praxem recorded the outcome, will try again. Reconcile by asking the provider before repeating |
 
 ## Overload
 

@@ -1,4 +1,4 @@
-import { NotesRoot } from '@noda-examples/notes/web'
+import { NotesRoot } from '@praxem-examples/notes/web'
 import { createFileRoute } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/')({

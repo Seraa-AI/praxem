@@ -1,9 +1,9 @@
 {
   "name": "@praxem/node-ws",
   "version": "0.1.0",
-  "description": "Node hosts for Noda: the /_ai socket upgrade, Connect/Express middleware, and request conversion.",
+  "description": "Node hosts for Praxem: the /_ai socket upgrade, Connect/Express middleware, and request conversion.",
   "keywords": [
-    "noda",
+    "praxem",
     "websocket",
     "node"
   ],

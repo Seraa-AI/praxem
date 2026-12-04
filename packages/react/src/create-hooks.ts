@@ -18,7 +18,7 @@ import {
   type UseSelectedCollectionResult,
   type UseThreadResult,
 } from './hooks'
-import { useNodaClient, type NodaProviderProps } from './provider'
+import { usePraxemClient, type PraxemProviderProps } from './provider'
 
 type AppTypes<A> = A extends App<any> ? A['_types'] : never
 type ActionsOf<A> = AppTypes<A>['actions']
@@ -47,8 +47,8 @@ type CollectionItem<A, K extends keyof ActionsOf<A>> = CollectionItemOf<
  * Binds the app type once, so call sites stop repeating it:
  *
  * ```ts
- * // src/noda/hooks.ts
- * export const { useAction, useResource } = createNodaHooks<TodoApp>()
+ * // src/praxem/hooks.ts
+ * export const { useAction, useResource } = createPraxemHooks<TodoApp>()
  *
  * // anywhere
  * const remove = useAction('todos.delete')     // input and output inferred
@@ -61,7 +61,7 @@ type CollectionItem<A, K extends keyof ActionsOf<A>> = CollectionItemOf<
  * A factory rather than module augmentation: an app can hold two clients (two
  * tenants, an admin surface, a test harness) and a global registration cannot.
  */
-export function createNodaHooks<A extends App<any>>() {
+export function createPraxemHooks<A extends App<any>>() {
   type Entity<Type extends keyof ResourcesOf<A>> = ResourceEntity<ResourcesOf<A>[Type]>
   type Source<K extends CollectionActionsOf<A>> = Omit<
     CollectionSource<CollectionItem<A, K>>,
@@ -131,7 +131,7 @@ export function createNodaHooks<A extends App<any>>() {
 
   return {
     /** The client itself, typed to this app. */
-    useNodaClient: () => useNodaClient<A>(),
+    usePraxemClient: () => usePraxemClient<A>(),
 
     useAction: <K extends keyof ActionsOf<A> & string>(
       actionId: K,
@@ -158,5 +158,5 @@ export function createNodaHooks<A extends App<any>>() {
   }
 }
 
-export type NodaHooks<A extends App<any>> = ReturnType<typeof createNodaHooks<A>>
-export type { NodaProviderProps }
+export type PraxemHooks<A extends App<any>> = ReturnType<typeof createPraxemHooks<A>>
+export type { PraxemProviderProps }

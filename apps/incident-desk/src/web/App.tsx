@@ -70,7 +70,7 @@ function TopBar() {
       <span className="wordmark">
         incident<span className="caret">_</span>desk
       </span>
-      <span className="hint">built on Noda</span>
+      <span className="hint">built on Praxem</span>
       <span className="spacer" />
       <span className={`conn conn-${connection}`} title={`Realtime: ${connection}`}>
         {connection}

@@ -3,7 +3,7 @@ import { createLogger, silentSink } from '@praxem/core'
 import { connect } from './client'
 import { redis } from './index'
 
-const url = process.env.NODA_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379'
+const url = process.env.PRAXEM_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379'
 const lifecycle = () => ({ signal: new AbortController().signal, log: createLogger(silentSink) })
 
 describe('redis storage', () => {
@@ -35,7 +35,7 @@ describe('redis storage', () => {
   })
 
   it('treats an absent environment variable as the same deliberate choice', () => {
-    expect(() => redis(process.env.NODA_TEST_REDIS_URL ?? null)).not.toThrow()
+    expect(() => redis(process.env.PRAXEM_TEST_REDIS_URL ?? null)).not.toThrow()
   })
 
   it('builds every port from a URL', async () => {

@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { defineApp, definePlugin } from './plugin'
 import type { App } from './plugin'
 import { silentSink } from './logger'
-import { createNoda, memoryStorage } from './noda'
-import type { Noda } from './noda'
+import { createPraxem, memoryStorage } from './praxem'
+import type { Praxem } from './praxem'
 import { defineRunner, inlineRunner } from './jobs'
 import type { Job, Runner } from './jobs'
 import { defineService } from './service'
@@ -31,7 +31,7 @@ function recordingRunner(order: string[]): Runner & { jobs: Job[] } {
 }
 
 function runtimeFor(app: App<any, any>) {
-  return createNoda({ app, singleton: false, log: silentSink, storage: memoryStorage() })
+  return createPraxem({ app, singleton: false, log: silentSink, storage: memoryStorage() })
 }
 
 /**
@@ -42,30 +42,30 @@ function runtimeFor(app: App<any, any>) {
  * may or may not have been reached before the rollback begins, and a test built
  * on that would pass or fail on scheduling.
  */
-async function runBriefly(noda: Noda, verb: 'run' | 'work'): Promise<void> {
+async function runBriefly(praxem: Praxem, verb: 'run' | 'work'): Promise<void> {
   // `signals: []` keeps the test off the process's real signal handlers, and
   // the never-aborted signal satisfies run()'s refusal to start with no way to
   // be stopped.
-  const running = noda[verb]({ signals: [], signal: new AbortController().signal })
-  while (!noda.running) await new Promise((resolve) => setTimeout(resolve, 1))
-  await noda.close()
+  const running = praxem[verb]({ signals: [], signal: new AbortController().signal })
+  while (!praxem.running) await new Promise((resolve) => setTimeout(resolve, 1))
+  await praxem.close()
   await running
 }
 
 describe('Process roles', () => {
   it('does not consume under start()', async () => {
     const order: string[] = []
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({ plugins: [], runners: { background: recordingRunner(order) } }),
     )
 
-    await noda.start()
+    await praxem.start()
 
     // The split web process: the queue is open so it can enqueue, and nothing
     // is taking work off it.
     expect(order).toEqual(['start runner'])
-    expect(noda.role).toBe('server')
-    await noda.close()
+    expect(praxem.role).toBe('server')
+    await praxem.close()
   })
 
   it('consumes under run() and under work()', async () => {
@@ -74,49 +74,49 @@ describe('Process roles', () => {
       ['work', 'worker'],
     ] as const) {
       const order: string[] = []
-      const noda = runtimeFor(
+      const praxem = runtimeFor(
         defineApp({ plugins: [], runners: { background: recordingRunner(order) } }),
       )
 
-      await runBriefly(noda, verb)
+      await runBriefly(praxem, verb)
 
       expect(order).toEqual(['start runner', 'consume', 'stop consumer', 'stop runner'])
-      expect(noda.role).toBe(expected)
+      expect(praxem.role).toBe(expected)
     }
   })
 
   it('starts a combined embedded host without owning its process loop', async () => {
     const order: string[] = []
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({ plugins: [], runners: { background: recordingRunner(order) } }),
     )
 
-    await noda.startCombined()
+    await praxem.startCombined()
 
-    expect(noda.role).toBe('combined')
+    expect(praxem.role).toBe('combined')
     expect(order).toEqual(['start runner', 'consume'])
-    await noda.close()
+    await praxem.close()
     expect(order).toEqual(['start runner', 'consume', 'stop consumer', 'stop runner'])
   })
 
   it('mounts an embedded host without exposing lifecycle wiring', async () => {
     const order: string[] = []
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({ plugins: [], runners: { background: recordingRunner(order) } }),
     )
     const host = { fetch: async () => new Response('ok') }
 
-    await expect(noda.mount(host, { signals: [] })).resolves.toBe(host)
-    expect(noda.role).toBe('combined')
+    await expect(praxem.mount(host, { signals: [] })).resolves.toBe(host)
+    expect(praxem.role).toBe('combined')
     expect(order).toEqual(['start runner', 'consume'])
-    await noda.close()
+    await praxem.close()
   })
 
   it('rejects a failed mount with the startup error itself', async () => {
     // Startup rolls back through close(), which detaches mount's signal
     // handlers before mount's own catch runs. A Redis that cannot be reached
     // must surface as that, not as a TypeError from the second detach.
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({
         plugins: [],
         runners: {
@@ -130,29 +130,29 @@ describe('Process roles', () => {
       }),
     )
 
-    await expect(noda.mount({ tag: 'host' }, { signals: [] })).rejects.toThrow(/ECONNREFUSED/)
+    await expect(praxem.mount({ tag: 'host' }, { signals: [] })).rejects.toThrow(/ECONNREFUSED/)
   })
 
   it('rejects a second entry point that asks one runtime to change roles', async () => {
-    const noda = runtimeFor(defineApp({ plugins: [], runners: { background: inlineRunner() } }))
+    const praxem = runtimeFor(defineApp({ plugins: [], runners: { background: inlineRunner() } }))
 
-    await noda.start()
-    await expect(noda.startCombined()).rejects.toThrow(/already started as server/)
-    await noda.close()
+    await praxem.start()
+    await expect(praxem.startCombined()).rejects.toThrow(/already started as server/)
+    await praxem.close()
   })
 
   it('reports no role until an entry point opens it', async () => {
-    const noda = runtimeFor(defineApp({ plugins: [] }))
+    const praxem = runtimeFor(defineApp({ plugins: [] }))
 
-    expect(noda.role).toBeUndefined()
-    await noda.start()
-    expect(noda.role).toBe('server')
-    await noda.close()
+    expect(praxem.role).toBeUndefined()
+    await praxem.start()
+    expect(praxem.role).toBe('server')
+    await praxem.close()
   })
 
   it('starts the consumer last and stops it first', async () => {
     const order: string[] = []
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({
         services: {
           db: defineService({
@@ -172,7 +172,7 @@ describe('Process roles', () => {
       }),
     )
 
-    await runBriefly(noda, 'work')
+    await runBriefly(praxem, 'work')
 
     expect(order).toEqual([
       'start service',
@@ -193,7 +193,7 @@ describe('Process roles', () => {
   it('runs a consumed job through the same runtime a request uses', async () => {
     const ran: string[] = []
     const queue = inlineRunner()
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({
         plugins: [
           definePlugin({
@@ -209,8 +209,8 @@ describe('Process roles', () => {
 
     // work() rather than start(), because a job only runs where something
     // consumes — which is the whole distinction the roles name.
-    const running = noda.work({ signals: [], signal: new AbortController().signal })
-    await noda.runtime.schedule('notes.touch', {}, {}, { principal })
+    const running = praxem.work({ signals: [], signal: new AbortController().signal })
+    await praxem.runtime.schedule('notes.touch', {}, {}, { principal })
     // Until it has run, with a deadline, rather than a fixed sleep that a busy
     // event loop under parallel test load can outlast.
     const deadline = Date.now() + 2_000
@@ -219,13 +219,13 @@ describe('Process roles', () => {
     }
 
     expect(ran).toEqual(['executed'])
-    await noda.close()
+    await praxem.close()
     await running
   })
 
   it('leaves a scheduled job unrun when nothing consumes', async () => {
     const ran: string[] = []
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({
         plugins: [
           definePlugin({
@@ -239,14 +239,14 @@ describe('Process roles', () => {
       }),
     )
 
-    await noda.start()
-    await noda.runtime.schedule('notes.touch', {}, {}, { principal })
+    await praxem.start()
+    await praxem.runtime.schedule('notes.touch', {}, {}, { principal })
     await new Promise((resolve) => setTimeout(resolve, 10))
 
     // A server-role process enqueues and waits for a worker. If this ran, the
     // role would mean nothing.
     expect(ran).toEqual([])
-    await noda.close()
+    await praxem.close()
   })
 })
 
@@ -286,8 +286,8 @@ describe('defineRunner', () => {
       stop: (queue) => void events.push(`stop ${queue.id}`),
     })
 
-    const noda = runtimeFor(defineApp({ plugins: [], runners: { background: runner } }))
-    await runBriefly(noda, 'work')
+    const praxem = runtimeFor(defineApp({ plugins: [], runners: { background: runner } }))
+    await runBriefly(praxem, 'work')
 
     expect(events).toEqual(['consume on connection', 'close consumer', 'stop connection'])
   })
@@ -317,9 +317,9 @@ describe('defineRunner', () => {
 
     // And a consuming role over an enqueue-only queue is not an error: the
     // consumer for this queue is a different system.
-    const noda = runtimeFor(defineApp({ plugins: [], runners: { background: runner } }))
-    await runBriefly(noda, 'work')
-    expect(noda.role).toBe('worker')
+    const praxem = runtimeFor(defineApp({ plugins: [], runners: { background: runner } }))
+    await runBriefly(praxem, 'work')
+    expect(praxem.role).toBe('worker')
   })
 })
 
@@ -360,24 +360,24 @@ describe('Several runners in one app', () => {
 
   it('routes a schedule to the execution class it named', async () => {
     const order: string[] = []
-    const noda = runtimeFor(twoRunnerApp(order, 'background'))
-    await noda.start()
+    const praxem = runtimeFor(twoRunnerApp(order, 'background'))
+    await praxem.start()
 
-    await noda.runtime.schedule('notes.touch', {}, { runner: 'durable' }, { principal })
-    await noda.runtime.schedule('notes.touch', {}, {}, { principal })
+    await praxem.runtime.schedule('notes.touch', {}, { runner: 'durable' }, { principal })
+    await praxem.runtime.schedule('notes.touch', {}, {}, { principal })
 
     // A class, not a vendor: the plugin says what kind of execution the work
     // needs, and the app decides which product answers.
     expect(order).toContain('durable <- notes.touch')
     expect(order).toContain('background <- notes.touch')
-    await noda.close()
+    await praxem.close()
   })
 
   it('opens and consumes from every runner', async () => {
     const order: string[] = []
-    const noda = runtimeFor(twoRunnerApp(order, 'background'))
+    const praxem = runtimeFor(twoRunnerApp(order, 'background'))
 
-    await runBriefly(noda, 'work')
+    await runBriefly(praxem, 'work')
 
     expect(order.filter((entry) => entry.startsWith('start'))).toEqual([
       'start background',
@@ -393,24 +393,24 @@ describe('Several runners in one app', () => {
 
   it('lets a dedicated worker consume only its assigned execution class', async () => {
     const order: string[] = []
-    const noda = runtimeFor(twoRunnerApp(order, 'background'))
-    const running = noda.work({
+    const praxem = runtimeFor(twoRunnerApp(order, 'background'))
+    const running = praxem.work({
       runners: ['durable'],
       signals: [],
       signal: new AbortController().signal,
     })
-    while (!noda.running) await new Promise((resolve) => setTimeout(resolve, 1))
+    while (!praxem.running) await new Promise((resolve) => setTimeout(resolve, 1))
 
     expect(order.filter((entry) => entry.startsWith('consume'))).toEqual(['consume durable'])
-    await noda.close()
+    await praxem.close()
     await running
   })
 
   it('rejects an unknown or enqueue-only worker assignment', async () => {
     const enqueueOnly: Runner = { enqueue: async () => 'job_1' }
-    const noda = runtimeFor(defineApp({ plugins: [], runners: { external: enqueueOnly } }))
+    const praxem = runtimeFor(defineApp({ plugins: [], runners: { external: enqueueOnly } }))
 
-    await expect(noda.startCombined({ runners: ['missing'] })).rejects.toThrow(
+    await expect(praxem.startCombined({ runners: ['missing'] })).rejects.toThrow(
       /Cannot consume runner "missing"/,
     )
 
@@ -431,23 +431,23 @@ describe('Several runners in one app', () => {
   })
 
   it('names what exists when a schedule asks for a class that does not', async () => {
-    const noda = runtimeFor(twoRunnerApp([], 'background'))
-    await noda.start()
+    const praxem = runtimeFor(twoRunnerApp([], 'background'))
+    await praxem.start()
 
     // From outside the types, as a name arriving over the protocol does: the
     // types refuse an undeclared runner, and this is the runtime's answer to a
     // caller they never saw.
     const options = JSON.parse('{ "runner": "realtime" }')
-    await expect(noda.runtime.schedule('notes.touch', {}, options, { principal })).rejects.toThrow(
-      /on runner "realtime": this app declares background, durable/,
-    )
+    await expect(
+      praxem.runtime.schedule('notes.touch', {}, options, { principal }),
+    ).rejects.toThrow(/on runner "realtime": this app declares background, durable/)
 
-    await noda.close()
+    await praxem.close()
   })
 
   it('needs no default when there is only one runner', async () => {
     const order: string[] = []
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({
         plugins: [
           definePlugin({
@@ -459,11 +459,11 @@ describe('Several runners in one app', () => {
       }),
     )
 
-    await noda.start()
-    await noda.runtime.schedule('notes.touch', {}, {}, { principal })
+    await praxem.start()
+    await praxem.runtime.schedule('notes.touch', {}, {}, { principal })
 
     expect(order).toContain('background <- notes.touch')
-    await noda.close()
+    await praxem.close()
   })
 })
 
@@ -483,7 +483,7 @@ describe('Custom service kinds', () => {
       stop: () => void order.push('stop documents'),
     })
 
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({
         services: {
           db: defineService({ name: 'prisma', kind: 'database', start: () => ({}) }),
@@ -493,17 +493,17 @@ describe('Custom service kinds', () => {
       }),
     )
 
-    await noda.start()
+    await praxem.start()
     expect(documents.kind).toBe('documents')
     expect(documents().connections).toBe(0)
     expect(order).toEqual(['start documents'])
 
-    await noda.close()
+    await praxem.close()
     expect(order).toEqual(['start documents', 'stop documents'])
   })
 
   it('says what kind of thing failed to start', async () => {
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({
         services: {
           documents: defineService({
@@ -520,7 +520,7 @@ describe('Custom service kinds', () => {
 
     // "documents documents" is the kind and the key: an operator reading a boot
     // failure gets both what it was and what it was called.
-    await expect(noda.start()).rejects.toThrow(/Starting "documents documents" failed/)
+    await expect(praxem.start()).rejects.toThrow(/Starting "documents documents" failed/)
   })
 
   it('defaults to a plain service kind', () => {
@@ -538,17 +538,17 @@ describe('Custom service kinds', () => {
 describe('An embedded host in a split deployment', () => {
   it('mounts as a server that consumes nothing', async () => {
     const order: string[] = []
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({ plugins: [], runners: { background: recordingRunner(order) } }),
     )
 
-    const host = await noda.mount({ tag: 'tanstack' }, { role: 'server', signals: [] })
+    const host = await praxem.mount({ tag: 'tanstack' }, { role: 'server', signals: [] })
 
     expect(host).toEqual({ tag: 'tanstack' })
-    expect(noda.role).toBe('server')
+    expect(praxem.role).toBe('server')
     // The runner is open so the process can enqueue; nothing takes work off it.
     expect(order).toEqual(['start runner'])
-    await noda.close()
+    await praxem.close()
   })
 
   it('agrees with another entry point that chose the same role', async () => {
@@ -557,26 +557,26 @@ describe('An embedded host in a split deployment', () => {
     // and before `role` existed on mount they could not: mount was always
     // combined, so pairing it with a non-consuming `start()` was a conflict the
     // runtime refused and the app could not run split at all.
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({ plugins: [], runners: { background: recordingRunner([]) } }),
     )
 
-    await noda.start()
-    await noda.mount({ tag: 'host' }, { role: 'server', signals: [] })
+    await praxem.start()
+    await praxem.mount({ tag: 'host' }, { role: 'server', signals: [] })
 
-    expect(noda.role).toBe('server')
-    await noda.close()
+    expect(praxem.role).toBe('server')
+    await praxem.close()
   })
 
   it('still refuses two entry points that disagree', async () => {
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({ plugins: [], runners: { background: recordingRunner([]) } }),
     )
 
-    await noda.start()
-    await expect(noda.mount({ tag: 'host' }, { signals: [] })).rejects.toThrow(
+    await praxem.start()
+    await expect(praxem.mount({ tag: 'host' }, { signals: [] })).rejects.toThrow(
       /already started as server .* cannot also start as combined/,
     )
-    await noda.close()
+    await praxem.close()
   })
 })

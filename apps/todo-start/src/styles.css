@@ -514,13 +514,13 @@ ul.todo-list button {
 
 /* --- Thread as conversation ------------------------------------------- */
 
-.noda-thread {
+.praxem-thread {
   display: flex;
   flex-direction: column;
   gap: 1rem;
 }
 
-.noda-turn {
+.praxem-turn {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
@@ -528,7 +528,7 @@ ul.todo-list button {
 
 /* A user turn is a request: short, right-leaning, visually distinct from the
    account of what happened. */
-.noda-turn-user .noda-turn-body {
+.praxem-turn-user .praxem-turn-body {
   align-self: flex-end;
   max-width: 85%;
   padding: 0.45rem 0.7rem;
@@ -536,25 +536,25 @@ ul.todo-list button {
   background: var(--accent-soft, rgba(120, 140, 255, 0.14));
 }
 
-.noda-turn-assistant .noda-turn-body {
+.praxem-turn-assistant .praxem-turn-body {
   max-width: 100%;
 }
 
-.noda-turn-body > * {
+.praxem-turn-body > * {
   margin: 0;
 }
 
-.noda-turn-body > * + * {
+.praxem-turn-body > * + * {
   margin-top: 0.4rem;
 }
 
-.noda-text {
+.praxem-text {
   line-height: 1.55;
   white-space: pre-wrap;
 }
 
 /* Tool use is a footnote to the prose, not a card competing with it. */
-.noda-activity {
+.praxem-activity {
   display: flex;
   align-items: center;
   gap: 0.4rem;
@@ -563,7 +563,7 @@ ul.todo-list button {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-.noda-activity-dot {
+.praxem-activity-dot {
   width: 0.45rem;
   height: 0.45rem;
   border-radius: 50%;
@@ -571,25 +571,25 @@ ul.todo-list button {
   flex: none;
 }
 
-.noda-activity-running .noda-activity-dot {
+.praxem-activity-running .praxem-activity-dot {
   background: var(--warning, #d19a2f);
-  animation: noda-pulse 1.2s ease-in-out infinite;
+  animation: praxem-pulse 1.2s ease-in-out infinite;
 }
 
-.noda-activity-completed .noda-activity-dot {
+.praxem-activity-completed .praxem-activity-dot {
   background: var(--success, #3f9a5a);
 }
 
-.noda-activity-failed .noda-activity-dot {
+.praxem-activity-failed .praxem-activity-dot {
   background: var(--danger);
 }
 
-.noda-activity-note {
+.praxem-activity-note {
   color: var(--danger);
 }
 
 /* The live status line — present while working, gone from the transcript. */
-.noda-status {
+.praxem-status {
   display: flex;
   align-items: center;
   gap: 0.45rem;
@@ -597,53 +597,53 @@ ul.todo-list button {
   color: var(--muted);
 }
 
-.noda-status-spinner {
+.praxem-status-spinner {
   width: 0.7rem;
   height: 0.7rem;
   border: 2px solid var(--line);
   border-top-color: var(--muted);
   border-radius: 50%;
   flex: none;
-  animation: noda-spin 0.8s linear infinite;
+  animation: praxem-spin 0.8s linear infinite;
 }
 
-.noda-status-pct {
+.praxem-status-pct {
   margin-left: auto;
   font-variant-numeric: tabular-nums;
   font-size: 0.75rem;
 }
 
-.noda-ref {
+.praxem-ref {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
   font-weight: 500;
 }
 
-.noda-thinking {
+.praxem-thinking {
   color: var(--muted);
   font-size: 0.85rem;
 }
 
-.noda-error {
+.praxem-error {
   color: var(--danger);
   font-size: 0.85rem;
 }
 
-@keyframes noda-spin {
+@keyframes praxem-spin {
   to {
     transform: rotate(360deg);
   }
 }
 
-@keyframes noda-pulse {
+@keyframes praxem-pulse {
   50% {
     opacity: 0.35;
   }
 }
 
 /* A request stated only as a command — no words accompanied it. */
-.noda-asked {
+.praxem-asked {
   font-size: 0.85rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }

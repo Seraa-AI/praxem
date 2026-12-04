@@ -2,7 +2,7 @@
  * Crash scenario: the outcome was accepted, and the process died before the
  * projection went out.
  *
- * From `docs/ideas/noda-runtime-boundary.md`'s crash model — *crash after
+ * From `docs/ideas/praxem-runtime-boundary.md`'s crash model — *crash after
  * accepted outcome but before projection publication* — and from the execution
  * journal's fifth scenario, *a journal write succeeds and its publication
  * fails*. It is the case that decides whether the outbox is a real recovery

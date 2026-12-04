@@ -12,7 +12,7 @@ import {
  * `createdAt`, so time alone cannot. `id` is unique, so a retried request's
  * job, whose id derives from its key, is one row however often it is written.
  */
-export const NODA_OUTBOX_MODEL = `model NodaOutbox {
+export const PRAXEM_OUTBOX_MODEL = `model PraxemOutbox {
   seq       Int      @id @default(autoincrement())
   id        String   @unique
   kind      String
@@ -21,7 +21,7 @@ export const NODA_OUTBOX_MODEL = `model NodaOutbox {
 }`
 
 /**
- * The part of a Prisma client the outbox uses: the `NodaOutbox` model's
+ * The part of a Prisma client the outbox uses: the `PraxemOutbox` model's
  * delegate. Described rather than imported, so any generated client fits and
  * this package does not depend on yours.
  */
@@ -33,7 +33,7 @@ export type JsonInput =
   | { readonly [key: string]: JsonInput | null }
   | ReadonlyArray<JsonInput | null>
 
-export interface NodaOutboxDelegate {
+export interface PraxemOutboxDelegate {
   createMany(args: {
     data: Array<{ id: string; kind: string; payload: JsonInput }>
     skipDuplicates?: boolean
@@ -46,7 +46,7 @@ export interface NodaOutboxDelegate {
 }
 
 export interface PrismaOutboxClient {
-  nodaOutbox: NodaOutboxDelegate
+  praxemOutbox: PraxemOutboxDelegate
 }
 
 export interface PrismaTransactionClient extends PrismaOutboxClient {
@@ -94,7 +94,7 @@ export function prismaOutbox(prisma: PrismaOutboxClient): Outbox {
       // The invocation's transaction when there is one, so the rows commit
       // with the data. Outside one (a direct call), the client itself.
       const db = isOutboxClient(tx) ? tx : prisma
-      await db.nodaOutbox.createMany({
+      await db.praxemOutbox.createMany({
         data: records.map((record) => ({
           id: record.id,
           kind: record.kind ?? 'projection',
@@ -106,7 +106,7 @@ export function prismaOutbox(prisma: PrismaOutboxClient): Outbox {
     },
 
     async pending(limit = 100) {
-      const rows = await prisma.nodaOutbox.findMany({ orderBy: { seq: 'asc' }, take: limit })
+      const rows = await prisma.praxemOutbox.findMany({ orderBy: { seq: 'asc' }, take: limit })
       // Checked, not cast: a row another version wrote, or a damaged one, is
       // skipped rather than handed to the dispatcher.
       return rows.flatMap((row) => {
@@ -119,7 +119,7 @@ export function prismaOutbox(prisma: PrismaOutboxClient): Outbox {
       if (ids.length === 0) return
       // Deleted, as the memory and Redis outboxes do: delivered intent has no
       // further use, and a table that only grows is a slower `pending`.
-      await prisma.nodaOutbox.deleteMany({ where: { id: { in: ids } } })
+      await prisma.praxemOutbox.deleteMany({ where: { id: { in: ids } } })
     },
   }
 }
@@ -128,10 +128,10 @@ function isOutboxClient(value: unknown): value is PrismaOutboxClient {
   return (
     typeof value === 'object' &&
     value !== null &&
-    'nodaOutbox' in value &&
-    typeof value.nodaOutbox === 'object' &&
-    value.nodaOutbox !== null &&
-    'createMany' in value.nodaOutbox
+    'praxemOutbox' in value &&
+    typeof value.praxemOutbox === 'object' &&
+    value.praxemOutbox !== null &&
+    'createMany' in value.praxemOutbox
   )
 }
 

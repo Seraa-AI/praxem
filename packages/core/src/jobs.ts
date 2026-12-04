@@ -64,7 +64,7 @@ export interface Job {
 }
 
 /**
- * Options every runner accepts, beyond what Noda knows about. Most options
+ * Options every runner accepts, beyond what Praxem knows about. Most options
  * belong to one driver and are declared per runner in `RunnerOptions`; this
  * is for the few every runner the app has understands.
  *
@@ -211,7 +211,7 @@ export interface Runner extends LifecycleHooks {
    * consumption anywhere else means restating all four in a second file and
    * keeping them in step by hand.
    *
-   * `run` is a callback into Noda rather than a runtime the driver captured
+   * `run` is a callback into Praxem rather than a runtime the driver captured
    * when it was built. That is what removes the queue/runtime cycle: the driver
    * is constructible on its own, and the runtime hands it a way in at the
    * moment this process decides to consume.

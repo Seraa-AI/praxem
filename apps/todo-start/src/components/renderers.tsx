@@ -1,6 +1,6 @@
 import { definePartRenderers } from '@praxem/react'
 import type { TodoApp } from '../server/app'
-import { useResource } from '../noda/hooks'
+import { useResource } from '../praxem/hooks'
 import { TodoStatusBadge } from './TodoStatusBadge'
 
 /**
@@ -20,19 +20,19 @@ export const todoRenderers = definePartRenderers<TodoApp>({
   // It is transient, so it exists while the work runs and is absent from the
   // transcript afterwards — leaving the outcome, not the play-by-play.
   'todos.progress': ({ progress, message }) => (
-    <p className="noda-status">
-      <span className="noda-status-spinner" aria-hidden="true" />
+    <p className="praxem-status">
+      <span className="praxem-status-spinner" aria-hidden="true" />
       {message}
-      <span className="noda-status-pct">{Math.round(progress * 100)}%</span>
+      <span className="praxem-status-pct">{Math.round(progress * 100)}%</span>
     </p>
   ),
 
-  'todos.failure': ({ message }) => <p className="noda-error">{message}</p>,
+  'todos.failure': ({ message }) => <p className="praxem-error">{message}</p>,
 
   // A mention resolves through the cache and stays current — see LiveResource.
   resource: ({ type, id }) => <LiveResource type={type} id={id} />,
 
-  fallback: ({ part }) => <p className="noda-activity">{part.name}</p>,
+  fallback: ({ part }) => <p className="praxem-activity">{part.name}</p>,
 })
 
 /**
@@ -48,14 +48,14 @@ function LiveResource({ type, id }: { type: string; id: string }) {
 
   if (type !== 'todo') {
     return (
-      <span className="noda-ref">
+      <span className="praxem-ref">
         {type}/{id}
       </span>
     )
   }
 
   return (
-    <span className="noda-ref">
+    <span className="praxem-ref">
       {todo?.title ?? id}
       {todo ? <TodoStatusBadge status={todo.status} /> : null}
     </span>

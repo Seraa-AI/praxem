@@ -1,5 +1,5 @@
 import { createClient, httpTransport, websocketTransport } from '@praxem/client'
-import { createNodaHooks } from '@praxem/react'
+import { createPraxemHooks } from '@praxem/react'
 import { incidentParts, remediationParts } from '../domain/parts'
 import { ApprovalSchema, ExecutionSchema, IncidentSchema, PlanSchema } from '../domain/schema'
 import type { DeskApp } from '../server/app'
@@ -26,8 +26,8 @@ export const client = createClient<DeskApp>({
     approval: ApprovalSchema,
     execution: ExecutionSchema,
   },
-  onError: (error) => console.warn('[noda]', error.message),
+  onError: (error) => console.warn('[praxem]', error.message),
 })
 
 export const { useAction, useCan, useCollection, useConnection, useResourceState, useThread } =
-  createNodaHooks<DeskApp>()
+  createPraxemHooks<DeskApp>()

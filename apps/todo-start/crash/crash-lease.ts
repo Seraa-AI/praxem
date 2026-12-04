@@ -1,7 +1,7 @@
 /**
  * Crash test: what happens when a worker dies mid-invocation.
  *
- * The question, from `docs/ideas/noda-execution-journal.md`: an invocation
+ * The question, from `docs/ideas/praxem-execution-journal.md`: an invocation
  * advances exactly once for a given accepted outcome, even though the attempt
  * itself may have executed more than once. That is a claim about runtime state,
  * not about effects — and nothing had ever tested it against a process that
@@ -41,7 +41,7 @@ const JOB_ID = `crash-job-${Date.now()}`
 
 /** How long the action pretends to work. Longer than the lease, on purpose. */
 const WORK_MS = 20_000
-/** Noda's claim on the invocation. Short so it lapses while attempt 1 runs. */
+/** Praxem's claim on the invocation. Short so it lapses while attempt 1 runs. */
 const LEASE_MS = 5_000
 /** BullMQ's own lock. Short so a dead worker's job is redelivered quickly. */
 const LOCK_MS = 6_000

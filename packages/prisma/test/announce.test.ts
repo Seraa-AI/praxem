@@ -15,13 +15,13 @@ import { TEST_DATABASE_URL } from './prisma.config'
 const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: TEST_DATABASE_URL }) })
 afterAll(() => prisma.$disconnect())
 beforeEach(async () => {
-  await prisma.nodaOutbox.deleteMany()
+  await prisma.praxemOutbox.deleteMany()
   await prisma.approval.deleteMany()
 })
 
 /**
  * Seraa's collaboration server saves a note's body with its own Prisma
- * client, and runs no Noda runtime. It announces the change in the same
+ * client, and runs no Praxem runtime. It announces the change in the same
  * transaction; the API process delivers it.
  */
 function apiProcess() {
@@ -55,7 +55,7 @@ describe('a change written outside the runtime', () => {
     await runtime.drainProjections()
 
     expect(frames).toEqual(['resource.invalidated'])
-    expect(await prisma.nodaOutbox.count()).toBe(0)
+    expect(await prisma.praxemOutbox.count()).toBe(0)
   })
 
   it('is never announced when the write rolls back', async () => {

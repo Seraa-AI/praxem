@@ -1,6 +1,6 @@
 import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
-import type { Noda, ProcessRole } from '@praxem/core'
+import type { Praxem, ProcessRole } from '@praxem/core'
 import {
   attachNodeSockets,
   createNodeMiddleware,
@@ -9,7 +9,7 @@ import {
 } from '@praxem/node-ws'
 import type { Plugin } from 'vite'
 
-export interface NodaViteOptions {
+export interface PraxemViteOptions {
   /**
    * The runtime, or a function returning it.
    *
@@ -17,10 +17,10 @@ export interface NodaViteOptions {
    * config is read, so building the app can wait for an `import()` and
    * `vite build` never constructs a runtime it will not serve.
    */
-  noda: Noda | (() => Noda | Promise<Noda>)
+  praxem: Praxem | (() => Praxem | Promise<Praxem>)
   /**
-   * Serve Noda's HTTP routes from the dev server under this path, such as
-   * `'/api'`. Pass the same value as `createNoda({ prefix })`.
+   * Serve Praxem's HTTP routes from the dev server under this path, such as
+   * `'/api'`. Pass the same value as `createPraxem({ prefix })`.
    *
    * Leave it out when a framework route already serves them: in TanStack
    * Start, an `/api/$` server route does, and this plugin only has to take
@@ -34,35 +34,35 @@ export interface NodaViteOptions {
    */
   role?: Extract<ProcessRole, 'combined' | 'server'>
   /** Runs once the runtime has started, before the first request: seed data, for instance. */
-  onStart?: (noda: Noda) => void | Promise<void>
+  onStart?: (praxem: Praxem) => void | Promise<void>
   /** Passed to `attachNodeSockets`: the socket path, frame limits, session revalidation. */
   sockets?: NodeWebSocketOptions
 }
 
 /**
- * Run a Noda app inside `vite dev`.
+ * Run a Praxem app inside `vite dev`.
  *
  * Starts the runtime with the dev server and closes it with the dev server,
  * optionally mounts the HTTP routes, and takes the WebSocket upgrade for the
  * socket path. Vite's own hot-reload socket shares the same server; only
- * upgrades for Noda's path are handed over.
+ * upgrades for Praxem's path are handed over.
  *
  * ```ts
  * // vite.config.ts
- * import { noda } from '@praxem/vite'
+ * import { praxem } from '@praxem/vite'
  *
  * export default defineConfig({
- *   plugins: [noda({ noda: () => import('./src/server/noda').then((m) => m.noda), mount: '/api' })],
+ *   plugins: [praxem({ praxem: () => import('./src/server/praxem').then((m) => m.praxem), mount: '/api' })],
  * })
  * ```
  *
  * Development only. In production the same runtime is mounted by whatever
  * server runs the app: `createNodeMiddleware` and `attachNodeSockets` from
- * `@praxem/node-ws`, `noda.mount` for a fetch-style server entry, or the Nest
+ * `@praxem/node-ws`, `praxem.mount` for a fetch-style server entry, or the Nest
  * module.
  */
-export function noda(options: NodaViteOptions): Plugin {
-  let runtime: Noda | undefined
+export function praxem(options: PraxemViteOptions): Plugin {
+  let runtime: Praxem | undefined
   let sockets: NodeWebSocketAdapter | undefined
   let detach: (() => void) | undefined
   let closing: Promise<void> | undefined
@@ -78,13 +78,13 @@ export function noda(options: NodaViteOptions): Plugin {
   }
 
   return {
-    name: 'noda',
+    name: 'praxem',
     // Serving is a dev-server concern; `vite build` and `vite preview` have no
     // runtime to start.
     apply: 'serve',
 
     async configureServer(server) {
-      runtime = typeof options.noda === 'function' ? await options.noda() : options.noda
+      runtime = typeof options.praxem === 'function' ? await options.praxem() : options.praxem
       const opened = runtime
       await (options.role === 'server' ? opened.start() : opened.startCombined())
       await options.onStart?.(opened)
@@ -108,7 +108,7 @@ export function noda(options: NodaViteOptions): Plugin {
         detach = () => http.off('upgrade', upgrade)
         http.once('close', () => {
           void close().catch((error: unknown) =>
-            opened.log.error('vite.close-failed', 'The dev server failed to close Noda.', {
+            opened.log.error('vite.close-failed', 'The dev server failed to close Praxem.', {
               error,
             }),
           )

@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 import { silentSink } from '@praxem/core'
-import { createNoda, defineApp, definePlugin, memoryStorage } from '@praxem/core'
+import { createPraxem, defineApp, definePlugin, memoryStorage } from '@praxem/core'
 import { z } from 'zod'
 import { attachNodeSockets } from './index'
 
@@ -39,8 +39,8 @@ async function greet(client: WebSocket, token?: string): Promise<void> {
   await welcomed
 }
 
-function noda() {
-  const instance = createNoda({
+function praxem() {
+  const instance = createPraxem({
     app: defineApp({ plugins: [] }),
     singleton: false,
     log: silentSink,
@@ -57,7 +57,7 @@ afterEach(async () => {
 describe('attachNodeSockets shutdown', () => {
   it('closes clients it upgraded, so nothing holds the server open', async () => {
     const { http, url } = await server()
-    const sockets = attachNodeSockets(noda())
+    const sockets = attachNodeSockets(praxem())
     sockets.attach(http)
 
     const client = new WebSocket(`${url}/_ai`)
@@ -81,7 +81,7 @@ describe('attachNodeSockets shutdown', () => {
 
   it('removes the upgrade listener it added', async () => {
     const { http, url } = await server()
-    const sockets = attachNodeSockets(noda())
+    const sockets = attachNodeSockets(praxem())
 
     sockets.attach(http)
     expect(http.listenerCount('upgrade')).toBe(1)
@@ -108,7 +108,7 @@ describe('attachNodeSockets bounds', () => {
     { greeted = true } = {},
   ) {
     const { http, url } = await server()
-    const sockets = attachNodeSockets(noda(), options)
+    const sockets = attachNodeSockets(praxem(), options)
     sockets.attach(http)
     const client = new WebSocket(`${url}/_ai`)
     if (greeted) await greet(client)
@@ -176,7 +176,7 @@ describe('attachNodeSockets bounds', () => {
 describe('attachNodeSockets session revalidation', () => {
   /** One shared note, readable by whoever is in `readers`. */
   function app(readers: Set<string>) {
-    return createNoda({
+    return createPraxem({
       app: defineApp({
         plugins: [
           definePlugin({

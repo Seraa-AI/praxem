@@ -7,7 +7,7 @@
  * scenario is about. Everything else is the real thing.
  */
 import '../src/server/env'
-import { consoleSink, createNoda, defineApp, definePlugin, resourceStore } from '@praxem/core'
+import { consoleSink, createPraxem, defineApp, definePlugin, resourceStore } from '@praxem/core'
 import type { Backplane, ResourceStore, StoreFactory } from '@praxem/core'
 import { redis as redisStorage } from '@praxem/redis'
 import { z } from 'zod'
@@ -84,7 +84,7 @@ function deafen(backplane: Backplane): Backplane {
   }
 }
 
-const noda = createNoda({
+const praxem = createPraxem({
   app: defineApp({ plugins: [plugin] }),
   storage: mode === 'deaf' ? { ...storage, backplane: deafen(storage.backplane) } : storage,
   // Short, so worker B notices the stranded record quickly.
@@ -93,12 +93,12 @@ const noda = createNoda({
   log: consoleSink({ level: 'info' }),
 })
 
-await noda.start()
-noda.log.info('worker.up', `worker ${name} started`, { worker: name, mode })
+await praxem.start()
+praxem.log.info('worker.up', `worker ${name} started`, { worker: name, mode })
 
 if (mode === 'deaf') {
   // Never resolves: `deliver()` is waiting on a publish that will not answer.
-  await noda.runtime.invoke('notes.create', {}, { principal: { orgId: 'o', userId: 'u' } })
+  await praxem.runtime.invoke('notes.create', {}, { principal: { orgId: 'o', userId: 'u' } })
 } else {
   // Nothing to do but stay alive and let projection retries drain what the
   // dead process left behind.

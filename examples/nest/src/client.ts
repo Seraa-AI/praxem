@@ -7,7 +7,7 @@ import express from 'express'
  * Serves the React client from the same Nest server: Vite's middleware in
  * development, the built files in production.
  *
- * Registered while Nest initialises (`onModuleInit`), as NodaModule is,
+ * Registered while Nest initialises (`onModuleInit`), as PraxemModule is,
  * because Nest adds its not-found handler at the end of `init()`. Middleware
  * added after that never runs.
  */

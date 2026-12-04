@@ -23,7 +23,7 @@
  * | The action's writes commit or roll back together | A transaction runner is configured and every store joins it |
  * | The accepted outcome commits with those writes | The idempotency store joins that same transaction |
  * | Projection intent and scheduled jobs commit with them | The outbox is `transactional` and writes in the same database |
- * | An external effect happens exactly once | Never. Noda cannot know |
+ * | An external effect happens exactly once | Never. Praxem cannot know |
  *
  * `Outbox.append` takes the transaction handle, and an outbox that writes in
  * the same database as the data (Postgres, through `@praxem/prisma`) makes the
@@ -40,7 +40,7 @@
  * The execution journal proposal gives runtime attempts a durable, fenced
  * history. It does not manufacture atomicity between independent databases;
  * publication and domain-state reconciliation remain explicit requirements.
- * → `docs/ideas/noda-execution-journal.md`
+ * → `docs/ideas/praxem-execution-journal.md`
  */
 export interface TransactionRunner {
   /**

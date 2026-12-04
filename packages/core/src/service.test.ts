@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { defineApp, definePlugin } from './plugin'
 import type { App } from './plugin'
 import { silentSink } from './logger'
-import { createNoda, memoryStorage } from './noda'
+import { createPraxem, memoryStorage } from './praxem'
 import { defineService } from './service'
 
 /** A service that records what it did, so ordering is assertable. */
@@ -18,7 +18,7 @@ function tracked(name: string, order: string[], value: unknown = name) {
 }
 
 function runtimeFor(app: App<any, any>, order?: string[]) {
-  return createNoda({
+  return createPraxem({
     app,
     singleton: false,
     log: silentSink,
@@ -57,7 +57,7 @@ describe('defineService', () => {
 describe('service lifecycle', () => {
   it('opens storage, then services in declaration order, then app, then plugins', async () => {
     const order: string[] = []
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({
         services: { db: tracked('db', order), mail: tracked('mail', order) },
         plugins: [definePlugin({ id: 'todos', onStart: () => void order.push('start plugin') })],
@@ -66,17 +66,17 @@ describe('service lifecycle', () => {
       order,
     )
 
-    await noda.start()
+    await praxem.start()
 
     expect(order).toEqual(['start storage', 'start db', 'start mail', 'start app', 'start plugin'])
-    await noda.close()
+    await praxem.close()
   })
 
   it('lets app and plugin hooks use an already-open service', async () => {
     const db = defineService({ name: 'prisma', start: () => ({ tag: 'open' }) })
     const seen: string[] = []
 
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({
         services: { db },
         plugins: [definePlugin({ id: 'todos', onStart: () => void seen.push(db().tag) })],
@@ -84,17 +84,17 @@ describe('service lifecycle', () => {
       }),
     )
 
-    await noda.start()
+    await praxem.start()
 
     // Both, because a plugin's pool being open is the entire reason services
     // start before hooks rather than alongside them.
     expect(seen).toEqual(['open', 'open'])
-    await noda.close()
+    await praxem.close()
   })
 
   it('stops services in reverse order, after the plugins that used them', async () => {
     const order: string[] = []
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({
         services: { db: tracked('db', order), mail: tracked('mail', order) },
         plugins: [definePlugin({ id: 'todos', onStop: () => void order.push('stop plugin') })],
@@ -102,16 +102,16 @@ describe('service lifecycle', () => {
       }),
     )
 
-    await noda.start()
+    await praxem.start()
     order.length = 0
-    await noda.close()
+    await praxem.close()
 
     expect(order).toEqual(['stop plugin', 'stop app', 'stop mail', 'stop db'])
   })
 
   it('closes only what opened when a later start fails, in reverse order', async () => {
     const order: string[] = []
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({
         services: {
           db: tracked('db', order),
@@ -129,16 +129,16 @@ describe('service lifecycle', () => {
       }),
     )
 
-    await expect(noda.start()).rejects.toThrow(/no connection/)
+    await expect(praxem.start()).rejects.toThrow(/no connection/)
 
     // `never` was not reached, and `broken` opened nothing — so releasing it
     // would be releasing a value that does not exist.
     expect(order).toEqual(['start db', 'start broken', 'stop db'])
-    expect(noda.running).toBe(false)
+    expect(praxem.running).toBe(false)
   })
 
   it('names the service in the failure', async () => {
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({
         services: {
           db: defineService({
@@ -152,12 +152,12 @@ describe('service lifecycle', () => {
       }),
     )
 
-    await expect(noda.start()).rejects.toThrow(/Starting "service db" failed/)
+    await expect(praxem.start()).rejects.toThrow(/Starting "service db" failed/)
   })
 
   it('keeps releasing after one service fails to stop', async () => {
     const order: string[] = []
-    const noda = runtimeFor(
+    const praxem = runtimeFor(
       defineApp({
         services: {
           db: tracked('db', order),
@@ -173,9 +173,9 @@ describe('service lifecycle', () => {
       }),
     )
 
-    await noda.start()
+    await praxem.start()
     order.length = 0
-    await noda.close()
+    await praxem.close()
 
     // A process that will not exit is worse than a connection that leaked.
     expect(order).toEqual(['stop db'])
@@ -191,12 +191,12 @@ describe('service lifecycle', () => {
         return opened
       },
     })
-    const noda = runtimeFor(defineApp({ services: { db }, plugins: [] }))
+    const praxem = runtimeFor(defineApp({ services: { db }, plugins: [] }))
 
-    await Promise.all([noda.start(), noda.start()])
+    await Promise.all([praxem.start(), praxem.start()])
 
     expect(opened).toBe(1)
-    await noda.close()
+    await praxem.close()
   })
 
   it('shares one open service between two runtimes in one process', async () => {
@@ -321,10 +321,10 @@ describe('defineApp({ services })', () => {
   })
 
   it('is optional', async () => {
-    const noda = runtimeFor(defineApp({ plugins: [] }))
+    const praxem = runtimeFor(defineApp({ plugins: [] }))
 
-    await noda.start()
-    expect(noda.running).toBe(true)
-    await noda.close()
+    await praxem.start()
+    expect(praxem.running).toBe(true)
+    await praxem.close()
   })
 })

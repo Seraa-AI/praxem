@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
-import { createNoda, defineApp, memoryStorage, silentSink, type Principal } from '@praxem/core'
+import { createPraxem, defineApp, memoryStorage, silentSink, type Principal } from '@praxem/core'
 import { SOCKET_CLOSE } from '@praxem/protocol'
 import { attachNodeSockets, type NodeWebSocketOptions } from './index'
 
@@ -17,17 +17,17 @@ async function serve(options: NodeWebSocketOptions = {}) {
   const address = http.address()
   if (!address || typeof address === 'string') throw new Error('Not listening on a port')
   const { port }: AddressInfo = address
-  const noda = createNoda({
+  const praxem = createPraxem({
     app: defineApp({ plugins: [] }),
     singleton: false,
     log: silentSink,
     storage: memoryStorage(),
   })
-  const sockets = attachNodeSockets(noda, { onError: () => {}, ...options })
+  const sockets = attachNodeSockets(praxem, { onError: () => {}, ...options })
   sockets.attach(http)
   cleanup.push(async () => {
     sockets.close()
-    await noda.close()
+    await praxem.close()
     await new Promise<void>((resolve) => http.close(() => resolve()))
   })
   return `ws://127.0.0.1:${port}/_ai`

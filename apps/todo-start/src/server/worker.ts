@@ -15,8 +15,8 @@
  * browser connected to the web process, a stop sent to the web process reaches
  * a turn running here, and neither process can run two turns on one thread.
  */
-import { noda } from './runtime'
+import { praxem } from './runtime'
 
-noda.log.info('worker.starting', 'Consuming jobs; no HTTP surface.', { role: 'worker' })
-await noda.work()
-noda.log.info('worker.stopped', 'The worker shut down cleanly.')
+praxem.log.info('worker.starting', 'Consuming jobs; no HTTP surface.', { role: 'worker' })
+await praxem.work()
+praxem.log.info('worker.stopped', 'The worker shut down cleanly.')

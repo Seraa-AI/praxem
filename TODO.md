@@ -1,4 +1,4 @@
-# Noda TODO
+# Praxem TODO
 
 Everything known-not-done, in one place. The session task list disappears when a
 session does; this does not.
@@ -91,7 +91,7 @@ it and whose `access` admits the caller. `Session.revalidate` re-runs those
 checks, dropping what is now refused and telling the client which topic so it
 can forget what it held. `node-ws` asks the host's `validateSession` on a timer
 and on demand, and `runtime.revalidateSessions({ orgId?, userId? })` reaches
-every process. What Noda does not do is know _when_ access changed: an app that
+every process. What Praxem does not do is know _when_ access changed: an app that
 revokes a share or changes a role must call `revalidateSessions`, or wait for
 the next periodic check. A record a socket is watching stays delivered between
 those points.
@@ -102,13 +102,13 @@ and a process older than a job's version refuses it as retryable. Still open: mi
 an older job's input forward, and the same for thread parts. What happens today is tested (`schema-drift.test.ts` in core and client) and written up on the guarantees page. Measured for queued invocations: a job accepted under one
 input schema is validated against whatever is installed when it runs, so a
 deploy can retroactively invalidate accepted work. Loud, dead-lettered, and
-unrecoverable in place. → `docs/ideas/noda-contract-restoration.md`
+unrecoverable in place. → `docs/ideas/praxem-contract-restoration.md`
 
 The same gap on the other durable surface: a suspended thread plus a deploy
 produces a log whose parts no longer validate — failing during replay, in a
 worker, possibly after an irreversible effect. Plugins need a version, parts
 need `since`/`migrate`, and the replay path needs a documented answer per case.
-→ `docs/ideas/noda-plugin-registry-and-versioning.md` §4
+→ `docs/ideas/praxem-plugin-registry-and-versioning.md` §4
 
 ---
 
@@ -150,7 +150,7 @@ topic's join to be acknowledged. So a write between a read and a subscription
 is no longer missed. Ordering the snapshot against a live frame that raced it
 relies on the client's version guard, so a resource with no version falls back
 to last-write-wins in that one window. Declare a version.
-→ `docs/ideas/noda-client-runtime.md`
+→ `docs/ideas/praxem-client-runtime.md`
 
 **[N20] Resume from an expired cursor replays everything.** Correct — a silently wrong
 offset is worse than a re-send — but a long-lived thread is eventually tens of
@@ -177,7 +177,7 @@ possible later.
 (`optimistic` on an action call); creating a record optimistically is not,
 because a temporary identity has to be renamed across keys, membership,
 subscriptions and pending operations. Wants a client-generated id the server
-accepts. → `docs/ideas/noda-client-runtime.md`
+accepts. → `docs/ideas/praxem-client-runtime.md`
 
 **[N8] The invocation transaction is not the boundary it claims to be — half fixed.**
 The outbox half is done: `Outbox.append` takes the transaction handle, and an
@@ -202,7 +202,7 @@ journal from a durable cursor, join the journal append atomically, or be
 reconstructed by an idempotent reconciler. A separate journal append followed
 by an outbox append retains the same crash window. Retiring the durable port
 touches core and `@praxem/redis` together.
-→ `docs/ideas/noda-execution-journal.md`, item 6 of `noda-api-shape.md`
+→ `docs/ideas/praxem-execution-journal.md`, item 6 of `praxem-api-shape.md`
 
 **[D1] ~~An Action slower than its lease is silently not idempotent.~~ Fixed.** Kept
 because it is the sharpest thing the crash tests have turned up and because two
@@ -221,7 +221,7 @@ Both halves landed together in `2739165`, because refusing without renewing
 would have turned every slow Action from quietly non-idempotent into loudly
 broken. `maintainClaimLease` renews on a timer and aborts a holder whose renewal
 is refused; `complete` now reports whether the fence accepted the outcome.
-→ `docs/ideas/noda-execution-journal.md`
+→ `docs/ideas/praxem-execution-journal.md`
 
 All five of the crash scenarios are run and recorded. Scenario 1, a worker killed
 mid-run: redelivery works, the body executes twice, exactly one outcome is
@@ -235,7 +235,7 @@ Scenario 3, a queued invocation crossing a deploy, is also run. It fails loudly
 and the missing field — and it is still wrong: the invocation is validated
 against the installed contract rather than the one it was accepted under, so a
 deploy retroactively invalidates work the runtime had already taken
-responsibility for. → `docs/ideas/noda-contract-restoration.md`
+responsibility for. → `docs/ideas/praxem-contract-restoration.md`
 
 The last one, a crash _before_ the Action begins, is run and closes the set.
 `invoke` writes the claim and then calls the Action, and a process killed in
@@ -269,7 +269,7 @@ Kept in the file because the two findings were the sharpest thing scenario 4
 turned up, and because the deferral is bounded rather than solved: it waits the
 configured lease rather than what is left of the holder's, since `begin` says a
 claim is live without saying when it expires.
-→ `docs/ideas/noda-execution-journal.md`
+→ `docs/ideas/praxem-execution-journal.md`
 
 **[N12] ~~Runner options are one global type for every driver.~~ Fixed:** `RunnerOptions` declares options per runner name, and `ctx.schedule` takes them only with that runner named. `JobOptions` is widened
 by declaration merging, so an app that declares BullMQ's `priority` and
@@ -279,7 +279,7 @@ queue per process and the api-shape note said to revisit it "only if a second
 queue shape appears". `runners` makes that shape reachable, so it is now a real
 hole rather than a principled one. The fix is per-runner option types threaded
 through `ctx.schedule`.
-→ `docs/ideas/noda-api-shape.md`
+→ `docs/ideas/praxem-api-shape.md`
 
 **[N14] `returns` is unvalidated against the resource it names.** An action declaring
 `returns: 'todo'` whose output is a summary produces envelopes that fail
@@ -288,7 +288,7 @@ through `ctx.schedule`.
 type. A store can no longer be narrower than the resource it serves, which
 closes the other half of this; the action side is still open, and wants a
 development assertion naming the action.
-→ `docs/ideas/noda-resource-projection-contract.md` §1
+→ `docs/ideas/praxem-resource-projection-contract.md` §1
 
 **[N23] A typo in `resourceType` is silent.** It becomes `change.ref.type` and projects
 under a topic nobody is subscribed to. Catching it at boot means instantiating
@@ -301,7 +301,7 @@ made three guards below it unreachable through the public API — duplicate acti
 part and thread ids are all `${pluginId}.${key}`, so unique plugin ids are what
 makes them unique. They are kept as defence rather than deleted, and the test
 that used to reach the thread one now asserts that the plugin id is caught first.
-→ `docs/ideas/noda-plugin-registry-and-versioning.md` §1
+→ `docs/ideas/praxem-plugin-registry-and-versioning.md` §1
 
 **[N13] Custom topics can shadow identity topics.** The naming rule (identity and
 routing names are global, behaviour names are namespaced) is real but
@@ -316,7 +316,7 @@ undocumented and unguarded. Needs stating, plus reserved prefixes.
 parts, optimistic send and resume negotiation are done, and `textStream` maps a
 vendor stream into thread writes so an adapter is a filter rather than a loop.
 Still open from
-`docs/ideas/noda-thread-protocol.md`: per-part status (a failed part inside a
+`docs/ideas/praxem-thread-protocol.md`: per-part status (a failed part inside a
 running message has nowhere to live); thread lifecycle (list, archive,
 regenerate); open/close part lifecycle, if renderers need to know which part is
 live; backpressure for fast producers; and `fromVercelAI` then `fromMastra` — the
@@ -325,15 +325,15 @@ property.
 
 **[N6] Turn lifecycle versus part lifecycle.** The production runtime studied in the
 streaming lessons hit an infinite replay loop by treating a terminal-looking
-chunk as the end of a turn, when it was a nested stream's own finish. Noda will
+chunk as the end of a turn, when it was a nested stream's own finish. Praxem will
 meet this the moment one action's stream contains another's — which the Todo app
 already does, since `todos.execute` invokes `todos.start`. Write the rule down
-before it presents as a loop. → `docs/ideas/noda-streaming-lessons.md`
+before it presents as a loop. → `docs/ideas/praxem-streaming-lessons.md`
 
 **[N22] A second orchestrator.** `fromVercelAI` exists in the Todo app and works
 against a real model. Vendor-neutrality stays an intention until a second
 adapter — even a bad one — proves the message model isn't shaped by the first.
-→ `docs/ideas/noda-thread-protocol.md`
+→ `docs/ideas/praxem-thread-protocol.md`
 
 **[N31] Approval as an `interaction` part.** The `PartCategory: 'interaction'` exists
 and nothing uses it.
@@ -354,16 +354,16 @@ and whatever coordinates them.
 durable resource, the conversation carries a `content` part naming it, and the
 decision is a guarded action the agent is never offered. It needed no runtime
 waiting state, which is evidence for leaving `interaction` unbuilt.
-→ `docs/ideas/noda-runtime-boundary.md`
+→ `docs/ideas/praxem-runtime-boundary.md`
 
 **[N7] A thread definition's remaining half.** `threads:` exists on a plugin now, with
 parts, an access policy and the action that answers a message. Still missing from
-`docs/ideas/noda-thread-definition-migration.md`: `input` and `subject` (Phase 3),
+`docs/ideas/praxem-thread-definition-migration.md`: `input` and `subject` (Phase 3),
 `runtime.startThread` and the HTTP start route, `thread: required | optional |
 none` on actions (Phase 4), thread status, and the typed
 `client.threads.x.start()` (§15). Until those land the client still invents
 thread ids and every thread in the reference app is a conversation.
-→ `docs/ideas/noda-plugin-registry-and-versioning.md` §3
+→ `docs/ideas/praxem-plugin-registry-and-versioning.md` §3
 
 ---
 
@@ -392,7 +392,7 @@ something plugin authors see; something runtime maintainers can point at.
 core, and so is step 5: `serverBinding` for per-plugin server halves, and host
 adapters contributing guards, middleware and `onStart`/`onStop` through
 `ExtensionHost`. Still open: extension contract versions for persisted or
-client-bound payloads, and the Seraa integration adapter itself. → `docs/ideas/noda-plugin-extensions.md`
+client-bound payloads, and the Seraa integration adapter itself. → `docs/ideas/praxem-plugin-extensions.md`
 
 ## Ergonomics and hygiene
 
@@ -428,7 +428,7 @@ client-bound payloads, and the Seraa integration adapter itself. → `docs/ideas
 ## Decided, deliberately not doing
 
 - **Field-level merge in the cache.** Projections are complete resources and the
-  client validates them, which is what lets Noda skip the machinery GraphQL
+  client validates them, which is what lets Praxem skip the machinery GraphQL
   caches need.
 - **Automatic collection membership.** Resource values reconcile; membership
   invalidates and refetches. No query engine.

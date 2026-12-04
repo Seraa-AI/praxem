@@ -1,43 +1,43 @@
 ---
 title: Hosts
-description: Serving a Noda runtime from Vite, Express, Nest, TanStack Start or any Node server.
+description: Serving a Praxem runtime from Vite, Express, Nest, TanStack Start or any Node server.
 ---
 
-A Noda runtime needs three things from whatever hosts it: somewhere to serve its HTTP routes, the
+A Praxem runtime needs three things from whatever hosts it: somewhere to serve its HTTP routes, the
 WebSocket upgrade for its socket path (`/_ai`), and a start and a stop. Each host below provides
 them in its own idiom. The runtime is the same object in all of them:
 
 ```ts
-// src/server/noda.ts
-export const noda = createNoda({ app, storage: redis(process.env.REDIS_URL ?? null) })
+// src/server/praxem.ts
+export const praxem = createPraxem({ app, storage: redis(process.env.REDIS_URL ?? null) })
 ```
 
 | Host                   | Package             | HTTP routes              | Socket upgrade         |
 | ---------------------- | ------------------- | ------------------------ | ---------------------- |
 | `vite dev`             | `@praxem/vite`        | `mount`, or a framework  | yes                    |
-| Express, Connect       | `@praxem/node-ws`     | `nodaExpress` middleware | `attach(server)`       |
+| Express, Connect       | `@praxem/node-ws`     | `praxemExpress` middleware | `attach(server)`       |
 | NestJS (Express)       | `@praxem/nest`        | under `prefix`           | on Nest's server       |
 | TanStack Start         | `@praxem/vite` in dev | a server route           | dev only; see below    |
 | Any Node `http.Server` | `@praxem/node-ws`     | `createNodeMiddleware`   | `attachNodeSockets`    |
-| Fetch servers          | none                | `noda.handler`           | the host's own upgrade |
+| Fetch servers          | none                | `praxem.handler`           | the host's own upgrade |
 
 ## Vite
 
 ```ts
 // vite.config.ts
-import { noda } from '@praxem/vite'
+import { praxem } from '@praxem/vite'
 
 export default defineConfig({
   plugins: [
-    noda({
-      noda: async () => (await import('./src/server/noda')).noda,
+    praxem({
+      praxem: async () => (await import('./src/server/praxem')).praxem,
       mount: '/api',
     }),
   ],
 })
 ```
 
-The runtime starts with the dev server and closes with it. A function for `noda` is called when the
+The runtime starts with the dev server and closes with it. A function for `praxem` is called when the
 dev server starts, so `vite build` never constructs one. Development only: production mounts the
 same runtime with one of the hosts below.
 
@@ -45,17 +45,17 @@ same runtime with one of the hosts below.
 
 ```ts
 import express from 'express'
-import { nodaExpress } from '@praxem/node-ws'
-import { noda } from './noda'
+import { praxemExpress } from '@praxem/node-ws'
+import { praxem } from './praxem'
 
 const app = express()
-app.use(express.json()) // fine: Noda reads a body that was already parsed
+app.use(express.json()) // fine: Praxem reads a body that was already parsed
 
-const api = nodaExpress(noda) // prefix '/api'
+const api = praxemExpress(praxem) // prefix '/api'
 app.use(api.prefix, api.routes)
 
-await noda.startCombined()
-api.attach(app.listen(3000)) // the socket upgrade; closes Noda when the server closes
+await praxem.startCombined()
+api.attach(app.listen(3000)) // the socket upgrade; closes Praxem when the server closes
 ```
 
 `api.routes` is plain `(req, res, next)` middleware, so Connect, Polka and anything else with that
@@ -65,10 +65,10 @@ shape take it too.
 
 ```ts
 import { Module } from '@nestjs/common'
-import { NodaModule } from '@praxem/nest'
-import { noda } from './noda'
+import { PraxemModule } from '@praxem/nest'
+import { praxem } from './praxem'
 
-@Module({ imports: [NodaModule.forRoot({ noda })] })
+@Module({ imports: [PraxemModule.forRoot({ praxem })] })
 export class AppModule {}
 ```
 
@@ -80,10 +80,10 @@ and closes on `app.close()`. Inject it to call actions from your own providers, 
 ```ts
 @Injectable()
 export class Reports {
-  constructor(@Inject(NODA) private readonly noda: Noda) {}
+  constructor(@Inject(PRAXEM) private readonly praxem: Praxem) {}
 
   run(principal: Principal) {
-    return createCaller<App>(this.noda.runtime, principal).actions.reports.generate({})
+    return createCaller<App>(this.praxem.runtime, principal).actions.reports.generate({})
   }
 }
 ```
@@ -93,42 +93,42 @@ jobs and serves nothing. The Fastify platform is not supported yet.
 
 ## TanStack Start
 
-HTTP is a server route, so Start's router serves it. Noda's handlers take Start's `{ request }` as
+HTTP is a server route, so Start's router serves it. Praxem's handlers take Start's `{ request }` as
 they are:
 
 ```tsx
 // src/routes/api.$.tsx
 export const Route = createFileRoute('/api/$')({
-  server: { handlers: { GET: noda.routes.GET, POST: noda.routes.POST } },
+  server: { handlers: { GET: praxem.routes.GET, POST: praxem.routes.POST } },
 })
 ```
 
 A route never sees a WebSocket upgrade, and neither does Start's fetch-style server entry. So the
-socket is taken by `nodaStart` in production and by `@praxem/vite` in development:
+socket is taken by `praxemStart` in production and by `@praxem/vite` in development:
 
 ```ts
 // src/server.ts
 import handler, { createServerEntry } from '@tanstack/react-start/server-entry'
-import { nodaStart } from '@praxem/tanstack-start'
+import { praxemStart } from '@praxem/tanstack-start'
 
-export default await nodaStart(noda, createServerEntry({ fetch: handler.fetch }))
+export default await praxemStart(praxem, createServerEntry({ fetch: handler.fetch }))
 ```
 
 ```ts
 // vite.config.ts: no `mount`, since the route serves HTTP
 plugins: [
-  noda({ noda: async () => (await import('./src/server/noda')).noda }),
+  praxem({ praxem: async () => (await import('./src/server/praxem')).praxem }),
   tanstackStart(),
   viteReact(),
 ]
 ```
 
-`nodaStart` opens the runtime, closes it on SIGTERM and SIGINT, and adds a srvx plugin to the
+`praxemStart` opens the runtime, closes it on SIGTERM and SIGINT, and adds a srvx plugin to the
 entry's default export. `srvx serve --entry dist/server/server.js`, which runs Start's Node build,
 reads it and attaches the socket to the server running the app, using the runtime the build bundled.
 
 In development Vite loads its config and Start's server bundle separately, so the module creating
-the runtime is evaluated twice. Keep `createNoda`'s default `singleton` there: both then get the same
+the runtime is evaluated twice. Keep `createPraxem`'s default `singleton` there: both then get the same
 runtime, and the route that writes and the socket that delivers agree.
 
 ## Any Node server
@@ -139,14 +139,14 @@ The two pieces every adapter above is made of:
 import { createServer } from 'node:http'
 import { attachNodeSockets, createNodeMiddleware } from '@praxem/node-ws'
 
-const server = createServer(createNodeMiddleware(noda.handler, { prefix: '/api' }))
-attachNodeSockets(noda).attach(server)
-await noda.startCombined()
+const server = createServer(createNodeMiddleware(praxem.handler, { prefix: '/api' }))
+attachNodeSockets(praxem).attach(server)
+await praxem.startCombined()
 server.listen(3000)
 ```
 
 ## Fetch servers
 
-`noda.handler` is `(request: Request) => Promise<Response>`, and `noda.routes` has `GET` and `POST`
+`praxem.handler` is `(request: Request) => Promise<Response>`, and `praxem.routes` has `GET` and `POST`
 of the same shape, so Hono, Next.js route handlers, Bun and Deno serve HTTP with no adapter. The
 socket needs a host that can hand over an upgrade; on Node, use `attachNodeSockets`.

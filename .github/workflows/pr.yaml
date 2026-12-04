@@ -42,7 +42,7 @@ jobs:
 
     services:
       # The redis suites default to `redis://127.0.0.1:6379` and turbo's
-      # `globalEnv` does not pass `NODA_TEST_REDIS_URL` through, so the port has
+      # `globalEnv` does not pass `PRAXEM_TEST_REDIS_URL` through, so the port has
       # to be right rather than configured. 7-alpine matches `apps/docker`.
       redis:
         image: redis:7-alpine

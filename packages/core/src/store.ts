@@ -110,7 +110,7 @@ export function resourceStore<
   })
 }
 
-export const BOUND = Symbol.for('noda.boundStore')
+export const BOUND = Symbol.for('praxem.boundStore')
 
 /**
  * A store bound to the resource type it serves.

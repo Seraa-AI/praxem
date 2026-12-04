@@ -143,7 +143,7 @@ export function createRemediationPlugin({
           // intent — this step of this approval — so a step whose effect landed
           // but whose answer was lost is answered by the provider, not redone.
           // Where there is no domain key this good, `ctx.execution.idempotencyKey`
-          // is the one Noda keeps stable across retries of a job.
+          // is the one Praxem keeps stable across retries of a job.
           for (let index = execution.completedSteps; index < plan.steps.length; index++) {
             const step = plan.steps[index] ?? ''
             try {

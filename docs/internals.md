@@ -1,4 +1,4 @@
-# Noda Internals
+# Praxem Internals
 
 How the code actually works today, as of 2026-08-23. Not aspirational — every claim points at a file and a line, and where the implementation falls short of the design notes, this says so.
 
@@ -51,7 +51,7 @@ export interface Action<In, Out, Facilities, Result> extends ActionDefinition<..
 
 Note the output rule: if an `output` schema is declared, that wins; otherwise it falls back to `Awaited<Result>`, the inferred return type of `execute`. So an action without an output schema is still typed for the client — just not validated at runtime, which is why the runtime warns once at construction listing every action in that state.
 
-> **Sharp edge.** `_types` is declared non-optional but never exists. Read `app._types.actions` at runtime and you get `undefined`. Recorded in `docs/ideas/noda-plugin-registry-and-versioning.md` §5.
+> **Sharp edge.** `_types` is declared non-optional but never exists. Read `app._types.actions` at runtime and you get `undefined`. Recorded in `docs/ideas/praxem-plugin-registry-and-versioning.md` §5.
 
 ### 2.2 The plugin assigns names
 
@@ -117,7 +117,7 @@ Every action id is namespaced, so the proxy needs one rule: a property containin
 React binds the app type once rather than at every call site:
 
 ```ts
-export const { useAction, useResource } = createNodaHooks<TodoApp>()
+export const { useAction, useResource } = createPraxemHooks<TodoApp>()
 const remove = useAction('todos.delete') // input and output inferred
 ```
 
@@ -268,7 +268,7 @@ return { todos: resourceStore('todo', impl, { collection: 'todos.list' }) }
 | `delete`      | `deleted` for the ref, plus `invalidated`                           |
 | `get`, `list` | nothing                                                             |
 
-That is the entire mechanism behind "no publish calls in domain code". It also defines the boundary precisely: **a write that does not go through a bound store is invisible to Noda.**
+That is the entire mechanism behind "no publish calls in domain code". It also defines the boundary precisely: **a write that does not go through a bound store is invisible to Praxem.**
 
 `ChangeSet` (`store.ts:59`) dedupes by `type:id` and notifies `onCommit` listeners as each mutation lands. `Runtime.projectChange` (`runtime.ts:160`) maps a change to a topic through the `TopicScheme` and publishes.
 
@@ -347,7 +347,7 @@ An entity appearing or disappearing also marks its collections stale, since the 
 
 A projection must be a whole resource. `createClient({ resources })` takes the schemas and validates each payload, so a summary that shares an id — a list returning `{ id, title }` for a record that also has a description and a status — is **dropped rather than allowed to narrow the record**.
 
-That is what lets Noda skip the field-level merge machinery that GraphQL caches need. It works because Noda controls the resource contract: a projection is a declared resource or it is not applied.
+That is what lets Praxem skip the field-level merge machinery that GraphQL caches need. It works because Praxem controls the resource contract: a projection is a declared resource or it is not applied.
 
 Validation is synchronous whenever the validator is, so two frames cannot reorder.
 
@@ -589,7 +589,7 @@ surface. Two decisions carry the design:
 **Format-neutral.** `input` and `output` are the action's own Standard Schema
 values, not JSON Schema. Vercel AI SDK and Mastra both take schema objects and
 convert internally, so emitting JSON Schema here would force a lossy conversion
-on every caller and pick a winner between formats Noda has no stake in. An
+on every caller and pick a winner between formats Praxem has no stake in. An
 adapter is a `.map()`.
 
 **No side door.** `descriptor.call` goes through `invoke`, so a tool call meets
@@ -677,7 +677,7 @@ have to reach back for the runtime it is already executing inside.
 
 `apps/todo-start/src/server/agent.ts` is the whole adapter, and its dropped
 cases are the point: `start-step` describes the shape of one library's agent
-loop, and putting it on the wire would teach Noda's protocol a concept it has no
+loop, and putting it on the wire would teach Praxem's protocol a concept it has no
 use for. `textStream` does the mapping, so the adapter is a filter rather than a
 loop.
 
@@ -798,7 +798,7 @@ narrates its own detail.
 
 ## 8i-2. Idempotency
 
-`requestKey` names an intent. With an idempotency store configured, Noda accepts
+`requestKey` names an intent. With an idempotency store configured, Praxem accepts
 one runtime outcome for it; an Action body may execute more than once after a
 process dies, because the queue and the lease are deliberately at-least-once.
 Four things make that boundary precise.
@@ -819,7 +819,7 @@ request.
 backed by the application database can join that transaction. Redis cannot, so
 a crash after the domain commit but before accepted completion remains a
 dual-write window. An application outbox, authoritative journal, or downstream
-idempotency API closes that window; Noda does not claim a cross-system
+idempotency API closes that window; Praxem does not claim a cross-system
 transaction it cannot provide.
 
 **A claim has a renewable lease and an attempt token.** Without expiry, the
@@ -905,10 +905,10 @@ write rolls back with the thing it was describing.
 
 ## 9. Hosting
 
-`createNoda` assembles a runtime, and a host mounts what it returns:
+`createPraxem` assembles a runtime, and a host mounts what it returns:
 
 ```ts
-export const noda = createNoda({
+export const praxem = createPraxem({
   app,
   storage: redis(process.env.REDIS_URL ?? null),
   jobs: todoJobs(),
@@ -942,29 +942,29 @@ host-agnostic:
 ```ts
 // TanStack Start — src/routes/api.$.tsx
 export const Route = createFileRoute('/api/$')({
-  server: { handlers: { GET: ({ request }) => noda.GET(request), POST: ... } },
+  server: { handlers: { GET: ({ request }) => praxem.GET(request), POST: ... } },
 })
 
-// Next — app/api/[...noda]/route.ts
-export const { GET, POST } = noda
+// Next — app/api/[...praxem]/route.ts
+export const { GET, POST } = praxem
 
 // Hono
-app.all('/api/*', (c) => noda.handler(c.req.raw))
+app.all('/api/*', (c) => praxem.handler(c.req.raw))
 
 // Express or Nest
-app.use('/api', createNodeMiddleware(noda.handler, { prefix: '/api' }))
+app.use('/api', createNodeMiddleware(praxem.handler, { prefix: '/api' }))
 ```
 
 `GET`/`POST` accept either a `Request` or `{ request }`, because hosts disagree about which they hand a route and a wrapper for that is noise. `createHttpHandler` is still there underneath for hosts that route by pattern rather than method.
 
-- `attachNodeSockets(noda)` — exposes both `attach(server)` and `handleUpgrade(req, socket, head)`, so it can either own a server or share one it does not control. It takes the assembled runtime rather than its pieces, which is what keeps the two doors agreeing about who is asking: the principal resolver is the one the HTTP surface uses. Supplying them separately is how they diverged, and the symptom was a header that made a caller anonymous over HTTP and was silently ignored over the socket.
+- `attachNodeSockets(praxem)` — exposes both `attach(server)` and `handleUpgrade(req, socket, head)`, so it can either own a server or share one it does not control. It takes the assembled runtime rather than its pieces, which is what keeps the two doors agreeing about who is asking: the principal resolver is the one the HTTP surface uses. Supplying them separately is how they diverged, and the symptom was a header that made a caller anonymous over HTTP and was silently ignored over the socket.
 - `Session` — all socket logic, no socket. The adapter supplies `send`.
 
 The reference app mounts HTTP as an ordinary server route (`src/routes/api.$.tsx`). Its Vite plugin now does one thing only — the WebSocket upgrade — because that is the one part a route file cannot do: an upgrade is negotiated on the server object before any router sees the request.
 
 `@praxem/node-ws` also exports `toWebRequest`, `sendWebResponse` and `createNodeMiddleware`, so a host built on Express, Connect, Nest or Fastify converts at the edge instead of hand-rolling the same three details — a stripped mount path, array headers, and a body that has to be consumed before the request is built.
 
-> **Trap, learned the hard way.** TanStack Start reserves `src/client.ts` and `src/server.ts` as its own entry points. A file at `src/client.ts` gets imported _instead of_ Start's hydration entry — every module loads, no error appears, and React never mounts. The Noda client lives at `src/noda/client.ts` for that reason.
+> **Trap, learned the hard way.** TanStack Start reserves `src/client.ts` and `src/server.ts` as its own entry points. A file at `src/client.ts` gets imported _instead of_ Start's hydration entry — every module loads, no error appears, and React never mounts. The Praxem client lives at `src/praxem/client.ts` for that reason.
 
 ---
 

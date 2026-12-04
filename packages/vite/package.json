@@ -1,9 +1,9 @@
 {
   "name": "@praxem/vite",
   "version": "0.1.0",
-  "description": "Vite dev-server plugin: runs a Noda app inside vite dev, mounts its routes and takes the socket upgrade.",
+  "description": "Vite dev-server plugin: runs a Praxem app inside vite dev, mounts its routes and takes the socket upgrade.",
   "keywords": [
-    "noda",
+    "praxem",
     "vite",
     "vite-plugin"
   ],

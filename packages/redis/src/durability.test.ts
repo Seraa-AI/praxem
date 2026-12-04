@@ -4,7 +4,7 @@ import { connect, keyspace, type IoRedis } from './client'
 import { createRedisIdempotencyStore } from './idempotency'
 import { createRedisOutbox } from './outbox'
 
-const url = process.env.NODA_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379'
+const url = process.env.PRAXEM_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379'
 let client: IoRedis
 
 beforeAll(async () => {
@@ -14,7 +14,7 @@ beforeAll(async () => {
 })
 
 afterEach(async () => {
-  const keys = await client.keys('noda:test_durability:*')
+  const keys = await client.keys('praxem:test_durability:*')
   if (keys.length > 0) await client.del(...keys)
 })
 
@@ -31,7 +31,7 @@ const record = (id: string): ProjectionRecord => ({
   createdAt: new Date().toISOString(),
 })
 
-describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis outbox', () => {
+describe.runIf(process.env.PRAXEM_SKIP_REDIS !== '1')('redis outbox', () => {
   const outbox = () => createRedisOutbox(client, { key })
 
   it('returns what is pending, oldest first, and forgets it once delivered', async () => {
@@ -77,7 +77,7 @@ describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis outbox', () => {
   })
 })
 
-describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis idempotency', () => {
+describe.runIf(process.env.PRAXEM_SKIP_REDIS !== '1')('redis idempotency', () => {
   const store = () => createRedisIdempotencyStore(client, { key })
   const begin = (idem: ReturnType<typeof store>, k: string, leaseMs = 60_000) =>
     idem.begin(k, { fingerprint: 'fp', leaseMs })

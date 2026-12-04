@@ -1,11 +1,11 @@
-# Noda
+# Praxem
 
-**AI SDKs solve inference. Noda solves the application around it.**
+**AI SDKs solve inference. Praxem solves the application around it.**
 
-Noda provides the application primitives around AI — actions, resources, threads,
+Praxem provides the application primitives around AI — actions, resources, threads,
 typed parts, realtime projection and typed clients. Bring your own model stack.
 
-Noda does **not** provide models, model routing, prompt APIs, agents, embeddings,
+Praxem does **not** provide models, model routing, prompt APIs, agents, embeddings,
 vector stores or inference providers. It never imports one.
 
 ## The model
@@ -82,7 +82,7 @@ With `REDIS_URL` set the app can run split — a web process that serves and
 enqueues, and a worker that consumes:
 
 ```bash
-NODA_SPLIT=1 pnpm --filter todo-start dev    # serves, consumes nothing
+PRAXEM_SPLIT=1 pnpm --filter todo-start dev    # serves, consumes nothing
 pnpm --filter todo-start worker:dev          # consumes, serves nothing
 pnpm --filter todo-start prove:split         # checks the claim
 ```
@@ -98,7 +98,7 @@ logged a 24.5-second `todos.execute`, and the client saw
 ## What survives a crash
 
 The same app, used as a rig. Each harness stages one crash from the model in
-`docs/ideas/noda-runtime-boundary.md` against a real Redis, a real queue and
+`docs/ideas/praxem-runtime-boundary.md` against a real Redis, a real queue and
 real processes ended with `SIGKILL`, and asserts what the runtime promised.
 
 ```bash
@@ -111,7 +111,7 @@ pnpm --filter todo-start crash:claim         # a death after the claim, before t
 ```
 
 They need `pnpm --filter docker dev` running. What each one measured, and what
-it changed, is written up in `docs/ideas/noda-execution-journal.md`.
+it changed, is written up in `docs/ideas/praxem-execution-journal.md`.
 
 ## What a plugin looks like in practice
 

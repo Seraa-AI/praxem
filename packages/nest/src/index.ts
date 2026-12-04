@@ -1,6 +1,6 @@
 import type { DynamicModule, OnApplicationShutdown, OnModuleInit, Provider } from '@nestjs/common'
 import { HttpAdapterHost } from '@nestjs/core'
-import type { Noda, ProcessRole } from '@praxem/core'
+import type { Praxem, ProcessRole } from '@praxem/core'
 import {
   attachNodeSockets,
   createNodeMiddleware,
@@ -12,20 +12,20 @@ import {
  * Inject the runtime into your own providers:
  *
  * ```ts
- * constructor(@Inject(NODA) private readonly noda: Noda) {}
+ * constructor(@Inject(PRAXEM) private readonly praxem: Praxem) {}
  * ```
  */
-export const NODA = Symbol.for('@praxem/nest:runtime')
+export const PRAXEM = Symbol.for('@praxem/nest:runtime')
 
-export interface NodaModuleOptions {
+export interface PraxemModuleOptions {
   /**
    * The runtime, or a function returning it. A function is called once, when
    * Nest builds the module, and may be async.
    */
-  noda: Noda | (() => Noda | Promise<Noda>)
+  praxem: Praxem | (() => Praxem | Promise<Praxem>)
   /**
-   * Where Noda's routes are served. Pass the same value as
-   * `createNoda({ prefix })`; both default to `'/api'`.
+   * Where Praxem's routes are served. Pass the same value as
+   * `createPraxem({ prefix })`; both default to `'/api'`.
    */
   prefix?: string
   /**
@@ -43,19 +43,19 @@ export interface NodaModuleOptions {
  * closes it on shutdown. Created by a factory, so the package needs no
  * decorators and no `reflect-metadata` of its own.
  */
-class NodaHost implements OnModuleInit, OnApplicationShutdown {
+class PraxemHost implements OnModuleInit, OnApplicationShutdown {
   private sockets: NodeWebSocketAdapter | undefined
 
   constructor(
-    private readonly noda: Noda,
+    private readonly praxem: Praxem,
     private readonly host: HttpAdapterHost,
-    private readonly options: NodaModuleOptions,
+    private readonly options: PraxemModuleOptions,
   ) {}
 
   async onModuleInit(): Promise<void> {
     const role = this.options.role ?? 'combined'
-    if (role === 'combined') await this.noda.startCombined()
-    else if (role === 'server') await this.noda.start()
+    if (role === 'combined') await this.praxem.startCombined()
+    else if (role === 'server') await this.praxem.start()
 
     const adapter = this.host.httpAdapter
     // No HTTP adapter: a standalone application context, such as a worker
@@ -65,49 +65,49 @@ class NodaHost implements OnModuleInit, OnApplicationShutdown {
 
     const prefix = this.options.prefix ?? '/api'
     // Registered on the underlying Express app while Nest initialises: after
-    // its body parser, which Noda copes with, and before its not-found
+    // its body parser, which Praxem copes with, and before its not-found
     // handler, which would otherwise answer first.
-    adapter.use(prefix, createNodeMiddleware(this.noda.handler, { prefix }))
+    adapter.use(prefix, createNodeMiddleware(this.praxem.handler, { prefix }))
 
-    this.sockets = attachNodeSockets(this.noda, this.options.sockets)
+    this.sockets = attachNodeSockets(this.praxem, this.options.sockets)
     this.sockets.attach(adapter.getHttpServer())
   }
 
   async onApplicationShutdown(): Promise<void> {
     this.sockets?.close()
     this.sockets = undefined
-    await this.noda.close()
+    await this.praxem.close()
   }
 }
 
 const HOST = Symbol.for('@praxem/nest:host')
 
 /**
- * Noda in a Nest application (Express platform).
+ * Praxem in a Nest application (Express platform).
  *
  * ```ts
- * @Module({ imports: [NodaModule.forRoot({ noda })] })
+ * @Module({ imports: [PraxemModule.forRoot({ praxem })] })
  * export class AppModule {}
  * ```
  *
  * The routes are served under `prefix`, the socket upgrade is taken on Nest's
  * own HTTP server, and the runtime starts and stops with the module. The
- * runtime is exported as `NODA` for your providers to inject. Global, so it
+ * runtime is exported as `PRAXEM` for your providers to inject. Global, so it
  * is imported once.
  */
-export class NodaModule {
-  static forRoot(options: NodaModuleOptions): DynamicModule {
+export class PraxemModule {
+  static forRoot(options: PraxemModuleOptions): DynamicModule {
     const runtime: Provider = {
-      provide: NODA,
+      provide: PRAXEM,
       useFactory: async () =>
-        typeof options.noda === 'function' ? await options.noda() : options.noda,
+        typeof options.praxem === 'function' ? await options.praxem() : options.praxem,
     }
     const host: Provider = {
       provide: HOST,
-      inject: [NODA, HttpAdapterHost],
-      useFactory: (noda: Noda, adapterHost: HttpAdapterHost) =>
-        new NodaHost(noda, adapterHost, options),
+      inject: [PRAXEM, HttpAdapterHost],
+      useFactory: (praxem: Praxem, adapterHost: HttpAdapterHost) =>
+        new PraxemHost(praxem, adapterHost, options),
     }
-    return { module: NodaModule, global: true, providers: [runtime, host], exports: [NODA] }
+    return { module: PraxemModule, global: true, providers: [runtime, host], exports: [PRAXEM] }
   }
 }
