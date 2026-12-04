@@ -1,6 +1,6 @@
 {
   "name": "@noda/node-ws",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Node hosts for Noda: the /_ai socket upgrade, Connect/Express middleware, and request conversion.",
   "keywords": [
     "noda",

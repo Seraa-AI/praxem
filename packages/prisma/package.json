@@ -1,6 +1,6 @@
 {
   "name": "@noda/prisma",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Prisma for Noda: one transaction per invocation, and an outbox that commits projections and scheduled jobs with your data.",
   "keywords": [
     "noda",

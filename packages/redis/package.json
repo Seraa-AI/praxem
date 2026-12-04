@@ -1,6 +1,6 @@
 {
   "name": "@noda/redis",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Redis-backed storage for Noda: thread log, backplane, outbox and idempotency.",
   "keywords": [
     "noda",
