@@ -1,12 +1,12 @@
 import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
-import type { Noda, ProcessRole } from '@noda/core'
+import type { Noda, ProcessRole } from '@praxem/core'
 import {
   attachNodeSockets,
   createNodeMiddleware,
   type NodeWebSocketAdapter,
   type NodeWebSocketOptions,
-} from '@noda/node-ws'
+} from '@praxem/node-ws'
 import type { Plugin } from 'vite'
 
 export interface NodaViteOptions {
@@ -49,7 +49,7 @@ export interface NodaViteOptions {
  *
  * ```ts
  * // vite.config.ts
- * import { noda } from '@noda/vite'
+ * import { noda } from '@praxem/vite'
  *
  * export default defineConfig({
  *   plugins: [noda({ noda: () => import('./src/server/noda').then((m) => m.noda), mount: '/api' })],
@@ -58,7 +58,7 @@ export interface NodaViteOptions {
  *
  * Development only. In production the same runtime is mounted by whatever
  * server runs the app: `createNodeMiddleware` and `attachNodeSockets` from
- * `@noda/node-ws`, `noda.mount` for a fetch-style server entry, or the Nest
+ * `@praxem/node-ws`, `noda.mount` for a fetch-style server entry, or the Nest
  * module.
  */
 export function noda(options: NodaViteOptions): Plugin {

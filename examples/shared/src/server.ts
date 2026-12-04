@@ -6,7 +6,7 @@ import {
   memoryStorage,
   resourceStore,
   type ResourceStore,
-} from '@noda/core'
+} from '@praxem/core'
 import { z } from 'zod'
 import { NoteSchema, type Note } from './schema.ts'
 
@@ -87,7 +87,7 @@ export function createNotesApp() {
 
 export type NotesApp = ReturnType<typeof createNotesApp>
 
-/** In memory throughout. A deployed app passes `storage: redis(url)` from `@noda/redis`. */
+/** In memory throughout. A deployed app passes `storage: redis(url)` from `@praxem/redis`. */
 export function createNotesNoda() {
   return createNoda({ app: createNotesApp(), storage: memoryStorage(), singleton: false })
 }

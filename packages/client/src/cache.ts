@@ -1,4 +1,4 @@
-import type { CollectionEntryWire, ResourceRefWire, ResourceVersion } from '@noda/protocol'
+import type { CollectionEntryWire, ResourceRefWire, ResourceVersion } from '@praxem/protocol'
 
 /**
  * Normalized entity store (brief §10).

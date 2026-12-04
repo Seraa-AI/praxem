@@ -6,8 +6,8 @@ import {
   type Job as BullJob,
   type ConnectionOptions,
 } from 'bullmq'
-import { defineRunner, inlineRunner, isTerminal, retryAfterOf, spreadIf } from '@noda/core'
-import type { Job, Logger, Runner, RunnerOptionsOf } from '@noda/core'
+import { defineRunner, inlineRunner, isTerminal, retryAfterOf, spreadIf } from '@praxem/core'
+import type { Job, Logger, Runner, RunnerOptionsOf } from '@praxem/core'
 
 /**
  * What this driver accepts beyond what Noda knows about, under the name the
@@ -17,7 +17,7 @@ import type { Job, Logger, Runner, RunnerOptionsOf } from '@noda/core'
  * takes these with `runner: 'background'` and checks them, without any plugin
  * knowing BullMQ exists, and no other runner is offered them.
  */
-declare module '@noda/core' {
+declare module '@praxem/core' {
   interface RunnerOptions {
     background: {
       /** Higher runs sooner. BullMQ's own semantics, unchanged. */

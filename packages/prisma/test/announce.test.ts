@@ -6,7 +6,7 @@ import {
   createRuntime,
   defineApp,
   silentSink,
-} from '@noda/core'
+} from '@praxem/core'
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { prismaOutbox } from '../src/index'
 import { PrismaClient } from './generated/client'

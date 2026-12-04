@@ -17,12 +17,12 @@ packages/node-ws    /_ai upgrade, socket sessions             depends on core, p
 apps/todo-start     reference app on TanStack Start
 ```
 
-Dependencies point one way only: protocol knows nothing, core knows protocol, everything else knows core. That is why `@noda/protocol` can define a topic as an opaque string — it has no idea what a resource is.
+Dependencies point one way only: protocol knows nothing, core knows protocol, everything else knows core. That is why `@praxem/protocol` can define a topic as an opaque string — it has no idea what a resource is.
 
 Two rules explain most of the file layout:
 
 - **Nothing in `packages/` imports a host framework.** No TanStack, no Next, no Express. `node-ws` imports `node:http` types and `ws`; that is the deepest any package reaches.
-- **Nothing in `apps/todo-start/src/todos/` imports transport.** The plugin is the portability test. `grep -r "import" apps/todo-start/src/todos/` should only ever show `@noda/core`, `zod`, and sibling files.
+- **Nothing in `apps/todo-start/src/todos/` imports transport.** The plugin is the portability test. `grep -r "import" apps/todo-start/src/todos/` should only ever show `@praxem/core`, `zod`, and sibling files.
 
 ---
 
@@ -283,7 +283,7 @@ Either way delivery goes through the outbox, at least once, and a failed mutatio
 
 ## 6. Topics, sessions, and replay
 
-**The app owns the vocabulary.** `@noda/protocol` defines `type Topic = string` and nothing else (`protocol/src/topics.ts`). Meaning lives in a `TopicScheme` (`core/src/topics.ts`):
+**The app owns the vocabulary.** `@praxem/protocol` defines `type Topic = string` and nothing else (`protocol/src/topics.ts`). Meaning lives in a `TopicScheme` (`core/src/topics.ts`):
 
 ```ts
 thread(threadId)             → `thread/${threadId}`
@@ -489,7 +489,7 @@ events occurred". A conversation answers "what happened, and why" — which is t
 question anyone reading a thread back actually has, and the only one that
 survives being read months later as evidence.
 
-`ThreadView` in `@noda/react` ships conversational defaults for the builtin
+`ThreadView` in `@praxem/react` ships conversational defaults for the builtin
 parts, so an app gets a readable thread without writing one:
 
 | part       | renders as                                           |
@@ -556,7 +556,7 @@ if (!todo) throw errors.notFound(`No todo with id ${input.todo.id}`) // 404
 
 A code also carries whether repeating the request could help, because a caller
 with a retry budget has to decide that and the code alone was not enough to.
-`retryableForCode` in `@noda/protocol` holds the default — next to
+`retryableForCode` in `@praxem/protocol` holds the default — next to
 `statusForCode`, for the same reason — and a throw site overrides it where the
 code genuinely answers both ways. `conflict` is the only one that does: a request
 key reused for different arguments is refused forever, and one held by a live
@@ -962,7 +962,7 @@ app.use('/api', createNodeMiddleware(noda.handler, { prefix: '/api' }))
 
 The reference app mounts HTTP as an ordinary server route (`src/routes/api.$.tsx`). Its Vite plugin now does one thing only — the WebSocket upgrade — because that is the one part a route file cannot do: an upgrade is negotiated on the server object before any router sees the request.
 
-`@noda/node-ws` also exports `toWebRequest`, `sendWebResponse` and `createNodeMiddleware`, so a host built on Express, Connect, Nest or Fastify converts at the edge instead of hand-rolling the same three details — a stripped mount path, array headers, and a body that has to be consumed before the request is built.
+`@praxem/node-ws` also exports `toWebRequest`, `sendWebResponse` and `createNodeMiddleware`, so a host built on Express, Connect, Nest or Fastify converts at the edge instead of hand-rolling the same three details — a stripped mount path, array headers, and a body that has to be consumed before the request is built.
 
 > **Trap, learned the hard way.** TanStack Start reserves `src/client.ts` and `src/server.ts` as its own entry points. A file at `src/client.ts` gets imported _instead of_ Start's hydration entry — every module loads, no error appears, and React never mounts. The Noda client lives at `src/noda/client.ts` for that reason.
 
@@ -1011,7 +1011,7 @@ Two windows on the list page will show you §5 and §6 working. To see the type 
 ```bash
 # collapse the composed context and watch context.test-d.ts go red
 # packages/core/src/context.ts — change the return to ContextProvider<object>
-pnpm --filter @noda/core typecheck
+pnpm --filter @praxem/core typecheck
 ```
 
 The protocol-level flow — create, execute, disconnect mid-run, replay from cursor, second observer — is scripted end to end and is the fastest way to see every subsystem interact at once.

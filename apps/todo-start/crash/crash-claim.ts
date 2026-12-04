@@ -37,7 +37,7 @@
 import '../src/server/env'
 import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { keyspace } from '@noda/redis'
+import { keyspace } from '@praxem/redis'
 import { Queue } from 'bullmq'
 import Redis from 'ioredis'
 

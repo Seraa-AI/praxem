@@ -1,5 +1,5 @@
-import { createClient, httpTransport, websocketTransport } from '@noda/client'
-import { createNodaHooks, NodaProvider } from '@noda/react'
+import { createClient, httpTransport, websocketTransport } from '@praxem/client'
+import { createNodaHooks, NodaProvider } from '@praxem/react'
 import { useState, type CSSProperties, type FormEvent } from 'react'
 import { NoteSchema } from './schema.ts'
 import type { NotesApp } from './server.ts'

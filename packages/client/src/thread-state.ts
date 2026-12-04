@@ -1,12 +1,12 @@
-import { spreadIf } from '@noda/core'
-import { cursorAtOrBefore } from '@noda/protocol'
+import { spreadIf } from '@praxem/core'
+import { cursorAtOrBefore } from '@praxem/protocol'
 import type {
   Cursor,
   MessagePartWire,
   ThreadEvent,
   ThreadRole,
   ThreadStatusWire,
-} from '@noda/protocol'
+} from '@praxem/protocol'
 
 /**
  * Live view of one thread. Parts are keyed by id, so a progress part that

@@ -1,4 +1,10 @@
-import { definePlugin, errors, threadContext, type ContextProvider, type Service } from '@noda/core'
+import {
+  definePlugin,
+  errors,
+  threadContext,
+  type ContextProvider,
+  type Service,
+} from '@praxem/core'
 import type { PrismaClient } from '../generated/prisma/client'
 import { z } from 'zod'
 import { todoParts } from './parts'

@@ -1,4 +1,4 @@
-import { RuntimeError, type Principal } from '@noda/core'
+import { RuntimeError, type Principal } from '@praxem/core'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Approval, Execution, Incident, Plan } from '../domain/schema'
 import { createDesk } from './app'

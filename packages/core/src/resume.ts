@@ -1,4 +1,4 @@
-import type { Cursor } from '@noda/protocol'
+import type { Cursor } from '@praxem/protocol'
 
 /**
  * What kind of replay a client is about to receive.

@@ -1,6 +1,6 @@
 import type { Server as HttpServer } from 'node:http'
-import type { MountOptions, Noda } from '@noda/core'
-import { attachNodeSockets, type NodeWebSocketOptions } from '@noda/node-ws'
+import type { MountOptions, Noda } from '@praxem/core'
+import { attachNodeSockets, type NodeWebSocketOptions } from '@praxem/node-ws'
 
 /**
  * What srvx hands a plugin: the server being built, which carries the Node
@@ -25,7 +25,7 @@ export interface NodaStartOptions extends MountOptions {
  * ```ts
  * // src/server.ts
  * import handler, { createServerEntry } from '@tanstack/react-start/server-entry'
- * import { nodaStart } from '@noda/tanstack-start'
+ * import { nodaStart } from '@praxem/tanstack-start'
  * import { noda } from './server/noda'
  *
  * export default await nodaStart(noda, createServerEntry({ fetch: handler.fetch }))
@@ -61,7 +61,7 @@ export async function nodaStart<Entry extends object>(
  * server, and creates and starts listening on it before the constructor
  * returns. Attaching one microtask later finds the server, and is still
  * before any connection can arrive. Under srvx's dev loader there is no
- * server at all; in development `@noda/vite` takes the upgrade instead.
+ * server at all; in development `@praxem/vite` takes the upgrade instead.
  */
 export function nodaSockets(noda: Noda, options?: NodeWebSocketOptions): SrvxPlugin {
   return (server) => {

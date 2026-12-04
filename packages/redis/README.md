@@ -1,13 +1,13 @@
-# @noda/redis
+# @praxem/redis
 
 Redis-backed storage for a Noda runtime: the thread log, the cross-process backplane, the projection outbox and idempotency claims.
 
 ```bash
-pnpm add @noda/redis ioredis
+pnpm add @praxem/redis ioredis
 ```
 
 ```ts
-import { redis } from '@noda/redis'
+import { redis } from '@praxem/redis'
 
 createNoda({ app, storage: redis(process.env.REDIS_URL ?? null) })
 ```

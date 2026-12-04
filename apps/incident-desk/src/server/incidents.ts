@@ -1,4 +1,4 @@
-import { definePlugin, errors, resourceStore, threadContext } from '@noda/core'
+import { definePlugin, errors, resourceStore, threadContext } from '@praxem/core'
 import { z } from 'zod'
 import { incidentParts } from '../domain/parts'
 import { IncidentSchema, SeveritySchema, ViewerSchema } from '../domain/schema'

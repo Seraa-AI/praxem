@@ -1,4 +1,4 @@
-import { definePartRenderers } from '@noda/react'
+import { definePartRenderers } from '@praxem/react'
 import type { TodoApp } from '../server/app'
 import { useResource } from '../noda/hooks'
 import { TodoStatusBadge } from './TodoStatusBadge'

@@ -1,13 +1,13 @@
-# @noda/client
+# @praxem/client
 
 A typed client for a Noda app: actions inferred from the app type, a normalized cache keyed by resource identity and version, collections that refetch when the server invalidates them, and live updates over one WebSocket.
 
 ```bash
-pnpm add @noda/client
+pnpm add @praxem/client
 ```
 
 ```ts
-import { createClient, httpTransport, websocketTransport } from '@noda/client'
+import { createClient, httpTransport, websocketTransport } from '@praxem/client'
 import type { App } from './server' // a type-only import: no server code reaches the bundle
 
 const client = createClient<App>({

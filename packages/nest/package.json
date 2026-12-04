@@ -1,5 +1,5 @@
 {
-  "name": "@noda/nest",
+  "name": "@praxem/nest",
   "version": "0.1.0",
   "description": "NestJS module: serves a Noda runtime from a Nest app, with the socket upgrade and lifecycle.",
   "keywords": [
@@ -42,14 +42,14 @@
     "prepack": "cp ../../NOTICE NOTICE"
   },
   "dependencies": {
-    "@noda/core": "workspace:*",
-    "@noda/node-ws": "workspace:*"
+    "@praxem/core": "workspace:*",
+    "@praxem/node-ws": "workspace:*"
   },
   "devDependencies": {
     "@nestjs/common": "^12.6.3",
     "@nestjs/core": "^12.6.3",
     "@nestjs/platform-express": "^12.6.3",
-    "@noda/client": "workspace:*",
+    "@praxem/client": "workspace:*",
     "@types/node": "^22.10.2",
     "@types/ws": "^8.5.13",
     "reflect-metadata": "^0.2.2",

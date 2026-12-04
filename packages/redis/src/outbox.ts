@@ -1,5 +1,5 @@
-import type { Outbox } from '@noda/core'
-import { parseOutboxRecord } from '@noda/core'
+import type { Outbox } from '@praxem/core'
+import { parseOutboxRecord } from '@praxem/core'
 import type { IoRedis } from './client'
 
 /**

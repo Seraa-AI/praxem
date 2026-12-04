@@ -1,7 +1,7 @@
 'use client'
 
-import type { Client } from '@noda/client'
-import type { App } from '@noda/core'
+import type { Client } from '@praxem/client'
+import type { App } from '@praxem/core'
 import { createContext, useContext, useEffect, type ReactNode } from 'react'
 
 const ClientContext = createContext<Client<any> | null>(null)

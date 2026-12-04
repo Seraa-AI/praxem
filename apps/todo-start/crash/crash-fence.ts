@@ -20,8 +20,8 @@
  *     pnpm --filter todo-start crash:fence
  */
 import '../src/server/env'
-import { consoleSink, createNoda, defineApp, definePlugin } from '@noda/core'
-import { redis as redisStorage } from '@noda/redis'
+import { consoleSink, createNoda, defineApp, definePlugin } from '@praxem/core'
+import { redis as redisStorage } from '@praxem/redis'
 import Redis from 'ioredis'
 
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://127.0.0.1:6381'

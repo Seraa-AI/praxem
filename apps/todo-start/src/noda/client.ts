@@ -1,4 +1,4 @@
-import { createClient, httpTransport, websocketTransport } from '@noda/client'
+import { createClient, httpTransport, websocketTransport } from '@praxem/client'
 import { todoParts } from '../todos/parts'
 import { TodoSchema } from '../todos/schema'
 import type { TodoApp } from '../server/app'

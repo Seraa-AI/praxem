@@ -4,9 +4,9 @@ import {
   suppliedEntries,
   type ResourceStore,
   type StoreFactory,
-} from '@noda/core'
+} from '@praxem/core'
 import type { PrismaClient, Todo as TodoRow } from '../generated/prisma/client'
-import type { Service } from '@noda/core'
+import type { Service } from '@praxem/core'
 import { TodoSchema } from './schema'
 import type { Todo, TodoStatus } from './schema'
 

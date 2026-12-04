@@ -1,10 +1,10 @@
-# @noda/prisma
+# @praxem/prisma
 
 Noda on Prisma: one transaction per invocation, and an outbox in your database, so an action's
 projections and the jobs it schedules commit with its writes and roll back with them.
 
 ```bash
-pnpm add @noda/prisma @noda/core
+pnpm add @praxem/prisma @praxem/core
 ```
 
 ## 1. Add the outbox model
@@ -24,7 +24,7 @@ The same text is exported as `NODA_OUTBOX_MODEL`. Migrate as you migrate everyth
 ## 2. Give the runtime both
 
 ```ts
-import { prismaOutbox, prismaTransactions } from '@noda/prisma'
+import { prismaOutbox, prismaTransactions } from '@praxem/prisma'
 
 createNoda({
   app,

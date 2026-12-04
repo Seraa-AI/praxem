@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createLogger, silentSink } from '@noda/core'
+import { createLogger, silentSink } from '@praxem/core'
 import { connect } from './client'
 import { redis } from './index'
 

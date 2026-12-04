@@ -1,5 +1,5 @@
 {
-  "name": "@noda/prisma",
+  "name": "@praxem/prisma",
   "version": "0.1.0",
   "description": "Prisma for Noda: one transaction per invocation, and an outbox that commits projections and scheduled jobs with your data.",
   "keywords": [
@@ -43,7 +43,7 @@
     "prepack": "cp ../../NOTICE NOTICE"
   },
   "dependencies": {
-    "@noda/core": "workspace:*"
+    "@praxem/core": "workspace:*"
   },
   "devDependencies": {
     "@prisma/adapter-pg": "^7.10.0",

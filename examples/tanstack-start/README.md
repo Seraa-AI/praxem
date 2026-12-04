@@ -15,7 +15,7 @@ Four small files carry the integration:
 | `src/server/noda.ts`   | the runtime, one per process                                   |
 | `src/routes/api.$.tsx` | serves Noda's HTTP routes as a Start server route              |
 | `src/server.ts`        | `nodaStart`: opens the runtime and serves `/_ai` in production |
-| `vite.config.ts`       | `@noda/vite`: serves `/_ai` in development                     |
+| `vite.config.ts`       | `@praxem/vite`: serves `/_ai` in development                   |
 
 Start's server entry is fetch-style and never sees a WebSocket upgrade, so without `nodaStart` a
 deployed app serves the API and no socket. `nodaStart` adds a srvx plugin to the entry's default

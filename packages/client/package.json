@@ -1,5 +1,5 @@
 {
-  "name": "@noda/client",
+  "name": "@praxem/client",
   "version": "0.1.0",
   "description": "Transport-neutral Noda client: normalized cache, topics, thread state.",
   "keywords": [
@@ -43,8 +43,8 @@
     "prepack": "cp ../../NOTICE NOTICE"
   },
   "dependencies": {
-    "@noda/core": "workspace:*",
-    "@noda/protocol": "workspace:*"
+    "@praxem/core": "workspace:*",
+    "@praxem/protocol": "workspace:*"
   },
   "devDependencies": {
     "tsup": "^8.5.0",

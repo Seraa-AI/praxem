@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { definePart } from '@noda/core'
-import type { ServerFrame } from '@noda/protocol'
+import { definePart } from '@praxem/core'
+import type { ServerFrame } from '@praxem/protocol'
 import { createClient } from './client'
 import type { HttpTransport, RealtimeTransport } from './transport'
 

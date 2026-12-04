@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { errors, type ResourceStore } from '@noda/core'
+import { errors, type ResourceStore } from '@praxem/core'
 import type { Approval, Execution, Incident, Plan, Severity } from '../domain/schema'
 
 /**

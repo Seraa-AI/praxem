@@ -1,4 +1,4 @@
-import { createNoda, defineApp, definePlugin, memoryStorage, silentSink } from '@noda/core'
+import { createNoda, defineApp, definePlugin, memoryStorage, silentSink } from '@praxem/core'
 import { serve, type Server } from 'srvx'
 import { afterEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'

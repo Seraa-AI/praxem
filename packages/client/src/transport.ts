@@ -1,7 +1,7 @@
-import type { ActionManifestEntry, ResourceEnvelope, WireChange } from '@noda/core'
-import { spreadIf } from '@noda/core'
-import type { ClientFrame, ServerFrame, Topic, WireError } from '@noda/protocol'
-import { PROTOCOL_VERSION, SOCKET_CLOSE, decodeServerFrame, encodeFrame } from '@noda/protocol'
+import type { ActionManifestEntry, ResourceEnvelope, WireChange } from '@praxem/core'
+import { spreadIf } from '@praxem/core'
+import type { ClientFrame, ServerFrame, Topic, WireError } from '@praxem/protocol'
+import { PROTOCOL_VERSION, SOCKET_CLOSE, decodeServerFrame, encodeFrame } from '@praxem/protocol'
 
 /** HTTP carries canonical reads and ordinary action calls (brief §11). */
 export interface HttpTransport {

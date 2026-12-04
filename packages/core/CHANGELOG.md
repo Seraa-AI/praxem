@@ -1,4 +1,4 @@
-# @noda/core
+# @praxem/core
 
 ## 0.1.0
 
@@ -13,7 +13,7 @@
 - 42d4fad: Action guards, and a surface on every invocation.
 
   - **`guards`** on `defineApp`, `definePlugin` and each action: predicates `({ principal, invocation, action, plugin }) => boolean | Promise<boolean>`, checked app, then plugin, then action. `invoke` checks them before the input is validated and before a request key is claimed. Return `false` to refuse with `forbidden`, or throw a `RuntimeError` to refuse with your own message. Anything else a guard throws is concealed as `action_failed`. The app's and plugin's guards also cover `list` and `resolve`.
-  - **`Principal` is meant to be widened** with declaration merging (`declare module '@noda/core' { interface Principal { … } }`), so guards can read user kinds, roles and capabilities with their types checked.
+  - **`Principal` is meant to be widened** with declaration merging (`declare module '@praxem/core' { interface Principal { … } }`), so guards can read user kinds, roles and capabilities with their types checked.
   - **`runtime.can(principal, actionId, { surface })`** answers from the same guards without running anything.
   - **`InvocationMeta.surface`** is `'ui' | 'agent'`. `InvokeOptions.surface` sets it and defaults to `'ui'`. Tool calls run as `'agent'`, nested invocations inherit their caller's surface, and a scheduled job keeps the surface it was scheduled from (`Job.surface`).
   - **`runtime.projectExtensions(principal, { surface })`** publishes only the entries for actions, resources and plugins the caller can reach.
@@ -52,7 +52,7 @@
   - **The HTTP response** carries the same entries in its `changes`. The client that made the call updates its list from the action's return value, with no read.
   - **The client** (`NormalizedCache.mergeCollection`) appends entries through the version-guarded projection path and removes leavers. It reads again instead when a further page is unread or a read is already owed. It moves the list's revision, so a read that left before the change cannot put the old membership back.
   - **Fix:** a store's `update` now works out which lists a record left before writing it. A store that updates an object in place used to report no move, so the list a record left was never told.
-  - **New in `@noda/protocol`:** the `collection.changed` server frame and `CollectionEntryWire`.
+  - **New in `@praxem/protocol`:** the `collection.changed` server frame and `CollectionEntryWire`.
 
 - 6ff03f3: App-declared topics are authorized on join, and a topic nobody declared is refused.
 
@@ -76,7 +76,7 @@
   - A server half is stored outside the payload entries, so `extension.get`, `projectExtensions` and serialization never see it.
   - `registerExtensions` is now generic rather than taking `ExtensionAttachment<any>[]`.
 
-- dc2fc86: First published release. Actions, resources, threads and typed parts in `@noda/core`; the wire contract in `@noda/protocol`; a typed client with a normalized, version-guarded cache in `@noda/client` and its React bindings in `@noda/react`; Node socket handling in `@noda/node-ws`; and Redis storage — thread log, backplane, outbox and idempotency claims — in `@noda/redis`.
+- dc2fc86: First published release. Actions, resources, threads and typed parts in `@praxem/core`; the wire contract in `@praxem/protocol`; a typed client with a normalized, version-guarded cache in `@praxem/client` and its React bindings in `@praxem/react`; Node socket handling in `@praxem/node-ws`; and Redis storage — thread log, backplane, outbox and idempotency claims — in `@praxem/redis`.
 - e9172f0: `ctx.invoke` now runs the nested call in its caller's transaction, instead of opening its own. An
   invocation is one transaction however many actions it calls: a nested write rolls back with its
   caller, and its projections and jobs are delivered once, after the outer commit. On Prisma this
@@ -127,7 +127,7 @@
   - **`Session.revalidate(principal?)`** re-runs the join check for every topic a socket holds, optionally as an updated identity. It waits for joins still in flight first. Each topic now refused is unsubscribed and the client is sent a `forbidden` error naming it. A check that cannot answer refuses.
   - **`attachNodeSockets({ validateSession, revalidateEveryMs })`**: the host's policy, asked on a timer (default one minute) and on demand. `false` ends the socket (4401) after telling the client. A principal carries on as that identity. `true` carries on. `adapter.revalidate({ orgId?, userId? })` re-checks this process's matching sockets.
   - **`runtime.revalidateSessions({ orgId?, userId? })`** broadcasts a `sessions.revalidate` control message, so every process re-checks its matching sockets.
-  - **`@noda/client`** forgets what it held for a topic it is refused: the record (without a tombstone, so it can return if access does), the list (back to unread) or the thread.
+  - **`@praxem/client`** forgets what it held for a topic it is refused: the record (without a tombstone, so it can return if access does), the list (back to unread) or the thread.
   - **Breaking:** `TopicScheme` gains `sessionControl()`. `ControlMessage` gains `sessions.revalidate`. `isControlMessage` and `isClientBound` are the one place that decides what a session may forward, replacing a check that only knew `thread.cancel`.
 
 - 9e98593: A write between a read and a subscription is no longer missed.
@@ -158,11 +158,11 @@
 
 - 455f8e6: Frames are checked on the wire, and every buffer has a ceiling.
 
-  - **`@noda/protocol`:** `decodeClientFrame` and `decodeServerFrame` now validate structure and return a typed frame instead of casting. They throw `FrameError` (`code: 'bad_request'`), whose message names the problem without echoing the input. Client frames are refused above `MAX_CLIENT_FRAME_BYTES` (1 MiB) before parsing, and their strings and part lists are length-bounded. `isClientFrame`, `isServerFrame`, `clientFrameProblem` and `serverFrameProblem` are exported.
+  - **`@praxem/protocol`:** `decodeClientFrame` and `decodeServerFrame` now validate structure and return a typed frame instead of casting. They throw `FrameError` (`code: 'bad_request'`), whose message names the problem without echoing the input. Client frames are refused above `MAX_CLIENT_FRAME_BYTES` (1 MiB) before parsing, and their strings and part lists are length-bounded. `isClientFrame`, `isServerFrame`, `clientFrameProblem` and `serverFrameProblem` are exported.
   - **Breaking:** a new `ErrorCode`, `'overloaded'` (HTTP 503, retryable), for a peer that is not keeping up. Exhaustive switches over `ErrorCode` need a case for it.
-  - **`@noda/core`:** a session holds at most `maxHeldFrames` (default 10,000) live frames while a join replays. Past that, the join is refused with `overloaded` and `SessionOptions.overloaded` is called, so the transport can drop the connection.
-  - **`@noda/node-ws`:** `maxFrameBytes` (enforced as the socket's `maxPayload`, close 1009), `maxBufferedBytes` (default 8 MiB of unsent data before the client is dropped with 1013), and `maxHeldFrames`. A malformed frame is answered with `bad_request` and the reason, rather than reported as a server fault.
-  - **`@noda/client`:** `websocketTransport` drops a malformed server frame and reports it through `onError` instead of throwing in the socket's event handler. It also caps its outbound queue at `maxPendingFrames` (default 1,000): `send` throws once that many frames are waiting for the socket.
+  - **`@praxem/core`:** a session holds at most `maxHeldFrames` (default 10,000) live frames while a join replays. Past that, the join is refused with `overloaded` and `SessionOptions.overloaded` is called, so the transport can drop the connection.
+  - **`@praxem/node-ws`:** `maxFrameBytes` (enforced as the socket's `maxPayload`, close 1009), `maxBufferedBytes` (default 8 MiB of unsent data before the client is dropped with 1013), and `maxHeldFrames`. A malformed frame is answered with `bad_request` and the reason, rather than reported as a server fault.
+  - **`@praxem/client`:** `websocketTransport` drops a malformed server frame and reports it through `onError` instead of throwing in the socket's event handler. It also caps its outbound queue at `maxPendingFrames` (default 1,000): `send` throws once that many frames are waiting for the socket.
 
 ### Patch Changes
 
@@ -194,7 +194,7 @@
 
   `definePlugin` keeps a plugin's literal id when it is written inline in `defineApp({ plugins: [...] })`; it was widened to `string`, which turned every action id into `${string}.key` and untyped `client.actions.<plugin>.<action>`.
 
-- 3200d6e: Packages resolve correct type declarations for both `import` and `require` consumers, and export `./package.json`. A consumer emitting declarations can export their own `defineApp(...)` result (the store type is now the named `BoundResourceStore`). `@noda/redis` takes `ioredis` 5 or 6 as a peer dependency and accepts either major's client; `redisOptions` no longer passes `replyMapping`, because the stores parse RESP2 replies.
+- 3200d6e: Packages resolve correct type declarations for both `import` and `require` consumers, and export `./package.json`. A consumer emitting declarations can export their own `defineApp(...)` result (the store type is now the named `BoundResourceStore`). `@praxem/redis` takes `ioredis` 5 or 6 as a peer dependency and accepts either major's client; `redisOptions` no longer passes `replyMapping`, because the stores parse RESP2 replies.
 - ffe9666: Typed plugin extensions. `definePluginExtension({ id, schema, targets?, public?, requiresHost? })` declares namespaced metadata that can be attached to a plugin, an action or a resource through their new `extensions` slot, validated against its Standard Schema (synchronously in `definePlugin`, or in `noda.start()` for an async schema), and read back typed with `extension.get(target)` / `extension.require(target)`. `projectExtensions(app, { include })` publishes only the fields each extension selects as `public`; `createNoda({ extensionHosts })` declares which `requiresHost` extensions a process can honour. Existing plugins are unaffected.
 - 7c17088: Recovery after a failure reports what actually happened.
 
@@ -211,4 +211,4 @@
 - Updated dependencies [82caa0d]
 - Updated dependencies [3200d6e]
 - Updated dependencies [455f8e6]
-  - @noda/protocol@0.1.0
+  - @praxem/protocol@0.1.0

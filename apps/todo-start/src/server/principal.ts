@@ -1,4 +1,4 @@
-import type { Principal } from '@noda/core'
+import type { Principal } from '@praxem/core'
 
 /**
  * Minimal principal for the spike — a real app resolves this through a session

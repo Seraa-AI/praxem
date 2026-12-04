@@ -3,7 +3,7 @@
  *
  * Before this there were six hooks — `onWarning` on the runtime, three
  * different `onError` shapes on the projection worker, the lifecycle and the
- * HTTP surface, plus one each in `@noda/redis` and `@noda/node-ws` — and nine
+ * HTTP surface, plus one each in `@praxem/redis` and `@praxem/node-ws` — and nine
  * console prefixes between them. Every message was a finished sentence, so the
  * only thing a deployment could do with one was print it or match it with a
  * regular expression.

@@ -1,6 +1,6 @@
 import { anthropic } from '@ai-sdk/anthropic'
 import { streamText } from 'ai'
-import { createContextProvider } from '@noda/core'
+import { createContextProvider } from '@praxem/core'
 import type { ExecutionChunk, TodoInference } from '../todos/inference'
 import type { Todo } from '../todos/schema'
 

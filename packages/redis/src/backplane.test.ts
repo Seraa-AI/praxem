@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
-import type { ServerFrame } from '@noda/protocol'
-import type { BackplaneMessage } from '@noda/core'
+import type { ServerFrame } from '@praxem/protocol'
+import type { BackplaneMessage } from '@praxem/core'
 import { createRedisBackplane } from './backplane'
 import { connect, keyspace, type IoRedis } from './client'
 

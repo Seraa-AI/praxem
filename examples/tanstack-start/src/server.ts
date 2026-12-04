@@ -1,5 +1,5 @@
 import handler, { createServerEntry } from '@tanstack/react-start/server-entry'
-import { nodaStart } from '@noda/tanstack-start'
+import { nodaStart } from '@praxem/tanstack-start'
 import { noda } from './server/noda'
 
 // Opens the runtime, closes it on SIGTERM/SIGINT, and adds the srvx plugin

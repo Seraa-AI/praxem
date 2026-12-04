@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { SOCKET_CLOSE, encodeFrame } from '@noda/protocol'
-import type { ClientFrame, ServerFrame } from '@noda/protocol'
+import { SOCKET_CLOSE, encodeFrame } from '@praxem/protocol'
+import type { ClientFrame, ServerFrame } from '@praxem/protocol'
 import { websocketTransport } from './transport'
 import type { WebSocketLike } from './transport'
 

@@ -4,7 +4,7 @@ description: A plugin, an app, a server and a client, in two files.
 ---
 
 ```bash
-pnpm add @noda/core @noda/redis @noda/client @noda/react zod ioredis
+pnpm add @praxem/core @praxem/redis @praxem/client @praxem/react zod ioredis
 ```
 
 Any [Standard Schema](https://standardschema.dev) validator works; these examples use zod.
@@ -22,8 +22,8 @@ import {
   defineResource,
   resourceStore,
   type ResourceStore,
-} from '@noda/core'
-import { redis } from '@noda/redis'
+} from '@praxem/core'
+import { redis } from '@praxem/redis'
 import { z } from 'zod'
 
 export const TodoSchema = z.object({
@@ -88,7 +88,7 @@ export const noda = createNoda({ app, storage: redis(process.env.REDIS_URL ?? nu
 
 // Mount `noda.routes.GET` / `noda.routes.POST` under `/api` in your framework,
 // and attach the socket upgrade to your Node server:
-//   attachNodeSockets(noda).attach(server)   // from @noda/node-ws
+//   attachNodeSockets(noda).attach(server)   // from @praxem/node-ws
 ```
 
 `null` storage is in memory and says so at boot; a URL is Redis. There is no third state where half
@@ -97,8 +97,8 @@ of it is durable.
 ## The client
 
 ```tsx title="client.tsx"
-import { createClient, httpTransport, websocketTransport } from '@noda/client'
-import { createNodaHooks, NodaProvider } from '@noda/react'
+import { createClient, httpTransport, websocketTransport } from '@praxem/client'
+import { createNodaHooks, NodaProvider } from '@praxem/react'
 import { TodoSchema, type App } from './server'
 
 export const client = createClient<App>({

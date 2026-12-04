@@ -1,4 +1,4 @@
-import type { ProcessRole } from '@noda/core'
+import type { ProcessRole } from '@praxem/core'
 
 /**
  * What this deployment's web process is, decided once.

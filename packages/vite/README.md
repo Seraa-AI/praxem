@@ -1,4 +1,4 @@
-# @noda/vite
+# @praxem/vite
 
 Run a Noda app inside `vite dev`: the runtime starts and stops with the dev server, its HTTP routes
 can be mounted on it, and the WebSocket upgrade for `/_ai` is taken from the same server Vite's hot
@@ -6,7 +6,7 @@ reload uses.
 
 ```ts
 // vite.config.ts
-import { noda } from '@noda/vite'
+import { noda } from '@praxem/vite'
 import { defineConfig } from 'vite'
 
 export default defineConfig({
@@ -42,5 +42,5 @@ plugins: [noda({ noda }), tanstackStart(), viteReact()]
 | `onStart` |              | Runs after the runtime starts, before the first request                 |
 | `sockets` |              | Passed to `attachNodeSockets`: path, frame limits, session revalidation |
 
-Development only. In production, mount the same runtime with `@noda/node-ws` (`createNodeMiddleware`
-and `attachNodeSockets`), `noda.mount` for a fetch-style server entry, or `@noda/nest`.
+Development only. In production, mount the same runtime with `@praxem/node-ws` (`createNodeMiddleware`
+and `attachNodeSockets`), `noda.mount` for a fetch-style server entry, or `@praxem/nest`.

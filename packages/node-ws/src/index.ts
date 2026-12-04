@@ -5,8 +5,8 @@ export type { NodaExpress, NodaExpressOptions } from './express'
 
 import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
-import type { Noda, Principal } from '@noda/core'
-import { createSession, toWireError } from '@noda/core'
+import type { Noda, Principal } from '@praxem/core'
+import { createSession, toWireError } from '@praxem/core'
 import {
   FrameError,
   MAX_CLIENT_FRAME_BYTES,
@@ -18,7 +18,7 @@ import {
   HANDSHAKE,
   type ClientFrame,
   type ServerFrame,
-} from '@noda/protocol'
+} from '@praxem/protocol'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { toWebRequest } from './http'
 

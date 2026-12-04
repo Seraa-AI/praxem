@@ -14,18 +14,18 @@ export const noda = createNoda({ app, storage: redis(process.env.REDIS_URL ?? nu
 
 | Host                   | Package             | HTTP routes              | Socket upgrade         |
 | ---------------------- | ------------------- | ------------------------ | ---------------------- |
-| `vite dev`             | `@noda/vite`        | `mount`, or a framework  | yes                    |
-| Express, Connect       | `@noda/node-ws`     | `nodaExpress` middleware | `attach(server)`       |
-| NestJS (Express)       | `@noda/nest`        | under `prefix`           | on Nest's server       |
-| TanStack Start         | `@noda/vite` in dev | a server route           | dev only; see below    |
-| Any Node `http.Server` | `@noda/node-ws`     | `createNodeMiddleware`   | `attachNodeSockets`    |
+| `vite dev`             | `@praxem/vite`        | `mount`, or a framework  | yes                    |
+| Express, Connect       | `@praxem/node-ws`     | `nodaExpress` middleware | `attach(server)`       |
+| NestJS (Express)       | `@praxem/nest`        | under `prefix`           | on Nest's server       |
+| TanStack Start         | `@praxem/vite` in dev | a server route           | dev only; see below    |
+| Any Node `http.Server` | `@praxem/node-ws`     | `createNodeMiddleware`   | `attachNodeSockets`    |
 | Fetch servers          | none                | `noda.handler`           | the host's own upgrade |
 
 ## Vite
 
 ```ts
 // vite.config.ts
-import { noda } from '@noda/vite'
+import { noda } from '@praxem/vite'
 
 export default defineConfig({
   plugins: [
@@ -45,7 +45,7 @@ same runtime with one of the hosts below.
 
 ```ts
 import express from 'express'
-import { nodaExpress } from '@noda/node-ws'
+import { nodaExpress } from '@praxem/node-ws'
 import { noda } from './noda'
 
 const app = express()
@@ -65,7 +65,7 @@ shape take it too.
 
 ```ts
 import { Module } from '@nestjs/common'
-import { NodaModule } from '@noda/nest'
+import { NodaModule } from '@praxem/nest'
 import { noda } from './noda'
 
 @Module({ imports: [NodaModule.forRoot({ noda })] })
@@ -104,12 +104,12 @@ export const Route = createFileRoute('/api/$')({
 ```
 
 A route never sees a WebSocket upgrade, and neither does Start's fetch-style server entry. So the
-socket is taken by `nodaStart` in production and by `@noda/vite` in development:
+socket is taken by `nodaStart` in production and by `@praxem/vite` in development:
 
 ```ts
 // src/server.ts
 import handler, { createServerEntry } from '@tanstack/react-start/server-entry'
-import { nodaStart } from '@noda/tanstack-start'
+import { nodaStart } from '@praxem/tanstack-start'
 
 export default await nodaStart(noda, createServerEntry({ fetch: handler.fetch }))
 ```
@@ -137,7 +137,7 @@ The two pieces every adapter above is made of:
 
 ```ts
 import { createServer } from 'node:http'
-import { attachNodeSockets, createNodeMiddleware } from '@noda/node-ws'
+import { attachNodeSockets, createNodeMiddleware } from '@praxem/node-ws'
 
 const server = createServer(createNodeMiddleware(noda.handler, { prefix: '/api' }))
 attachNodeSockets(noda).attach(server)

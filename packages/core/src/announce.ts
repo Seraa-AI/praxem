@@ -1,4 +1,4 @@
-import type { ResourceRefWire } from '@noda/protocol'
+import type { ResourceRefWire } from '@praxem/protocol'
 import type { ProjectionRecord } from './outbox'
 import { spreadIf } from './optional'
 import type { SessionMatch } from './resource'

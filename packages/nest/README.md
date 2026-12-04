@@ -1,16 +1,16 @@
-# @noda/nest
+# @praxem/nest
 
 Serve a Noda runtime from a NestJS application: its routes under a prefix, its WebSocket upgrade on
 Nest's HTTP server, and its lifecycle tied to the module's.
 
 ```bash
-pnpm add @noda/nest @noda/core
+pnpm add @praxem/nest @praxem/core
 ```
 
 ```ts
 // app.module.ts
 import { Module } from '@nestjs/common'
-import { NodaModule } from '@noda/nest'
+import { NodaModule } from '@praxem/nest'
 import { noda } from './noda' // createNoda({ app, storage, ... })
 
 @Module({ imports: [NodaModule.forRoot({ noda })] })
@@ -28,8 +28,8 @@ the same guards as every other caller:
 
 ```ts
 import { Inject, Injectable } from '@nestjs/common'
-import { NODA } from '@noda/nest'
-import { createCaller, type Noda, type Principal } from '@noda/core'
+import { NODA } from '@praxem/nest'
+import { createCaller, type Noda, type Principal } from '@praxem/core'
 import type { App } from './app'
 
 @Injectable()

@@ -1,4 +1,4 @@
-import { definePart } from '@noda/core'
+import { definePart } from '@praxem/core'
 import { z } from 'zod'
 
 /**

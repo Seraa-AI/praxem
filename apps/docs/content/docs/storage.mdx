@@ -4,7 +4,7 @@ description: In memory for development, Redis when it has to survive a restart o
 ---
 
 ```ts
-import { redis } from '@noda/redis'
+import { redis } from '@praxem/redis'
 
 createNoda({ app, storage: redis(process.env.REDIS_URL ?? null) })
 ```

@@ -1,7 +1,7 @@
 'use client'
 
-import type { App, BuiltinParts, PartDataOf } from '@noda/core'
-import type { MessagePartWire } from '@noda/protocol'
+import type { App, BuiltinParts, PartDataOf } from '@praxem/core'
+import type { MessagePartWire } from '@praxem/protocol'
 import type { ComponentType, ReactNode } from 'react'
 
 type PartsOf<A> = A extends App<any> ? A['_types']['parts'] : never

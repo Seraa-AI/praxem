@@ -1,8 +1,8 @@
 import { Controller, Get, Inject, Injectable, Module } from '@nestjs/common'
 import { createNotesNoda } from '@noda-examples/notes/server'
 import type { NotesApp } from '@noda-examples/notes/server'
-import { createCaller, type Noda } from '@noda/core'
-import { NODA, NodaModule } from '@noda/nest'
+import { createCaller, type Noda } from '@praxem/core'
+import { NODA, NodaModule } from '@praxem/nest'
 
 // Injection tokens are named with @Inject throughout. tsx and vitest compile
 // with esbuild, which does not emit the decorator metadata Nest would

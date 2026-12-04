@@ -2,7 +2,7 @@
  * Type-level acceptance for `createNodaHooks().useCollection`. Checked by
  * `tsc --noEmit`; each negative is a `@ts-expect-error`.
  */
-import { defineAction, defineApp, definePlugin, defineResource } from '@noda/core'
+import { defineAction, defineApp, definePlugin, defineResource } from '@praxem/core'
 import { z } from 'zod'
 import { createNodaHooks } from './create-hooks'
 

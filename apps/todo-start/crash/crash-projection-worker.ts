@@ -7,9 +7,9 @@
  * scenario is about. Everything else is the real thing.
  */
 import '../src/server/env'
-import { consoleSink, createNoda, defineApp, definePlugin, resourceStore } from '@noda/core'
-import type { Backplane, ResourceStore, StoreFactory } from '@noda/core'
-import { redis as redisStorage } from '@noda/redis'
+import { consoleSink, createNoda, defineApp, definePlugin, resourceStore } from '@praxem/core'
+import type { Backplane, ResourceStore, StoreFactory } from '@praxem/core'
+import { redis as redisStorage } from '@praxem/redis'
 import { z } from 'zod'
 import Redis from 'ioredis'
 

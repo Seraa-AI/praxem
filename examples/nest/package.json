@@ -15,8 +15,8 @@
     "@nestjs/core": "^12.6.3",
     "@nestjs/platform-express": "^12.6.3",
     "@noda-examples/notes": "workspace:*",
-    "@noda/core": "workspace:*",
-    "@noda/nest": "workspace:*",
+    "@praxem/core": "workspace:*",
+    "@praxem/nest": "workspace:*",
     "express": "^5.1.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
@@ -24,7 +24,7 @@
     "rxjs": "^7.8.2"
   },
   "devDependencies": {
-    "@noda/client": "workspace:*",
+    "@praxem/client": "workspace:*",
     "@types/express": "^5.0.3",
     "@types/node": "^22.10.2",
     "@types/react": "^19.2.0",

@@ -1,7 +1,7 @@
 {
-  "name": "@noda/react",
+  "name": "@praxem/react",
   "version": "0.1.0",
-  "description": "React bindings for @noda/client.",
+  "description": "React bindings for @praxem/client.",
   "keywords": [
     "noda",
     "react",
@@ -42,9 +42,9 @@
     "prepack": "cp ../../NOTICE NOTICE"
   },
   "dependencies": {
-    "@noda/client": "workspace:*",
-    "@noda/core": "workspace:*",
-    "@noda/protocol": "workspace:*"
+    "@praxem/client": "workspace:*",
+    "@praxem/core": "workspace:*",
+    "@praxem/protocol": "workspace:*"
   },
   "devDependencies": {
     "@testing-library/react": "^16.3.3",

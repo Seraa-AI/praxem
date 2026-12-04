@@ -26,7 +26,7 @@
  * pending -> running -> completed.
  */
 import './src/server/env'
-import { createClient, httpTransport, websocketTransport } from '@noda/client'
+import { createClient, httpTransport, websocketTransport } from '@praxem/client'
 import { todoParts } from './src/todos/parts'
 import { TodoSchema } from './src/todos/schema'
 import type { TodoApp } from './src/server/app'

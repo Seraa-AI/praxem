@@ -1,4 +1,4 @@
-import type { App } from '@noda/core'
+import type { App } from '@praxem/core'
 import { expect, it } from 'vitest'
 import { createClient } from './client'
 import type { ActionResponse, HttpTransport } from './transport'

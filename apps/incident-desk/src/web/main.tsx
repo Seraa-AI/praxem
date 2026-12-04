@@ -1,4 +1,4 @@
-import { NodaProvider } from '@noda/react'
+import { NodaProvider } from '@praxem/react'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'

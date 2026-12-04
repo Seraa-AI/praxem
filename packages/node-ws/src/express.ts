@@ -1,5 +1,5 @@
 import type { Server as HttpServer } from 'node:http'
-import type { Noda } from '@noda/core'
+import type { Noda } from '@praxem/core'
 import { createNodeMiddleware } from './http'
 import { attachNodeSockets, type NodeWebSocketAdapter, type NodeWebSocketOptions } from './index'
 

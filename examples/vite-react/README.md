@@ -1,6 +1,6 @@
 # Vite + React
 
-The smallest host: no server of your own. `@noda/vite` runs the Noda app inside `vite dev`, serves
+The smallest host: no server of your own. `@praxem/vite` runs the Noda app inside `vite dev`, serves
 its routes under `/api` and takes the `/_ai` socket.
 
 ```sh

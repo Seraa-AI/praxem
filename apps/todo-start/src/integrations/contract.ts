@@ -1,4 +1,4 @@
-import { definePluginExtension, serverBinding } from '@noda/core'
+import { definePluginExtension, serverBinding } from '@praxem/core'
 import { z } from 'zod'
 
 /**

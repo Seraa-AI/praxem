@@ -1,6 +1,6 @@
-import { cursorAtOrBefore } from '@noda/protocol'
+import { cursorAtOrBefore } from '@praxem/protocol'
 import { spreadIf } from './optional'
-import type { ClientFrame, ResumeMode, ServerFrame, Topic } from '@noda/protocol'
+import type { ClientFrame, ResumeMode, ServerFrame, Topic } from '@praxem/protocol'
 import { selectResume } from './resume'
 import type { Subscription } from './backplane'
 import { isClientBound } from './backplane'
@@ -10,7 +10,7 @@ import type { ThreadRuntime } from './thread-runtime'
 
 /**
  * One socket per client, many logical topics multiplexed over it (brief §12).
- * This class holds all of that logic transport-free: `@noda/node-ws` supplies a
+ * This class holds all of that logic transport-free: `@praxem/node-ws` supplies a
  * `send` function and feeds it raw frames, and any other host can do the same.
  */
 export interface SessionOptions {

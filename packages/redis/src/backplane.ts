@@ -1,5 +1,5 @@
-import type { ServerFrame, Topic } from '@noda/protocol'
-import type { Backplane, Subscription } from '@noda/core'
+import type { ServerFrame, Topic } from '@praxem/protocol'
+import type { Backplane, Subscription } from '@praxem/core'
 import type { IoRedis } from './client'
 
 /**

@@ -15,7 +15,7 @@ import {
   type OutboxRecord,
   type Runner,
   type TransactionRunner,
-} from '@noda/core'
+} from '@praxem/core'
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { NODA_OUTBOX_MODEL, prismaOutbox, prismaTransactions } from '../src/index'

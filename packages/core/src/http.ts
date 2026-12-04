@@ -1,5 +1,5 @@
-import { statusForCode } from '@noda/protocol'
-import type { CollectionEntryWire } from '@noda/protocol'
+import { statusForCode } from '@praxem/protocol'
+import type { CollectionEntryWire } from '@praxem/protocol'
 import { spreadIf } from './optional'
 import type { Principal } from './context'
 import type { Runtime } from './runtime'

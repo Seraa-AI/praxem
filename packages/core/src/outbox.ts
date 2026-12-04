@@ -1,4 +1,4 @@
-import type { Topic } from '@noda/protocol'
+import type { Topic } from '@praxem/protocol'
 import type { BackplaneMessage } from './backplane'
 import { unrefIfPossible } from './timers'
 import type { Backplane } from './backplane'

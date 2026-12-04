@@ -6,7 +6,7 @@
  * request is resolved with `channel`; the host adds it when it invokes on a
  * person's behalf.
  */
-declare module '@noda/core' {
+declare module '@praxem/core' {
   interface Principal {
     channel?: 'host'
   }

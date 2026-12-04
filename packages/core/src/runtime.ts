@@ -1,4 +1,4 @@
-import { retryableForCode } from '@noda/protocol'
+import { retryableForCode } from '@praxem/protocol'
 import type {
   CollectionEntryWire,
   ErrorCode,
@@ -6,7 +6,7 @@ import type {
   ThreadEvent,
   Topic,
   WireError,
-} from '@noda/protocol'
+} from '@praxem/protocol'
 import { spreadIf } from './optional'
 import type { Action, ActionEffect } from './action'
 import type { Resource, ResourceListInput, ResourceListResult, SessionMatch } from './resource'

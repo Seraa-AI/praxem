@@ -6,10 +6,10 @@ import type {
   OptimisticView,
   RealtimeStatus,
   ThreadHandle,
-} from '@noda/client'
-import { ClientResetError, emptyThreadState } from '@noda/client'
-import type { ActionInputOf, ActionOutputOf, App, ResourceEntity } from '@noda/core'
-import type { OutboundMessage } from '@noda/protocol'
+} from '@praxem/client'
+import { ClientResetError, emptyThreadState } from '@praxem/client'
+import type { ActionInputOf, ActionOutputOf, App, ResourceEntity } from '@praxem/core'
+import type { OutboundMessage } from '@praxem/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useNodaClient } from './provider'
 import { shallowEqual, useSelected, type Equality } from './select'

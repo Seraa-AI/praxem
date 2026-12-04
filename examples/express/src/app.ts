@@ -1,5 +1,5 @@
-import type { Noda } from '@noda/core'
-import { nodaExpress } from '@noda/node-ws'
+import type { Noda } from '@praxem/core'
+import { nodaExpress } from '@praxem/node-ws'
 import express from 'express'
 
 /**

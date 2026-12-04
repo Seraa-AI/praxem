@@ -10,8 +10,8 @@ import {
   silentSink,
   type Session,
   type ThreadStore,
-} from '@noda/core'
-import type { ServerFrame, ThreadEvent } from '@noda/protocol'
+} from '@praxem/core'
+import type { ServerFrame, ThreadEvent } from '@praxem/protocol'
 import { createClient } from './client'
 import type { HttpTransport, RealtimeStatus, RealtimeTransport } from './transport'
 

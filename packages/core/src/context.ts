@@ -12,7 +12,7 @@ import type { ToolDescriptor, ToolsOptions } from './tools'
  * Minimal here and widened by the application, the way `JobOptions` is:
  *
  * ```ts
- * declare module '@noda/core' {
+ * declare module '@praxem/core' {
  *   interface Principal {
  *     kind: 'member' | 'party' | 'support'
  *     capabilities: readonly string[]

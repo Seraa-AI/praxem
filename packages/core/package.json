@@ -1,5 +1,5 @@
 {
-  "name": "@noda/core",
+  "name": "@praxem/core",
   "version": "0.1.0",
   "description": "Noda runtime: plugins, resources, actions, parts, threads and projections.",
   "keywords": [
@@ -44,7 +44,7 @@
     "prepack": "cp ../../NOTICE NOTICE"
   },
   "dependencies": {
-    "@noda/protocol": "workspace:*",
+    "@praxem/protocol": "workspace:*",
     "@standard-schema/spec": "^1.0.0"
   },
   "devDependencies": {

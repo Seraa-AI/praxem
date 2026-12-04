@@ -1,8 +1,8 @@
 // Before anything reads `process.env` — see the file for why this is an
 // import for effect rather than a call.
 import './env'
-import { defineApp, scope, type Middleware } from '@noda/core'
-import { RuntimeError } from '@noda/core'
+import { defineApp, scope, type Middleware } from '@praxem/core'
+import { RuntimeError } from '@praxem/core'
 import { sessionPlugin } from '../session/plugin'
 import { createTodosPlugin } from '../todos/plugin'
 import {

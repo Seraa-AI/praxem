@@ -1,4 +1,4 @@
-import { createNoda, defineApp, inlineRunner, memoryStorage } from '@noda/core'
+import { createNoda, defineApp, inlineRunner, memoryStorage } from '@praxem/core'
 import { createDeskDb, type DeskDb } from './db'
 import { principalFor } from './directory'
 import { createIncidentsPlugin } from './incidents'
@@ -29,7 +29,7 @@ export function createDeskApp(options: DeskOptions = {}) {
     ],
     principal: principalFor,
     // In this process, on a timer. A deployment with a separate worker swaps
-    // this for `@noda/redis`'s runner; the actions do not change.
+    // this for `@praxem/redis`'s runner; the actions do not change.
     runners: { background: inlineRunner() },
   })
   return { app, db, provider }
@@ -39,7 +39,7 @@ export type DeskApp = ReturnType<typeof createDeskApp>['app']
 
 /**
  * In memory throughout: threads, projections and idempotency as well as the
- * data. Swap `memoryStorage()` for `redis(url)` from `@noda/redis` and the runtime
+ * data. Swap `memoryStorage()` for `redis(url)` from `@praxem/redis` and the runtime
  * spans processes; the tables in `db.ts` would need a database to follow it.
  */
 export function createDesk(options: DeskOptions = {}) {

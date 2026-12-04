@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { compareCursors } from '@noda/protocol'
+import { compareCursors } from '@praxem/protocol'
 import { connect, keyspace, type IoRedis } from './client'
 import { createRedisThreadStore } from './thread-store'
 

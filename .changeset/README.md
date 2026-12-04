@@ -6,10 +6,10 @@ needs to know — what changed, and what to do about it if anything. That text
 becomes the changelog entry, so write it for someone upgrading, not for the
 reviewer.
 
-All six `@noda/*` packages are versioned in lockstep (`fixed` in `config.json`):
+All six `@praxem/*` packages are versioned in lockstep (`fixed` in `config.json`):
 they ship together and depend on each other at exact versions, so a consumer
-should never have to work out which `@noda/client` goes with which
-`@noda/core`.
+should never have to work out which `@praxem/client` goes with which
+`@praxem/core`.
 
 A PR that changes no package — docs, CI, the reference app — is labelled
 `no-release` instead.

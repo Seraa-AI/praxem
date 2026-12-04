@@ -1,4 +1,4 @@
-# @noda/react
+# @praxem/react
 
 ## 0.1.0
 
@@ -17,7 +17,7 @@
   a typed `useCan(actionId)` from `createNodaHooks`. The guard-filtered manifest is read once per
   principal and forgotten on `reset()`. `HttpTransport` gains an optional `manifest()`, which
   `httpTransport` implements.
-- dc2fc86: First published release. Actions, resources, threads and typed parts in `@noda/core`; the wire contract in `@noda/protocol`; a typed client with a normalized, version-guarded cache in `@noda/client` and its React bindings in `@noda/react`; Node socket handling in `@noda/node-ws`; and Redis storage — thread log, backplane, outbox and idempotency claims — in `@noda/redis`.
+- dc2fc86: First published release. Actions, resources, threads and typed parts in `@praxem/core`; the wire contract in `@praxem/protocol`; a typed client with a normalized, version-guarded cache in `@praxem/client` and its React bindings in `@praxem/react`; Node socket handling in `@praxem/node-ws`; and Redis storage — thread log, backplane, outbox and idempotency claims — in `@praxem/redis`.
 - e67366d: Optimistic updates. Pass `optimistic` to an action call — `client.actions.todos.complete(input, { optimistic })` or `useAction(...).run(input, { optimistic })` — with a function that predicts the action's effect on cached records: `view.update(type, id, (current) => next)` or `view.remove(type, id)`, typed by resource. The prediction is an overlay over the canonical record and is removed when the call settles, after the server's changes on success, so nothing flickers back. `cache.isOptimistic(ref)` says whether a record is showing a prediction. Optimistic creation is not supported.
 
   `definePlugin` keeps a plugin's literal id when it is written inline in `defineApp({ plugins: [...] })`; it was widened to `string`, which turned every action id into `${string}.key` and untyped `client.actions.<plugin>.<action>`.
@@ -31,7 +31,7 @@
 
 ### Patch Changes
 
-- 3200d6e: Packages resolve correct type declarations for both `import` and `require` consumers, and export `./package.json`. A consumer emitting declarations can export their own `defineApp(...)` result (the store type is now the named `BoundResourceStore`). `@noda/redis` takes `ioredis` 5 or 6 as a peer dependency and accepts either major's client; `redisOptions` no longer passes `replyMapping`, because the stores parse RESP2 replies.
+- 3200d6e: Packages resolve correct type declarations for both `import` and `require` consumers, and export `./package.json`. A consumer emitting declarations can export their own `defineApp(...)` result (the store type is now the named `BoundResourceStore`). `@praxem/redis` takes `ioredis` 5 or 6 as a peer dependency and accepts either major's client; `redisOptions` no longer passes `replyMapping`, because the stores parse RESP2 replies.
 - 2a026c9: A response that crosses `client.reset()` is neither written to the cache nor returned to the caller,
   for discovery (`resources.list`, `resources.resolve`) as well as action calls. Discovery used to
   write it, so the previous principal's record reappeared in the emptied cache; an action call used to
@@ -74,6 +74,6 @@
 - Updated dependencies [77fa0d5]
 - Updated dependencies [bc3eec9]
 - Updated dependencies [455f8e6]
-  - @noda/core@0.1.0
-  - @noda/client@0.1.0
-  - @noda/protocol@0.1.0
+  - @praxem/core@0.1.0
+  - @praxem/client@0.1.0
+  - @praxem/protocol@0.1.0

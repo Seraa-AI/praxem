@@ -1,5 +1,5 @@
-import { memoryStorage, type Logger, type Storage } from '@noda/core'
-import { spreadIf } from '@noda/core'
+import { memoryStorage, type Logger, type Storage } from '@praxem/core'
+import { spreadIf } from '@praxem/core'
 import { connect, keyspace, type ConnectionOptions, type IoRedis, type RedisClient } from './client'
 import { createRedisBackplane } from './backplane'
 import { createRedisIdempotencyStore } from './idempotency'
