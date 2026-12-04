@@ -112,6 +112,27 @@ describe('Process roles', () => {
     await noda.close()
   })
 
+  it('rejects a failed mount with the startup error itself', async () => {
+    // Startup rolls back through close(), which detaches mount's signal
+    // handlers before mount's own catch runs. A Redis that cannot be reached
+    // must surface as that, not as a TypeError from the second detach.
+    const noda = runtimeFor(
+      defineApp({
+        plugins: [],
+        runners: {
+          background: {
+            ...recordingRunner([]),
+            onStart: () => {
+              throw new Error('connect ECONNREFUSED 127.0.0.1:6379')
+            },
+          },
+        },
+      }),
+    )
+
+    await expect(noda.mount({ tag: 'host' }, { signals: [] })).rejects.toThrow(/ECONNREFUSED/)
+  })
+
   it('rejects a second entry point that asks one runtime to change roles', async () => {
     const noda = runtimeFor(defineApp({ plugins: [], runners: { background: inlineRunner() } }))
 

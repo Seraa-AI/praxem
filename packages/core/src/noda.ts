@@ -754,7 +754,8 @@ export function createNoda(options: NodaOptions): Noda {
           : noda.startCombined(mountOptions))
         return host
       } catch (error) {
-        detachMountedSignals()
+        // A failed start has already run close(), which detached these.
+        detachMountedSignals?.()
         detachMountedSignals = undefined
         throw error
       }
