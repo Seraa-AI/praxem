@@ -1,6 +1,6 @@
 {
   "name": "@noda/protocol",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Wire frames, codecs and error codes for the Noda runtime.",
   "keywords": [
     "noda",

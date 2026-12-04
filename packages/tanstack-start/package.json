@@ -1,6 +1,6 @@
 {
   "name": "@noda/tanstack-start",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "TanStack Start host: the API route handlers, and a production server entry that serves the Noda socket.",
   "keywords": [
     "noda",

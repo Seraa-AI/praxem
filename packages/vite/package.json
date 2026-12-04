@@ -1,6 +1,6 @@
 {
   "name": "@noda/vite",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Vite dev-server plugin: runs a Noda app inside vite dev, mounts its routes and takes the socket upgrade.",
   "keywords": [
     "noda",

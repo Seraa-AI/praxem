@@ -1,0 +1,38 @@
+# @noda/protocol
+
+## 0.1.0
+
+### Minor Changes
+
+- d44758e: A list can be sent the entries that joined and left, instead of being told to read again.
+
+  - **`resourceStore(…, { mergeable(name) })`** marks lists whose membership is the same for everyone allowed to watch them. A create, move or delete on such a list produces a `collection.changed` frame carrying the records that joined and the refs that left, instead of `collection.invalidated`. Only use it for a scoped name whose `collections.canWatch` admits just the people who share it, because the frame carries the record to every watcher.
+  - **The HTTP response** carries the same entries in its `changes`. The client that made the call updates its list from the action's return value, with no read.
+  - **The client** (`NormalizedCache.mergeCollection`) appends entries through the version-guarded projection path and removes leavers. It reads again instead when a further page is unread or a read is already owed. It moves the list's revision, so a read that left before the change cannot put the old membership back.
+  - **Fix:** a store's `update` now works out which lists a record left before writing it. A store that updates an object in place used to report no move, so the list a record left was never told.
+  - **New in `@noda/protocol`:** the `collection.changed` server frame and `CollectionEntryWire`.
+
+- dc2fc86: First published release. Actions, resources, threads and typed parts in `@noda/core`; the wire contract in `@noda/protocol`; a typed client with a normalized, version-guarded cache in `@noda/client` and its React bindings in `@noda/react`; Node socket handling in `@noda/node-ws`; and Redis storage — thread log, backplane, outbox and idempotency claims — in `@noda/redis`.
+- 82caa0d: A socket now opens with `hello`. The client sends the protocol version and an optional `token`, and
+  the server answers `welcome` before it reads anything else.
+
+  - **Bearer tokens on sockets.** `websocketTransport(url, { token })` sends a credential the
+    browser cannot put on an upgrade. The server hands it to your principal resolver as
+    `Authorization: Bearer`, so one resolver covers HTTP and the socket.
+  - **Refusals end the retrying.** A refused principal closes with 4403 and an unsupported version
+    with 4426. The client then stops as `unauthorized` or `incompatible` instead of reconnecting
+    forever, and `reconnect()` tries again. The close codes are exported as `SOCKET_CLOSE`.
+  - **Fixed: early frames were lost.** Frames a client sent while its principal was still
+    resolving were silently dropped. They are now held and read in order.
+
+- 455f8e6: Frames are checked on the wire, and every buffer has a ceiling.
+
+  - **`@noda/protocol`:** `decodeClientFrame` and `decodeServerFrame` now validate structure and return a typed frame instead of casting. They throw `FrameError` (`code: 'bad_request'`), whose message names the problem without echoing the input. Client frames are refused above `MAX_CLIENT_FRAME_BYTES` (1 MiB) before parsing, and their strings and part lists are length-bounded. `isClientFrame`, `isServerFrame`, `clientFrameProblem` and `serverFrameProblem` are exported.
+  - **Breaking:** a new `ErrorCode`, `'overloaded'` (HTTP 503, retryable), for a peer that is not keeping up. Exhaustive switches over `ErrorCode` need a case for it.
+  - **`@noda/core`:** a session holds at most `maxHeldFrames` (default 10,000) live frames while a join replays. Past that, the join is refused with `overloaded` and `SessionOptions.overloaded` is called, so the transport can drop the connection.
+  - **`@noda/node-ws`:** `maxFrameBytes` (enforced as the socket's `maxPayload`, close 1009), `maxBufferedBytes` (default 8 MiB of unsent data before the client is dropped with 1013), and `maxHeldFrames`. A malformed frame is answered with `bad_request` and the reason, rather than reported as a server fault.
+  - **`@noda/client`:** `websocketTransport` drops a malformed server frame and reports it through `onError` instead of throwing in the socket's event handler. It also caps its outbound queue at `maxPendingFrames` (default 1,000): `send` throws once that many frames are waiting for the socket.
+
+### Patch Changes
+
+- 3200d6e: Packages resolve correct type declarations for both `import` and `require` consumers, and export `./package.json`. A consumer emitting declarations can export their own `defineApp(...)` result (the store type is now the named `BoundResourceStore`). `@noda/redis` takes `ioredis` 5 or 6 as a peer dependency and accepts either major's client; `redisOptions` no longer passes `replyMapping`, because the stores parse RESP2 replies.

@@ -1,0 +1,214 @@
+# @noda/core
+
+## 0.1.0
+
+### Minor Changes
+
+- 88eb05f: A resource whose records decide who may see others, such as a share, a grant or a membership, can
+  be declared `grantsAccess`. An action that writes one re-checks live sockets. The re-check is
+  recorded with the change, in the same transaction on a transactional outbox, so a revoked grant and
+  the sockets relying on it are dropped together. A function narrows the re-check to whom the record
+  concerns. A deletion, which carries no record, re-checks every socket. `ProjectionRecord.frame` can
+  now carry the control message as well as a client frame.
+- 42d4fad: Action guards, and a surface on every invocation.
+
+  - **`guards`** on `defineApp`, `definePlugin` and each action: predicates `({ principal, invocation, action, plugin }) => boolean | Promise<boolean>`, checked app, then plugin, then action. `invoke` checks them before the input is validated and before a request key is claimed. Return `false` to refuse with `forbidden`, or throw a `RuntimeError` to refuse with your own message. Anything else a guard throws is concealed as `action_failed`. The app's and plugin's guards also cover `list` and `resolve`.
+  - **`Principal` is meant to be widened** with declaration merging (`declare module '@noda/core' { interface Principal { … } }`), so guards can read user kinds, roles and capabilities with their types checked.
+  - **`runtime.can(principal, actionId, { surface })`** answers from the same guards without running anything.
+  - **`InvocationMeta.surface`** is `'ui' | 'agent'`. `InvokeOptions.surface` sets it and defaults to `'ui'`. Tool calls run as `'agent'`, nested invocations inherit their caller's surface, and a scheduled job keeps the surface it was scheduled from (`Job.surface`).
+  - **`runtime.projectExtensions(principal, { surface })`** publishes only the entries for actions, resources and plugins the caller can reach.
+  - **Breaking:** `runtime.manifest(principal, { surface })` now takes the caller and resolves to only the actions their guards admit. `GET /actions` resolves the principal and serves the filtered list.
+  - **Breaking:** `runtime.tools()` and `ctx.tools()` now return a promise and leave out tools the guards refuse to the `'agent'` surface. Change `tools: ctx.tools()` to `tools: await ctx.tools()`.
+
+- 8fbb036: A process past its capacity refuses work deliberately instead of slowing down for everyone.
+
+  - **HTTP:** `createHttpHandler({ maxInFlight })` and `createNoda({ maxInFlight })` (default `DEFAULT_MAX_IN_FLIGHT`, 1,024). Past it, a request is answered at once with 503 `overloaded`, `retryable: true`, `retryAfterMs` and a `Retry-After` header, before its body is read or its principal resolved. `Infinity` turns it off.
+  - **Sockets:** `SessionOptions.maxFramesInFlight` and `attachNodeSockets({ maxFramesInFlight })` (default 256 per connection). Past it, a frame is refused with an `overloaded` error naming it, and its topic when it has one, rather than queued.
+  - **Why it matters:** an unbounded process accepts everything and slows until callers time out, and a timed-out mutation is one the caller cannot tell happened. A refusal is cheap, says when to come back, and leaves nothing ambiguous.
+
+- 809f396: `runtime.announce(changes, { tx? })` tells watchers about changes no action wrote: a code path that
+  hasn't moved to an action yet, a script, an import. Each change goes out as an invalidation, and
+  with `tx` on a transactional outbox only if that write commits. `announcements(changes)` builds the
+  same outbox records for a process that writes the database without running Noda, such as a
+  collaboration server, to append in its own transaction.
+- c07e715: `announcements` and `runtime.announce` take `{ revalidate: { orgId?, userId? } }`, which re-checks
+  the live sockets it matches (`{}` matches every socket). A write that grants or revokes access
+  outside any action records the re-check in its own transaction, just as an action writing a
+  `grantsAccess` record does.
+- 4f27368: A job or a nested call that writes into a thread now meets the same rules as a message. It is
+  authorized by the thread's `participate` policy before its first event (creating the thread as its
+  own principal if it is new), takes the thread's turn lease and carries it on every write, and stops
+  if the lease is lost; a nested call into the thread its own turn holds carries that lease. Before,
+  both wrote straight to the log: into another organization's thread, or while another process held
+  the turn.
+
+  Reading tightens to match. A thread with no definition is readable within its own organization, not
+  by everyone, and a log with no thread record (which background writes used to leave) is readable by
+  nobody. `turnLeaseMs` and `turnWaitMs` are now runtime options too.
+
+- d44758e: A list can be sent the entries that joined and left, instead of being told to read again.
+
+  - **`resourceStore(…, { mergeable(name) })`** marks lists whose membership is the same for everyone allowed to watch them. A create, move or delete on such a list produces a `collection.changed` frame carrying the records that joined and the refs that left, instead of `collection.invalidated`. Only use it for a scoped name whose `collections.canWatch` admits just the people who share it, because the frame carries the record to every watcher.
+  - **The HTTP response** carries the same entries in its `changes`. The client that made the call updates its list from the action's return value, with no read.
+  - **The client** (`NormalizedCache.mergeCollection`) appends entries through the version-guarded projection path and removes leavers. It reads again instead when a further page is unread or a read is already owed. It moves the list's revision, so a read that left before the change cannot put the old membership back.
+  - **Fix:** a store's `update` now works out which lists a record left before writing it. A store that updates an object in place used to report no move, so the list a record left was never told.
+  - **New in `@noda/protocol`:** the `collection.changed` server frame and `CollectionEntryWire`.
+
+- 6ff03f3: App-declared topics are authorized on join, and a topic nobody declared is refused.
+
+  - **`defineTopic` takes `parse` and `access`.** `parse(topic)` is the inverse of `key`: the params a topic string names, or `undefined` when it is not this topic. A topic without params returns whether the string is its own. `access({ principal, params })` decides who may join, with the params already validated against the topic's schema.
+  - **Breaking:** `canObserve` used to admit any topic that was not a thread. A topic that no definition claims is now refused, as is a claimed topic that declares no `access`. The server can still publish to any topic. A policy that throws a `forbidden` or `unauthorized` `RuntimeError` reads as a refusal; anything else it throws propagates as a fault.
+
+- b6306a9: Extension host adapters. An `ExtensionHost` passed to `createNoda({ extensionHosts })` can now bind its extension's behaviour through hooks the runtime already has:
+
+  - **`guards`** are checked before the app's on every invocation and discovery read, and also answer `can`, `tools`, `manifest` and `projectExtensions`. They can refuse a call, never admit one another guard refused.
+  - **`middleware`** wraps inside the deployment's middleware and outside the app's.
+  - **`onStart` / `onStop`** start after every plugin and stop before them, and roll back like any other hook.
+  - **`roles`** limits those hooks to some process roles, so a watcher can run only where work is consumed.
+
+  Hosts apply in extension-id order, whatever order they are listed in. `RuntimeOptions.guards` carries host guards for callers of `createRuntime`.
+
+- ae4aace: Extension server halves: per-plugin server-only behaviour, kept apart from metadata.
+
+  - `definePluginExtension({ server: serverBinding<T>() })` declares the type of an extension's server half. Only plugin-targeted extensions may declare one.
+  - An attachment passes its own: `integration(payload, { server: (services) => T })`. The factory's parameter annotation joins the plugin's required services, so `defineApp` refuses an app that does not open them.
+  - `binding.of(plugin, runtime)` builds it on first read and caches it per services object. It returns `undefined` for a plugin attached without one.
+  - A server half is stored outside the payload entries, so `extension.get`, `projectExtensions` and serialization never see it.
+  - `registerExtensions` is now generic rather than taking `ExtensionAttachment<any>[]`.
+
+- dc2fc86: First published release. Actions, resources, threads and typed parts in `@noda/core`; the wire contract in `@noda/protocol`; a typed client with a normalized, version-guarded cache in `@noda/client` and its React bindings in `@noda/react`; Node socket handling in `@noda/node-ws`; and Redis storage — thread log, backplane, outbox and idempotency claims — in `@noda/redis`.
+- e9172f0: `ctx.invoke` now runs the nested call in its caller's transaction, instead of opening its own. An
+  invocation is one transaction however many actions it calls: a nested write rolls back with its
+  caller, and its projections and jobs are delivered once, after the outer commit. On Prisma this
+  also stops a nested call holding a second connection, which could deadlock against its caller.
+
+  If a nested call fails, its caller's invocation fails too, even when the caller catches the error.
+  Its partial writes are in the shared transaction and cannot be undone on their own.
+
+- d9d0e8e: A long thread is replayed a page at a time.
+
+  - **`ThreadStore.readFrom(threadId, cursor?, limit?)`** takes a limit. A store that ignores it is slower, not wrong: the replay asks again from the last cursor until a page comes back short. The memory and Redis stores honour it (`XRANGE … COUNT`).
+  - **The session replays in pages of 1,000**, yielding between pages and stopping if the socket closes. Reading a thread whole held all of it for every join: a 100,000-event thread was about 99 MB of peak heap per joiner on Redis, now about 53 MB, with no page held after it is sent.
+  - **The memory store finds a cursor by binary search** rather than filtering the whole log, so paging does not make a replay quadratic.
+
+- d181d24: A resource can be declared `perViewer`: its `resolve` computes fields from who is asking, or leaves
+  out what they may not see. Such a record is never broadcast. A change to it reaches watchers as
+  `resource.invalidated`, and reaches the action's caller as an `invalidated` change. The action's
+  output isn't lifted into the cache, and a list entry that would carry it becomes a list
+  invalidation. Each client reads it again as itself. `WireChange` gains the `invalidated` kind, and
+  the client marks the record stale when it sees one.
+- f27e8d7: A plugin can declare `version` (a whole number, default 1). Every job records the version of its
+  action's plugin as `pluginVersion`. A process running an older version refuses such a job with a
+  retryable `conflict` and `retryAfterMs`, instead of reading work it predates, so after a rollback or
+  during a rolling deploy the job waits for a process that understands it. A job recorded before
+  versions existed counts as version 1.
+- 52a6d90: Options per runner. An app declares each runner's own options in `RunnerOptions`, under the name it
+  has in `runners`. `ctx.schedule` then takes them only with that runner named:
+  `{ runner: 'background', priority: 1 }` type-checks, and `{ runner: 'durable', priority: 1 }`,
+  `{ priority: 1 }` or an undeclared runner name don't. A driver reads its own options typed with
+  `defineRunner<Value, RunnerOptionsOf<'background'>>`. `JobOptions` remains for options every runner
+  accepts. While no `RunnerOptions` are declared, nothing changes.
+- dfc71bb: A job an action schedules with `ctx.schedule` is queued only once the action commits, and dropped if
+  it rolls back. Previously a failed commit left the job queued for state that never existed. The id
+  `ctx.schedule` returns inside an action is now the job's key: the caller's `key`, or one derived
+  from the request, the same on every retry of it. A queue failure after the commit is logged as
+  `schedule.enqueue-failed` rather than failing a call whose writes landed.
+- a060313: `createCaller<App>(runtime, principal, { surface? })` lets server code call actions with the same
+  tree a client has: `caller.actions.notes.create(input)`, or `caller.actions['notes.create']`, typed
+  by the app. It's for code that isn't an action, such as a socket gateway, a queue processor or an
+  agent's tools. Each call meets the same guards, validation and transaction as any other, and
+  `surface: 'agent'` applies agent-only guards.
+
+  Fixed in the client: awaiting a plugin's node, `await client.actions.notes`, called `notes.then` as
+  an action and never settled. The client's action tree is now built without a type assertion.
+
+- ea5c114: Live sockets can be re-checked after access changes.
+
+  - **`Session.revalidate(principal?)`** re-runs the join check for every topic a socket holds, optionally as an updated identity. It waits for joins still in flight first. Each topic now refused is unsubscribed and the client is sent a `forbidden` error naming it. A check that cannot answer refuses.
+  - **`attachNodeSockets({ validateSession, revalidateEveryMs })`**: the host's policy, asked on a timer (default one minute) and on demand. `false` ends the socket (4401) after telling the client. A principal carries on as that identity. `true` carries on. `adapter.revalidate({ orgId?, userId? })` re-checks this process's matching sockets.
+  - **`runtime.revalidateSessions({ orgId?, userId? })`** broadcasts a `sessions.revalidate` control message, so every process re-checks its matching sockets.
+  - **`@noda/client`** forgets what it held for a topic it is refused: the record (without a tombstone, so it can return if access does), the list (back to unread) or the thread.
+  - **Breaking:** `TopicScheme` gains `sessionControl()`. `ControlMessage` gains `sessions.revalidate`. `isControlMessage` and `isClientBound` are the one place that decides what a session may forward, replacing a check that only knew `thread.cancel`.
+
+- 9e98593: A write between a read and a subscription is no longer missed.
+
+  - **A resource join sends the record's current value** (`resource.updated`, read as the joiner) before `topic.ready`, inside the same buffered boundary threads use. A write that landed after the client's HTTP read and before its subscription now arrives, instead of being missed until the next change. The client's version guard orders it against live frames that raced the join.
+  - **A list read waits for its topic's join to be acknowledged** when a join is in flight: subscribe, then read. It proceeds as soon as the join is acknowledged, refused, or its socket closes, and in any case within three seconds. With no join in flight it does not wait at all.
+  - `TopicManager.whenJoined(topic)` and `settle(topic?)` are new.
+
+- 77fa0d5: Resource and collection topics are authorized on join, as thread topics already were.
+
+  - **Resource topics:** a socket may join `resource/<type>/<id>` only if `runtime.resolve` would return that record to it. That covers the plugin's and app's guards, middleware, the store's scoping and `canRead`. Unknown or missing records, and types without `resolve`, are refused.
+  - **Collection topics:** a socket may join `collection/<name>` only if a resource type owns the name (`${type}.list`, or `collections.owns(name)`), that type's guards admit a `list`, and `collections.canWatch` agrees for a name it declared. A name no resource owns is refused.
+  - **`canRead(entity, ctx)`** on a resource is new. It filters `list` and `resolve` results as well as topic joins, so HTTP and realtime give the same answer.
+  - **Breaking:** a client watching a collection whose name no resource owns is now refused. Declare it with `collections: { owns }` on the resource whose store invalidates it. Records of a type without `resolve` can no longer be watched.
+  - **Breaking:** `TopicScheme` gains `resourceOf(topic)` and `collectionOf(topic)`. A custom scheme must implement both, so that joins can be classified.
+  - App-declared topics are not covered yet; see `TODO.md`.
+
+- bc3eec9: The outbox can join the invocation's transaction. `Outbox.append(records, tx)` takes the handle,
+  and an outbox that declares `transactional: true` writes inside it, so an action's projections and
+  the jobs it scheduled commit with its writes and roll back with them. The dispatcher (the projection
+  worker) now hands job records to their runners under the key they were scheduled with, so a job
+  enqueued twice after a crash is one job. Outboxes that cannot join (memory, Redis) keep the previous
+  behaviour: intent recorded after the fact, jobs queued after the commit.
+
+  New: `OutboxRecord`, `JobRecord`, `isJobRecord`, `parseOutboxRecord` for adapters, and
+  `createMemoryTransactionalOutbox()` for tests and in-memory apps. The Redis outbox parses stored
+  records with `parseOutboxRecord` instead of casting them.
+
+- 455f8e6: Frames are checked on the wire, and every buffer has a ceiling.
+
+  - **`@noda/protocol`:** `decodeClientFrame` and `decodeServerFrame` now validate structure and return a typed frame instead of casting. They throw `FrameError` (`code: 'bad_request'`), whose message names the problem without echoing the input. Client frames are refused above `MAX_CLIENT_FRAME_BYTES` (1 MiB) before parsing, and their strings and part lists are length-bounded. `isClientFrame`, `isServerFrame`, `clientFrameProblem` and `serverFrameProblem` are exported.
+  - **Breaking:** a new `ErrorCode`, `'overloaded'` (HTTP 503, retryable), for a peer that is not keeping up. Exhaustive switches over `ErrorCode` need a case for it.
+  - **`@noda/core`:** a session holds at most `maxHeldFrames` (default 10,000) live frames while a join replays. Past that, the join is refused with `overloaded` and `SessionOptions.overloaded` is called, so the transport can drop the connection.
+  - **`@noda/node-ws`:** `maxFrameBytes` (enforced as the socket's `maxPayload`, close 1009), `maxBufferedBytes` (default 8 MiB of unsent data before the client is dropped with 1013), and `maxHeldFrames`. A malformed frame is answered with `bad_request` and the reason, rather than reported as a server fault.
+  - **`@noda/client`:** `websocketTransport` drops a malformed server frame and reports it through `onError` instead of throwing in the socket's event handler. It also caps its outbound queue at `maxPendingFrames` (default 1,000): `send` throws once that many frames are waiting for the socket.
+
+### Patch Changes
+
+- 6bd14f6: Request keys are claimed under an unambiguous, versioned identity. The claim key joined org, user,
+  action and request key with colons, so principals whose ids contain a colon could share a key (org
+  `a:b` with user `c`, org `a` with user `b:c`), and a principal without a user shared one with a
+  user named `-`; the second was handed the first's retained outcome. Outcomes retained under the old
+  keys are not consulted after upgrading: a request retried across the upgrade runs again, and the
+  old entries expire with the store's TTL.
+- 13c1249: Delivering a burst of projections no longer holds the event loop, and draining a large backlog is no longer quadratic.
+
+  - **The projection drain yields between passes.** Over the in-memory backplane, each pass resolves without awaiting real I/O, so back-to-back passes held the event loop while a burst fanned out: up to 2 s for 1,000 sockets. No timer, socket read or other request ran in that time. The drain now yields before each follow-up pass, and the worst block measured fell from 799 ms to 34 ms, and from 1,967 ms to 218 ms.
+  - **The memory outbox's `pending(limit)` stops at the limit** instead of copying every record, so a backlog of n records no longer makes each pass O(n).
+
+- aa82ce6: Documentation now says what Noda guarantees, and its stale claims are fixed.
+
+  - A new **guarantees** page on the docs site lists each promise, its condition, and where it stops: invocations and transactions, request keys, projection and delivery, live views, authorization, external effects and overload. It is honest about the gaps. Projection intent is not atomic with the data, a Redis idempotency outcome can outlive a failed commit if the process dies, exactly-once external effects are never promised, and there is no producer backpressure or payload versioning yet.
+  - The README said projection defaults to `on-commit`; it defaults to `on-success`. Its status listed authorization, the session contract, frame validation and optimistic writes as missing; all four exist. `docs/internals.md` said the same about the default and that there was no outbox. The `Outbox` comment claimed the Redis outbox commits with the domain write; it does not.
+  - The getting-started example now runs as written, with an in-memory table in place of a declared one, and a test runs it through its own HTTP handler.
+  - What happens to a queued job or a stored part after an incompatible schema change is now tested and documented.
+
+- fe52323: Fixes found by load testing.
+
+  - **Keyed invocations no longer slow down over a day.** The memory idempotency store scanned every claim on every `begin` to expire old ones, so each keyed call cost more than the last for the whole 24-hour TTL. That made the store 54% of CPU under load, and it blocked the event loop. Expiry now reads completions in order and stops at the first one still live. Keyed mutations went from 15.8k/s to 45.4k/s on memory storage.
+  - **Projections are delivered promptly under concurrent writes.** A drain requested while another ran was dropped, so its records waited for the retry timer (one second by default), 100 per tick. A request made during a pass now runs another pass straight after, and a full batch goes again at once.
+  - **A projection drain never crashes the process.** A failure reading the outbox or marking records delivered escaped as an unhandled rejection, which a Redis blip at the wrong moment, or shutting down, could turn into a crash. Both are now reported, and the records stay pending. `runtime.close()` waits for a pass in flight before storage closes. **Breaking for custom workers:** `ProjectionWorker.stop()` now returns a promise.
+
+- e67366d: Optimistic updates. Pass `optimistic` to an action call — `client.actions.todos.complete(input, { optimistic })` or `useAction(...).run(input, { optimistic })` — with a function that predicts the action's effect on cached records: `view.update(type, id, (current) => next)` or `view.remove(type, id)`, typed by resource. The prediction is an overlay over the canonical record and is removed when the call settles, after the server's changes on success, so nothing flickers back. `cache.isOptimistic(ref)` says whether a record is showing a prediction. Optimistic creation is not supported.
+
+  `definePlugin` keeps a plugin's literal id when it is written inline in `defineApp({ plugins: [...] })`; it was widened to `string`, which turned every action id into `${string}.key` and untyped `client.actions.<plugin>.<action>`.
+
+- 3200d6e: Packages resolve correct type declarations for both `import` and `require` consumers, and export `./package.json`. A consumer emitting declarations can export their own `defineApp(...)` result (the store type is now the named `BoundResourceStore`). `@noda/redis` takes `ioredis` 5 or 6 as a peer dependency and accepts either major's client; `redisOptions` no longer passes `replyMapping`, because the stores parse RESP2 replies.
+- ffe9666: Typed plugin extensions. `definePluginExtension({ id, schema, targets?, public?, requiresHost? })` declares namespaced metadata that can be attached to a plugin, an action or a resource through their new `extensions` slot, validated against its Standard Schema (synchronously in `definePlugin`, or in `noda.start()` for an async schema), and read back typed with `extension.get(target)` / `extension.require(target)`. `projectExtensions(app, { include })` publishes only the fields each extension selects as `public`; `createNoda({ extensionHosts })` declares which `requiresHost` extensions a process can honour. Existing plugins are unaffected.
+- 7c17088: Recovery after a failure reports what actually happened.
+
+  - **A failed commit no longer leaves a successful outcome behind.** `complete` records an idempotency outcome inside the invocation's transaction. When the commit then failed, `release` refused to remove a completed claim, so a retry with the same request key returned success for work that had rolled back. `IdempotencyStore.release` now removes the attempt's claim whether or not it completed. The token check still stops a superseded attempt from touching a newer one. A custom store must follow the new contract. A store that joins the transaction has no remaining window; Redis keeps one if the process dies mid-failure (see `TODO.md`).
+  - **Rejoining after an expired cursor keeps the replayed history.** The server sends the whole thread, then `topic.ready` with `resume: 'expired'`, and the client used to empty the thread on `ready`, discarding what it had just received. The client now records the events replayed since it sent the join and, on an expired `ready`, rebuilds the thread from them.
+  - **Thread frames apply in arrival order.** A part whose schema validates asynchronously could land after a later text delta that appends to it, losing the delta, and `topic.ready` could be handled before the replay it ends. Frames for a thread are now applied through one queue, which a `reset` invalidates.
+
+- db37972: An exception that is not a `RuntimeError` no longer reaches a client with its own text. It arrives as `action_failed` with the message `"<action id>" failed.` (or `internal`, outside an action), over HTTP, thread events and the socket alike, and the original is logged on the server as `invocation.failed`, `thread.turn-failed` or `http.unhandled`. A server-side caller of `runtime.invoke` still has it as `error.cause`.
+
+  To show a client a message, throw one of `errors.*` (`errors.notFound('No such note')`) or a `RuntimeError`; those pass through unchanged. `toWireError(error)` is exported for hosts that serialize errors themselves.
+
+- Updated dependencies [d44758e]
+- Updated dependencies [dc2fc86]
+- Updated dependencies [82caa0d]
+- Updated dependencies [3200d6e]
+- Updated dependencies [455f8e6]
+  - @noda/protocol@0.1.0
