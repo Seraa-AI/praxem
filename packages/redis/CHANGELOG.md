@@ -1,10 +1,10 @@
-# @noda/redis
+# @praxem/redis
 
 ## 0.1.0
 
 ### Minor Changes
 
-- dc2fc86: First published release. Actions, resources, threads and typed parts in `@noda/core`; the wire contract in `@noda/protocol`; a typed client with a normalized, version-guarded cache in `@noda/client` and its React bindings in `@noda/react`; Node socket handling in `@noda/node-ws`; and Redis storage — thread log, backplane, outbox and idempotency claims — in `@noda/redis`.
+- dc2fc86: First published release. Actions, resources, threads and typed parts in `@praxem/core`; the wire contract in `@praxem/protocol`; a typed client with a normalized, version-guarded cache in `@praxem/client` and its React bindings in `@praxem/react`; Node socket handling in `@praxem/node-ws`; and Redis storage — thread log, backplane, outbox and idempotency claims — in `@praxem/redis`.
 - d9d0e8e: A long thread is replayed a page at a time.
 
   - **`ThreadStore.readFrom(threadId, cursor?, limit?)`** takes a limit. A store that ignores it is slower, not wrong: the replay asks again from the last cursor until a page comes back short. The memory and Redis stores honour it (`XRANGE … COUNT`).
@@ -13,7 +13,7 @@
 
 ### Patch Changes
 
-- 3200d6e: Packages resolve correct type declarations for both `import` and `require` consumers, and export `./package.json`. A consumer emitting declarations can export their own `defineApp(...)` result (the store type is now the named `BoundResourceStore`). `@noda/redis` takes `ioredis` 5 or 6 as a peer dependency and accepts either major's client; `redisOptions` no longer passes `replyMapping`, because the stores parse RESP2 replies.
+- 3200d6e: Packages resolve correct type declarations for both `import` and `require` consumers, and export `./package.json`. A consumer emitting declarations can export their own `defineApp(...)` result (the store type is now the named `BoundResourceStore`). `@praxem/redis` takes `ioredis` 5 or 6 as a peer dependency and accepts either major's client; `redisOptions` no longer passes `replyMapping`, because the stores parse RESP2 replies.
 - 7c17088: Recovery after a failure reports what actually happened.
 
   - **A failed commit no longer leaves a successful outcome behind.** `complete` records an idempotency outcome inside the invocation's transaction. When the commit then failed, `release` refused to remove a completed claim, so a retry with the same request key returned success for work that had rolled back. `IdempotencyStore.release` now removes the attempt's claim whether or not it completed. The token check still stops a superseded attempt from touching a newer one. A custom store must follow the new contract. A store that joins the transaction has no remaining window; Redis keeps one if the process dies mid-failure (see `TODO.md`).
@@ -64,5 +64,5 @@
 - Updated dependencies [77fa0d5]
 - Updated dependencies [bc3eec9]
 - Updated dependencies [455f8e6]
-  - @noda/core@0.1.0
-  - @noda/protocol@0.1.0
+  - @praxem/core@0.1.0
+  - @praxem/protocol@0.1.0

@@ -1,4 +1,4 @@
-import type { Noda, Principal } from '@noda/core'
+import type { Noda, Principal } from '@praxem/core'
 import type { Incident } from '../domain/schema'
 
 /**

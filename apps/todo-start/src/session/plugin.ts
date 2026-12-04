@@ -1,4 +1,4 @@
-import { definePlugin } from '@noda/core'
+import { definePlugin } from '@praxem/core'
 import { z } from 'zod'
 
 /**

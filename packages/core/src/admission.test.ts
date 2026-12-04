@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import type { ServerFrame } from '@noda/protocol'
+import type { ServerFrame } from '@praxem/protocol'
 import { defineAction } from './action'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import { createHttpHandler } from './http'

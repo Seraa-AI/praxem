@@ -1,4 +1,4 @@
-import { definePartRenderers, ThreadView } from '@noda/react'
+import { definePartRenderers, ThreadView } from '@praxem/react'
 import { useEffect, useRef, useState } from 'react'
 import type { Incident } from '../../domain/schema'
 import type { DeskApp } from '../../server/app'

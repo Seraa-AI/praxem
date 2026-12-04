@@ -1,6 +1,6 @@
 import type { Server } from 'node:http'
-import { httpTransport } from '@noda/client'
-import { createNoda, defineApp, definePlugin, memoryStorage, silentSink } from '@noda/core'
+import { httpTransport } from '@praxem/client'
+import { createNoda, defineApp, definePlugin, memoryStorage, silentSink } from '@praxem/core'
 import express from 'express'
 import { afterEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'

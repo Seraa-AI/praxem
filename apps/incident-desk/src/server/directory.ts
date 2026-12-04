@@ -1,4 +1,4 @@
-import type { Guard, Principal } from '@noda/core'
+import type { Guard, Principal } from '@praxem/core'
 import type { Viewer } from '../domain/schema'
 
 /**

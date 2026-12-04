@@ -1,12 +1,12 @@
 import type { DynamicModule, OnApplicationShutdown, OnModuleInit, Provider } from '@nestjs/common'
 import { HttpAdapterHost } from '@nestjs/core'
-import type { Noda, ProcessRole } from '@noda/core'
+import type { Noda, ProcessRole } from '@praxem/core'
 import {
   attachNodeSockets,
   createNodeMiddleware,
   type NodeWebSocketAdapter,
   type NodeWebSocketOptions,
-} from '@noda/node-ws'
+} from '@praxem/node-ws'
 
 /**
  * Inject the runtime into your own providers:
@@ -15,7 +15,7 @@ import {
  * constructor(@Inject(NODA) private readonly noda: Noda) {}
  * ```
  */
-export const NODA = Symbol.for('@noda/nest:runtime')
+export const NODA = Symbol.for('@praxem/nest:runtime')
 
 export interface NodaModuleOptions {
   /**
@@ -80,7 +80,7 @@ class NodaHost implements OnModuleInit, OnApplicationShutdown {
   }
 }
 
-const HOST = Symbol.for('@noda/nest:host')
+const HOST = Symbol.for('@praxem/nest:host')
 
 /**
  * Noda in a Nest application (Express platform).

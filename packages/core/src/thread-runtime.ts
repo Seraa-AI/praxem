@@ -1,4 +1,4 @@
-import type { OutboundMessage, OutboundPart } from '@noda/protocol'
+import type { OutboundMessage, OutboundPart } from '@praxem/protocol'
 import { spreadIf } from './optional'
 import type { Principal } from './context'
 import type { Thread, TurnLease } from './thread'

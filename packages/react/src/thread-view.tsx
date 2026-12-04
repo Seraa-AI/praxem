@@ -1,7 +1,7 @@
 'use client'
 
-import type { App, BuiltinParts } from '@noda/core'
-import type { MessagePartWire, ThreadRole } from '@noda/protocol'
+import type { App, BuiltinParts } from '@praxem/core'
+import type { MessagePartWire, ThreadRole } from '@praxem/protocol'
 import type { ComponentType, ReactNode } from 'react'
 import { PartRenderer, type PartRenderers } from './parts'
 

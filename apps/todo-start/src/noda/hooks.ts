@@ -1,4 +1,4 @@
-import { createNodaHooks } from '@noda/react'
+import { createNodaHooks } from '@praxem/react'
 import type { TodoApp } from '../server/app'
 
 /**

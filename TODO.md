@@ -25,42 +25,42 @@ Size: **S** is about a day, **M** a few days, **L** needs a design note first.
 Status: `open`, `partial` (some of it has landed; the entry says what),
 `parked`, `done`.
 
-| Rank | ID  | Item                                                              | Pri | Size | Status  | Why here                                                                           |
-| ---- | --- | ----------------------------------------------------------------- | --- | ---- | ------- | ---------------------------------------------------------------------------------- |
-| 1    | N1  | Claim the `@noda` npm scope                                       | P0  | S    | open    | Nothing publishes without it                                                       |
-| 2    | N2  | Bench PR (`feat/bench`)                                           | P0  | M    | open    | The release states numbers; they should come from the published workspace          |
-| 3    | N3  | v0.1.0 "Version packages" PR                                      | P0  | S    | open    | Merging it publishes                                                               |
-| 4    | N4  | First manual publish of all ten packages, then trusted publishing | P0  | S    | open    | Trusted publishing needs the packages to exist                                     |
-| 5    | N5  | Protocol version handshake                                        | P1  | S    | done    | Cheap now; every client released without it can never be told it is too old        |
-| 6    | N6  | Write down the turn vs part lifecycle rule                        | P1  | S    | open    | A loop waiting to happen: `todos.execute` already nests `todos.start`              |
-| 7    | N7  | Thread definition's remaining half (`startThread`, `input`)       | P1  | L    | partial | Until then every client invents thread ids                                         |
-| 8    | N8  | Idempotency outcome joins the transaction                         | P1  | M    | partial | Last hole in the invocation boundary; a Postgres store in `@noda/prisma` closes it |
-| 9    | N9  | Schema versioning for queued work and suspended threads           | P1  | L    | partial | A deploy can invalidate work already accepted                                      |
-| 10   | N10 | Session contract behind `Principal`                               | P1  | L    | open    | Authorization is only as good as an unverified principal                           |
-| 11   | N11 | Plugin extensions step 6, and the Seraa adapter                   | P1  | M    | partial | The adoption path itself                                                           |
-| 12   | N12 | Per-runner option types on `ctx.schedule`                         | P2  | M    | done    | Public type shape; wrong options reach the wrong runner                            |
-| 13   | N13 | Reserved topic prefixes                                           | P2  | S    | open    | A naming rule nothing enforces                                                     |
-| 14   | N14 | Development assertion for `returns`                               | P2  | S    | partial | A silent empty cache with nothing to explain it                                    |
-| 15   | N15 | Brand `_types`                                                    | P2  | S    | open    | A phantom field that reads as real                                                 |
-| 16   | N16 | Type-check performance budget in CI                               | P2  | S    | open    | Turns slow drift into a failing build                                              |
-| 17   | N17 | Know when access changed, not only when asked                     | P2  | M    | partial | A revoked share stays live until the next check                                    |
-| 18   | N18 | Backpressure policy for producers                                 | P2  | M    | open    | The outbox grows without bound under sustained overload                            |
-| 19   | N19 | `send` that can say "not yet"                                     | P2  | M    | partial | Bounded by paging and the buffer ceiling, not solved                               |
-| 20   | N20 | Resume from a thread snapshot                                     | P2  | L    | partial | Full replay does not scale to long threads                                         |
-| 21   | N21 | Per-part status, thread lifecycle, vendor adapters                | P2  | L    | partial | Asked for; part of the thread protocol                                             |
-| 22   | N22 | A second orchestrator adapter                                     | P2  | M    | open    | Proves the message model is vendor-neutral                                         |
-| 23   | N23 | Catch a `resourceType` typo                                       | P3  | M    | open    | Needs a real answer, not an obvious one                                            |
-| 24   | N24 | Snapshot vs live-frame order for unversioned records              | P3  | M    | open    | Declaring a version avoids it today                                                |
-| 25   | N25 | Optimistic creation                                               | P3  | M    | open    | Wants client-generated ids first                                                   |
-| 26   | N26 | Client cache garbage collection                                   | P3  | L    | open    | Needs a reachability model first                                                   |
-| 27   | N27 | One projection-boundary primitive                                 | P3  | L    | open    | Refactor for maintainers; no user-visible change                                   |
-| 28   | N28 | Readable duplicate-resource error at `defineApp`                  | P3  | S    | open    | Already fails at boot                                                              |
-| 29   | N29 | Persistent thread message list                                    | P3  | M    | parked  | Measured: not needed below tens of thousands of messages                           |
-| 30   | N30 | Todo demo: cursor paging, filter after                            | P3  | S    | open    | Demo only                                                                          |
-| 31   | N31 | Approval as an `interaction` part                                 | P3  | L    | parked  | Deliberately deferred until a tools surface exists                                 |
-| —    | D1  | Lease renewal for slow actions                                    | —   | —    | done    | Kept below for the history                                                         |
-| —    | D2  | Retryable refusals with `retryAfterMs`                            | —   | —    | done    | Kept below for the history                                                         |
-| —    | D3  | Unique plugin ids                                                 | —   | —    | done    | Kept below for the history                                                         |
+| Rank | ID  | Item                                                              | Pri | Size | Status  | Why here                                                                             |
+| ---- | --- | ----------------------------------------------------------------- | --- | ---- | ------- | ------------------------------------------------------------------------------------ |
+| 1    | N1  | Claim the `@praxem` npm scope                                     | P0  | S    | done    | `@noda` belongs to another account; packages publish as `@praxem/*`                  |
+| 2    | N2  | Bench PR (`feat/bench`)                                           | P0  | M    | open    | The release states numbers; they should come from the published workspace            |
+| 3    | N3  | v0.1.0 "Version packages" PR                                      | P0  | S    | open    | Merging it publishes                                                                 |
+| 4    | N4  | First manual publish of all ten packages, then trusted publishing | P0  | S    | open    | Trusted publishing needs the packages to exist                                       |
+| 5    | N5  | Protocol version handshake                                        | P1  | S    | done    | Cheap now; every client released without it can never be told it is too old          |
+| 6    | N6  | Write down the turn vs part lifecycle rule                        | P1  | S    | open    | A loop waiting to happen: `todos.execute` already nests `todos.start`                |
+| 7    | N7  | Thread definition's remaining half (`startThread`, `input`)       | P1  | L    | partial | Until then every client invents thread ids                                           |
+| 8    | N8  | Idempotency outcome joins the transaction                         | P1  | M    | partial | Last hole in the invocation boundary; a Postgres store in `@praxem/prisma` closes it |
+| 9    | N9  | Schema versioning for queued work and suspended threads           | P1  | L    | partial | A deploy can invalidate work already accepted                                        |
+| 10   | N10 | Session contract behind `Principal`                               | P1  | L    | open    | Authorization is only as good as an unverified principal                             |
+| 11   | N11 | Plugin extensions step 6, and the Seraa adapter                   | P1  | M    | partial | The adoption path itself                                                             |
+| 12   | N12 | Per-runner option types on `ctx.schedule`                         | P2  | M    | done    | Public type shape; wrong options reach the wrong runner                              |
+| 13   | N13 | Reserved topic prefixes                                           | P2  | S    | open    | A naming rule nothing enforces                                                       |
+| 14   | N14 | Development assertion for `returns`                               | P2  | S    | partial | A silent empty cache with nothing to explain it                                      |
+| 15   | N15 | Brand `_types`                                                    | P2  | S    | open    | A phantom field that reads as real                                                   |
+| 16   | N16 | Type-check performance budget in CI                               | P2  | S    | open    | Turns slow drift into a failing build                                                |
+| 17   | N17 | Know when access changed, not only when asked                     | P2  | M    | partial | A revoked share stays live until the next check                                      |
+| 18   | N18 | Backpressure policy for producers                                 | P2  | M    | open    | The outbox grows without bound under sustained overload                              |
+| 19   | N19 | `send` that can say "not yet"                                     | P2  | M    | partial | Bounded by paging and the buffer ceiling, not solved                                 |
+| 20   | N20 | Resume from a thread snapshot                                     | P2  | L    | partial | Full replay does not scale to long threads                                           |
+| 21   | N21 | Per-part status, thread lifecycle, vendor adapters                | P2  | L    | partial | Asked for; part of the thread protocol                                               |
+| 22   | N22 | A second orchestrator adapter                                     | P2  | M    | open    | Proves the message model is vendor-neutral                                           |
+| 23   | N23 | Catch a `resourceType` typo                                       | P3  | M    | open    | Needs a real answer, not an obvious one                                              |
+| 24   | N24 | Snapshot vs live-frame order for unversioned records              | P3  | M    | open    | Declaring a version avoids it today                                                  |
+| 25   | N25 | Optimistic creation                                               | P3  | M    | open    | Wants client-generated ids first                                                     |
+| 26   | N26 | Client cache garbage collection                                   | P3  | L    | open    | Needs a reachability model first                                                     |
+| 27   | N27 | One projection-boundary primitive                                 | P3  | L    | open    | Refactor for maintainers; no user-visible change                                     |
+| 28   | N28 | Readable duplicate-resource error at `defineApp`                  | P3  | S    | open    | Already fails at boot                                                                |
+| 29   | N29 | Persistent thread message list                                    | P3  | M    | parked  | Measured: not needed below tens of thousands of messages                             |
+| 30   | N30 | Todo demo: cursor paging, filter after                            | P3  | S    | open    | Demo only                                                                            |
+| 31   | N31 | Approval as an `interaction` part                                 | P3  | L    | parked  | Deliberately deferred until a tools surface exists                                   |
+| —    | D1  | Lease renewal for slow actions                                    | —   | —    | done    | Kept below for the history                                                           |
+| —    | D2  | Retryable refusals with `retryAfterMs`                            | —   | —    | done    | Kept below for the history                                                           |
+| —    | D3  | Unique plugin ids                                                 | —   | —    | done    | Kept below for the history                                                           |
 
 ---
 
@@ -181,7 +181,7 @@ accepts. → `docs/ideas/noda-client-runtime.md`
 
 **[N8] The invocation transaction is not the boundary it claims to be — half fixed.**
 The outbox half is done: `Outbox.append` takes the transaction handle, and an
-outbox that declares itself `transactional` (`@noda/prisma`) commits projections
+outbox that declares itself `transactional` (`@praxem/prisma`) commits projections
 and scheduled jobs with the data (#54, #55). What remains: neither
 `IdempotencyStore` implementation uses the `tx` its signature offers, so an
 outcome is still not atomic with the work (see the Redis window above), and with
@@ -201,7 +201,7 @@ an implementation gate, not a solved consequence: publication must tail the
 journal from a durable cursor, join the journal append atomically, or be
 reconstructed by an idempotent reconciler. A separate journal append followed
 by an outbox append retains the same crash window. Retiring the durable port
-touches core and `@noda/redis` together.
+touches core and `@praxem/redis` together.
 → `docs/ideas/noda-execution-journal.md`, item 6 of `noda-api-shape.md`
 
 **[D1] ~~An Action slower than its lease is silently not idempotent.~~ Fixed.** Kept
@@ -409,8 +409,8 @@ client-bound payloads, and the Seraa integration adapter itself. → `docs/ideas
 
 ## Before publishing
 
-- **[N1]** `npm login`, and claim the `@noda` scope (claiming is free and separate from
-  publishing).
+- **[N1]** Done: `@noda` belongs to another npm account, so the packages publish under
+  the `@praxem` org.
 - **[N4]** npm trusted publishing is configured per package and needs the package to
   exist, so 0.1.0 goes out once with an `NPM_TOKEN` secret (or the packages are
   created by hand), and is linked to `release.yml` after. That is every package

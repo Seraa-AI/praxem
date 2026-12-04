@@ -1,5 +1,5 @@
 import type { Server } from 'node:http'
-import { httpTransport } from '@noda/client'
+import { httpTransport } from '@praxem/client'
 import { createNotesNoda } from '@noda-examples/notes/server'
 import { afterEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'

@@ -1,4 +1,4 @@
-import type { Cursor, ThreadEvent, ThreadRole } from '@noda/protocol'
+import type { Cursor, ThreadEvent, ThreadRole } from '@praxem/protocol'
 import type { InferIn } from './schema'
 import type { PartRecord, PartWrite } from './part'
 

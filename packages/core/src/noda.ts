@@ -154,7 +154,7 @@ export interface NodaOptions {
  * `routes` and `handler` are `Request` in, `Response` out, so mounting is a
  * one-line route file in whatever framework the host uses. Sockets are not
  * here because an upgrade is negotiated on a server object rather than a
- * request — `@noda/node-ws` takes this object and does that part.
+ * request — `@praxem/node-ws` takes this object and does that part.
  */
 export interface Noda {
   readonly runtime: Runtime

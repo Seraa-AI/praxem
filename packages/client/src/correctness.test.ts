@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ClientFrame, ServerFrame } from '@noda/protocol'
+import type { ClientFrame, ServerFrame } from '@praxem/protocol'
 import { NormalizedCache } from './cache'
 import { createClient } from './client'
 import { TopicManager } from './transport'

@@ -1,4 +1,4 @@
-import { RuntimeError, type ThreadWriter, type ToolDescriptor } from '@noda/core'
+import { RuntimeError, type ThreadWriter, type ToolDescriptor } from '@praxem/core'
 import { incidentParts } from '../domain/parts'
 import type { Incident } from '../domain/schema'
 

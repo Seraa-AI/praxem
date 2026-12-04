@@ -1,4 +1,4 @@
-import { noda } from '@noda/vite'
+import { noda } from '@praxem/vite'
 import { tanstackStart } from '@tanstack/react-start/plugin/vite'
 import viteReact from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'

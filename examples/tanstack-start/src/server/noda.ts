@@ -1,5 +1,5 @@
 import { createNotesApp } from '@noda-examples/notes/server'
-import { createNoda, memoryStorage } from '@noda/core'
+import { createNoda, memoryStorage } from '@praxem/core'
 
 /**
  * The runtime, shared by the API route, the server entry and the Vite plugin.

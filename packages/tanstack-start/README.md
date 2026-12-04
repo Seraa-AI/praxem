@@ -1,10 +1,10 @@
-# @noda/tanstack-start
+# @praxem/tanstack-start
 
 Serve a Noda runtime from a TanStack Start app, in production as well as in development.
 
 ```bash
-pnpm add @noda/tanstack-start @noda/core
-pnpm add -D @noda/vite
+pnpm add @praxem/tanstack-start @praxem/core
+pnpm add -D @praxem/vite
 ```
 
 Three files. The runtime is the same object in all of them.
@@ -27,7 +27,7 @@ adds a srvx plugin that takes the WebSocket upgrade for `/_ai`.
 ```ts
 // src/server.ts
 import handler, { createServerEntry } from '@tanstack/react-start/server-entry'
-import { nodaStart } from '@noda/tanstack-start'
+import { nodaStart } from '@praxem/tanstack-start'
 import { noda } from './server/noda'
 
 export default await nodaStart(noda, createServerEntry({ fetch: handler.fetch }))
@@ -44,7 +44,7 @@ HTTP):
 
 ```ts
 // vite.config.ts
-import { noda } from '@noda/vite'
+import { noda } from '@praxem/vite'
 plugins: [
   noda({ noda: () => import('./src/server/noda').then((m) => m.noda) }),
   tanstackStart(),

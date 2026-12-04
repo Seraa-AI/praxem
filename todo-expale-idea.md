@@ -115,11 +115,11 @@ packages/
 Eventually:
 
 ```text
-@noda/core
-@noda/protocol
-@noda/client
-@noda/react
-@noda/node-ws
+@praxem/core
+@praxem/protocol
+@praxem/client
+@praxem/react
+@praxem/node-ws
 ```
 
 But don't optimize package publishing yet.

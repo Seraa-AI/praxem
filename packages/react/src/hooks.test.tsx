@@ -1,9 +1,9 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { describe, expect, it } from 'vitest'
-import { createClient } from '@noda/client'
-import type { ActionResponse, Client, HttpTransport } from '@noda/client'
-import type { App } from '@noda/core'
+import { createClient } from '@praxem/client'
+import type { ActionResponse, Client, HttpTransport } from '@praxem/client'
+import type { App } from '@praxem/core'
 import { useAction, useCollection, useResource, useResourceState } from './hooks'
 import { NodaProvider } from './provider'
 

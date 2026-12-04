@@ -7,7 +7,7 @@ export const Route = createFileRoute('/')({
   component: HomePage,
 })
 
-const INSTALL_COMMAND = 'pnpm add @noda/core @noda/client'
+const INSTALL_COMMAND = 'pnpm add @praxem/core @praxem/client'
 
 const PRIMITIVES = [
   {

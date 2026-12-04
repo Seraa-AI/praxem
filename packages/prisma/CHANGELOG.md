@@ -1,4 +1,4 @@
-# @noda/prisma
+# @praxem/prisma
 
 ## 0.1.0
 
@@ -43,4 +43,4 @@
 - Updated dependencies [77fa0d5]
 - Updated dependencies [bc3eec9]
 - Updated dependencies [455f8e6]
-  - @noda/core@0.1.0
+  - @praxem/core@0.1.0

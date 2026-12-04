@@ -7,7 +7,7 @@ import {
   type Middleware,
   type Principal,
   type Runtime,
-} from '@noda/core'
+} from '@praxem/core'
 import { exposure, integration, integrationServer } from './contract'
 import {
   PENDING_CONNECTION_TTL_MS,

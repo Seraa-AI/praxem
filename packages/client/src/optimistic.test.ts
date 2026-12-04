@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { defineAction, defineApp, definePlugin, defineResource } from '@noda/core'
+import { defineAction, defineApp, definePlugin, defineResource } from '@praxem/core'
 import { createClient } from './client'
 import type { OptimisticView } from './client'
 import { ActionCallError } from './transport'

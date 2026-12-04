@@ -90,7 +90,7 @@ Guards that tell user types or capabilities apart read them off the principal. T
 widened once by the application, and every guard, resolver and job sees the wider type:
 
 ```ts
-declare module '@noda/core' {
+declare module '@praxem/core' {
   interface Principal {
     kind: 'member' | 'party' | 'support'
     capabilities: readonly string[]
@@ -188,7 +188,7 @@ Code that isn't an action calls actions through a caller: a socket gateway, a qu
 agent's tools. It's typed by the app the way a client is:
 
 ```ts
-import { createCaller } from '@noda/core'
+import { createCaller } from '@praxem/core'
 import type { App } from './app'
 
 const caller = createCaller<App>(noda.runtime, principal)

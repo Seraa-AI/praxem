@@ -61,7 +61,7 @@ installed or run by this repository's tests; the reference app's BullMQ runner i
 ```ts
 // src/server/runner.ts
 import { DelayedError, Queue, UnrecoverableError, Worker, type Job as BullJob } from 'bullmq'
-import { defineRunner, isTerminal, retryAfterOf, spreadIf, type Job } from '@noda/core'
+import { defineRunner, isTerminal, retryAfterOf, spreadIf, type Job } from '@praxem/core'
 
 const QUEUE = 'noda-jobs'
 const connection = { url: process.env.REDIS_URL }
@@ -122,7 +122,7 @@ deterministic and is bundled separately, so it does nothing but call the activit
 ```ts
 // src/temporal/workflows.ts
 import { proxyActivities } from '@temporalio/workflow'
-import type { Job } from '@noda/core'
+import type { Job } from '@praxem/core'
 import type { NodaActivities } from './activities'
 
 const { runNodaJob } = proxyActivities<NodaActivities>({
@@ -138,7 +138,7 @@ export async function nodaJob(job: Job, jobId: string): Promise<void> {
 ```ts
 // src/temporal/activities.ts
 import { ApplicationFailure } from '@temporalio/activity'
-import { isTerminal, retryAfterOf, type Job } from '@noda/core'
+import { isTerminal, retryAfterOf, type Job } from '@praxem/core'
 
 export function nodaActivities(run: (job: Job, jobId: string) => Promise<void>) {
   return {
@@ -166,7 +166,7 @@ export type NodaActivities = ReturnType<typeof nodaActivities>
 // src/temporal/runner.ts
 import { Client, Connection, WorkflowExecutionAlreadyStartedError } from '@temporalio/client'
 import { NativeConnection, Worker } from '@temporalio/worker'
-import { defineRunner } from '@noda/core'
+import { defineRunner } from '@praxem/core'
 import { nodaActivities } from './activities'
 import { nodaJob } from './workflows'
 
@@ -224,7 +224,7 @@ Each driver has options the others don't: BullMQ's `priority` and `attempts`, a 
 timeout. Declare them once, under the name each runner has in `runners`:
 
 ```ts
-declare module '@noda/core' {
+declare module '@praxem/core' {
   interface RunnerOptions {
     background: { priority?: number; attempts?: number }
     durable: { workflowTimeout?: string }

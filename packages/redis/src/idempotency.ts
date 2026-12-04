@@ -1,4 +1,4 @@
-import type { IdempotencyStore } from '@noda/core'
+import type { IdempotencyStore } from '@praxem/core'
 import type { IoRedis } from './client'
 
 /**

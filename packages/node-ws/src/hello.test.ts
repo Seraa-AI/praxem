@@ -2,8 +2,8 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
-import { createNoda, defineApp, memoryStorage, silentSink, type Principal } from '@noda/core'
-import { SOCKET_CLOSE } from '@noda/protocol'
+import { createNoda, defineApp, memoryStorage, silentSink, type Principal } from '@praxem/core'
+import { SOCKET_CLOSE } from '@praxem/protocol'
 import { attachNodeSockets, type NodeWebSocketOptions } from './index'
 
 const cleanup: Array<() => Promise<void>> = []

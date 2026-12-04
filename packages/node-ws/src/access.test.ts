@@ -8,7 +8,7 @@ import {
   memoryStorage,
   resourceStore,
   silentSink,
-} from '@noda/core'
+} from '@praxem/core'
 import { z } from 'zod'
 import { attachNodeSockets } from './index'
 

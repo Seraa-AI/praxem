@@ -1,5 +1,5 @@
-import { createClient, httpTransport, websocketTransport } from '@noda/client'
-import { createNodaHooks } from '@noda/react'
+import { createClient, httpTransport, websocketTransport } from '@praxem/client'
+import { createNodaHooks } from '@praxem/react'
 import { incidentParts, remediationParts } from '../domain/parts'
 import { ApprovalSchema, ExecutionSchema, IncidentSchema, PlanSchema } from '../domain/schema'
 import type { DeskApp } from '../server/app'

@@ -7,9 +7,9 @@
  * when the process was killed.
  */
 import '../src/server/env'
-import { consoleSink, createNoda, defineApp, defineRunner, definePlugin } from '@noda/core'
-import type { Job } from '@noda/core'
-import { redis as redisStorage } from '@noda/redis'
+import { consoleSink, createNoda, defineApp, defineRunner, definePlugin } from '@praxem/core'
+import type { Job } from '@praxem/core'
+import { redis as redisStorage } from '@praxem/redis'
 import { Queue, Worker } from 'bullmq'
 import Redis from 'ioredis'
 

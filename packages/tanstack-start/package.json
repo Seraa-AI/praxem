@@ -1,5 +1,5 @@
 {
-  "name": "@noda/tanstack-start",
+  "name": "@praxem/tanstack-start",
   "version": "0.1.0",
   "description": "TanStack Start host: the API route handlers, and a production server entry that serves the Noda socket.",
   "keywords": [
@@ -43,8 +43,8 @@
     "prepack": "cp ../../NOTICE NOTICE"
   },
   "dependencies": {
-    "@noda/core": "workspace:*",
-    "@noda/node-ws": "workspace:*"
+    "@praxem/core": "workspace:*",
+    "@praxem/node-ws": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

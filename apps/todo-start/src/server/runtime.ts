@@ -1,5 +1,5 @@
-import { createNoda, type Noda } from '@noda/core'
-import { redis } from '@noda/redis'
+import { createNoda, type Noda } from '@praxem/core'
+import { redis } from '@praxem/redis'
 import { integrationsHosts } from '../integrations/host'
 import { app } from './app'
 

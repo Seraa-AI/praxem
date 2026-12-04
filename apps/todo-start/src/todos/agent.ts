@@ -1,4 +1,4 @@
-import type { ThreadWrite, ToolDescriptor, TranscriptMessage } from '@noda/core'
+import type { ThreadWrite, ToolDescriptor, TranscriptMessage } from '@praxem/core'
 import type { todoParts } from './parts'
 
 /**

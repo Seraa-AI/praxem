@@ -1,5 +1,5 @@
-import type { Cursor, ServerFrame, ThreadEvent, Topic } from '@noda/protocol'
-import { cursorAfter } from '@noda/protocol'
+import type { Cursor, ServerFrame, ThreadEvent, Topic } from '@praxem/protocol'
+import { cursorAfter } from '@praxem/protocol'
 import type { Thread, ThreadStore, TurnLease } from './thread'
 
 /**

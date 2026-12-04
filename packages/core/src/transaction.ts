@@ -26,7 +26,7 @@
  * | An external effect happens exactly once | Never. Noda cannot know |
  *
  * `Outbox.append` takes the transaction handle, and an outbox that writes in
- * the same database as the data (Postgres, through `@noda/prisma`) makes the
+ * the same database as the data (Postgres, through `@praxem/prisma`) makes the
  * intent atomic with it. An outbox on Redis and a store on Postgres still do
  * not commit together, and no runner the application supplies can make them:
  * with those, intent is recorded after the commit, best effort.

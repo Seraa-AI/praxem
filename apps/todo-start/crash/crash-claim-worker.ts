@@ -11,10 +11,10 @@
  * would read as a broken factory rather than as the experiment it is.
  */
 import '../src/server/env'
-import { consoleSink, createNoda, defineApp, defineRunner, definePlugin } from '@noda/core'
-import type { Middleware } from '@noda/core'
+import { consoleSink, createNoda, defineApp, defineRunner, definePlugin } from '@praxem/core'
+import type { Middleware } from '@praxem/core'
 import { deliver, type Queued } from '../src/server/jobs'
-import { redis as redisStorage } from '@noda/redis'
+import { redis as redisStorage } from '@praxem/redis'
 import { Queue, Worker } from 'bullmq'
 import Redis from 'ioredis'
 

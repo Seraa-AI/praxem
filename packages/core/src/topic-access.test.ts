@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import type { ServerFrame } from '@noda/protocol'
+import type { ServerFrame } from '@praxem/protocol'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import type { Principal } from './context'
 import type { Guard } from './guard'

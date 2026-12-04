@@ -40,16 +40,16 @@ pnpm --filter docs dev    # the docs on :8010
 
 ## Workspace
 
-| Path                | Package          | What it is                                                |
-| ------------------- | ---------------- | --------------------------------------------------------- |
-| `packages/core`     | `@noda/core`     | Plugins, actions, resources, parts, threads, projection   |
-| `packages/protocol` | `@noda/protocol` | Wire frames, codec, error codes                           |
-| `packages/client`   | `@noda/client`   | Normalized cache, topic manager, thread state, transports |
-| `packages/react`    | `@noda/react`    | Provider, hooks, typed part rendering                     |
-| `packages/node-ws`  | `@noda/node-ws`  | Node `/_ai` upgrade handling and socket sessions          |
-| `packages/redis`    | `@noda/redis`    | Redis-backed storage: thread log, backplane, outbox, keys |
-| `apps/todo-start`   | `todo-start`     | Reference app on TanStack Start + Node                    |
-| `apps/docs`         | `docs`           | Documentation site, deployed to DigitalOcean App Platform |
+| Path                | Package            | What it is                                                |
+| ------------------- | ------------------ | --------------------------------------------------------- |
+| `packages/core`     | `@praxem/core`     | Plugins, actions, resources, parts, threads, projection   |
+| `packages/protocol` | `@praxem/protocol` | Wire frames, codec, error codes                           |
+| `packages/client`   | `@praxem/client`   | Normalized cache, topic manager, thread state, transports |
+| `packages/react`    | `@praxem/react`    | Provider, hooks, typed part rendering                     |
+| `packages/node-ws`  | `@praxem/node-ws`  | Node `/_ai` upgrade handling and socket sessions          |
+| `packages/redis`    | `@praxem/redis`    | Redis-backed storage: thread log, backplane, outbox, keys |
+| `apps/todo-start`   | `todo-start`       | Reference app on TanStack Start + Node                    |
+| `apps/docs`         | `docs`             | Documentation site, deployed to DigitalOcean App Platform |
 
 ```bash
 pnpm install

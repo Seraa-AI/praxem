@@ -1,7 +1,7 @@
 'use client'
 
-import type { CollectionSource, OptimisticView } from '@noda/client'
-import type { ActionInputOf, ActionOutputOf, App, ResourceEntity } from '@noda/core'
+import type { CollectionSource, OptimisticView } from '@praxem/client'
+import type { ActionInputOf, ActionOutputOf, App, ResourceEntity } from '@praxem/core'
 import {
   type Selection,
   type UseCollectionOptions,

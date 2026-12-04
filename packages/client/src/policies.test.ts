@@ -1,6 +1,6 @@
 import { ClientResetError } from './transport'
 import { describe, expect, it } from 'vitest'
-import type { ClientFrame, ServerFrame } from '@noda/protocol'
+import type { ClientFrame, ServerFrame } from '@praxem/protocol'
 import { createClient } from './client'
 import type { ActionResponse, HttpTransport, RealtimeStatus, RealtimeTransport } from './transport'
 

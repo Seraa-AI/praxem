@@ -1,6 +1,6 @@
-import type { Cursor, ThreadEvent } from '@noda/protocol'
-import { spreadIf } from '@noda/core'
-import type { ResumeFacts, Thread, ThreadStore } from '@noda/core'
+import type { Cursor, ThreadEvent } from '@praxem/protocol'
+import { spreadIf } from '@praxem/core'
+import type { ResumeFacts, Thread, ThreadStore } from '@praxem/core'
 import type { IoRedis } from './client'
 
 /**

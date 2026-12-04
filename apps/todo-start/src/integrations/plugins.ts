@@ -9,7 +9,7 @@ import {
   type Guard,
   type Service,
   validate,
-} from '@noda/core'
+} from '@praxem/core'
 import { z } from 'zod'
 import { exposure, integration } from './contract'
 import {

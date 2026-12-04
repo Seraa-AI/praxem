@@ -25,7 +25,7 @@
 import '../src/server/env'
 import { spawn } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { createRedisBackplane, keyspace } from '@noda/redis'
+import { createRedisBackplane, keyspace } from '@praxem/redis'
 import Redis from 'ioredis'
 
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://127.0.0.1:6381'

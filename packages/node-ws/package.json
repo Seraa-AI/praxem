@@ -1,5 +1,5 @@
 {
-  "name": "@noda/node-ws",
+  "name": "@praxem/node-ws",
   "version": "0.1.0",
   "description": "Node hosts for Noda: the /_ai socket upgrade, Connect/Express middleware, and request conversion.",
   "keywords": [
@@ -42,12 +42,12 @@
     "prepack": "cp ../../NOTICE NOTICE"
   },
   "dependencies": {
-    "@noda/core": "workspace:*",
-    "@noda/protocol": "workspace:*",
+    "@praxem/core": "workspace:*",
+    "@praxem/protocol": "workspace:*",
     "ws": "^8.18.0"
   },
   "devDependencies": {
-    "@noda/client": "workspace:*",
+    "@praxem/client": "workspace:*",
     "@types/express": "^5.0.3",
     "@types/node": "^22.10.2",
     "@types/ws": "^8.5.13",

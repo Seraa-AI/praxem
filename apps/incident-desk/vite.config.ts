@@ -1,4 +1,4 @@
-import { noda } from '@noda/vite'
+import { noda } from '@praxem/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 

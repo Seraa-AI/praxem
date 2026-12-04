@@ -13,7 +13,7 @@ This page is written against Prisma 6 and 7. The reference app's Postgres store 
 
 ```ts
 // src/todos/store.ts
-import { errors, type ResourceStore } from '@noda/core'
+import { errors, type ResourceStore } from '@praxem/core'
 import type { Prisma, PrismaClient } from '../generated/prisma/client'
 import type { Todo } from './schema'
 
@@ -50,7 +50,7 @@ A `version` column that every write increments is what lets clients order update
 
 ## One transaction per invocation, and an outbox inside it
 
-`@noda/prisma` runs each invocation in one interactive transaction and keeps the outbox in your
+`@praxem/prisma` runs each invocation in one interactive transaction and keeps the outbox in your
 database, written in that same transaction. An action's writes, the projections that describe them,
 and the jobs it schedules then commit together or not at all.
 
@@ -69,7 +69,7 @@ model NodaOutbox {
 Give the runtime both:
 
 ```ts
-import { prismaOutbox, prismaTransactions } from '@noda/prisma'
+import { prismaOutbox, prismaTransactions } from '@praxem/prisma'
 
 createNoda({
   app,
@@ -137,8 +137,8 @@ server saving a document is one. It appends `announcements(...)` to the outbox i
 that made the write, and any process running Noda delivers them:
 
 ```ts
-import { announcements } from '@noda/core'
-import { prismaOutbox } from '@noda/prisma'
+import { announcements } from '@praxem/core'
+import { prismaOutbox } from '@praxem/prisma'
 
 const outbox = prismaOutbox(prisma)
 

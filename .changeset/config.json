@@ -4,16 +4,16 @@
   "commit": false,
   "fixed": [
     [
-      "@noda/core",
-      "@noda/protocol",
-      "@noda/client",
-      "@noda/react",
-      "@noda/node-ws",
-      "@noda/redis",
-      "@noda/vite",
-      "@noda/nest",
-      "@noda/tanstack-start",
-      "@noda/prisma"
+      "@praxem/core",
+      "@praxem/protocol",
+      "@praxem/client",
+      "@praxem/react",
+      "@praxem/node-ws",
+      "@praxem/redis",
+      "@praxem/vite",
+      "@praxem/nest",
+      "@praxem/tanstack-start",
+      "@praxem/prisma"
     ]
   ],
   "linked": [],

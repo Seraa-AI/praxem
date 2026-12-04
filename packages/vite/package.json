@@ -1,5 +1,5 @@
 {
-  "name": "@noda/vite",
+  "name": "@praxem/vite",
   "version": "0.1.0",
   "description": "Vite dev-server plugin: runs a Noda app inside vite dev, mounts its routes and takes the socket upgrade.",
   "keywords": [
@@ -42,8 +42,8 @@
     "prepack": "cp ../../NOTICE NOTICE"
   },
   "dependencies": {
-    "@noda/core": "workspace:*",
-    "@noda/node-ws": "workspace:*"
+    "@praxem/core": "workspace:*",
+    "@praxem/node-ws": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

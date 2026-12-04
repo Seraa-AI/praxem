@@ -1,13 +1,13 @@
-# @noda/node-ws
+# @praxem/node-ws
 
 Attaches a Noda runtime's WebSocket endpoint (`/_ai` by default) to a Node HTTP server: upgrade handling, socket sessions and backplane fan-out.
 
 ```bash
-pnpm add @noda/node-ws
+pnpm add @praxem/node-ws
 ```
 
 ```ts
-import { attachNodeSockets } from '@noda/node-ws'
+import { attachNodeSockets } from '@praxem/node-ws'
 
 attachNodeSockets(noda).attach(server)
 ```
@@ -16,7 +16,7 @@ attachNodeSockets(noda).attach(server)
 
 ```ts
 import express from 'express'
-import { nodaExpress } from '@noda/node-ws'
+import { nodaExpress } from '@praxem/node-ws'
 
 const app = express()
 const api = nodaExpress(noda) // prefix '/api', as createNoda's default
@@ -27,7 +27,7 @@ api.attach(app.listen(3000)) // the socket upgrade; closes Noda with the server
 ```
 
 It works after `express.json()` and other body parsers: a body they already parsed is used as it is,
-and `@noda/client` sends no body at all for an action without input, which a strict JSON parser
+and `@praxem/client` sends no body at all for an action without input, which a strict JSON parser
 would otherwise refuse as a top-level `null`. A caller of your own should do the same: no body, or a
 JSON object, never a bare `null`.
 `api.routes` is ordinary `(req, res, next)` middleware, so Connect, Polka and similar hosts take it

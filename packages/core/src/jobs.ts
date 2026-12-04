@@ -71,7 +71,7 @@ export interface Job {
  * Empty here and widened by the application:
  *
  * ```ts
- * declare module '@noda/core' {
+ * declare module '@praxem/core' {
  *   interface JobOptions {
  *     priority?: number
  *     attempts?: number
@@ -128,7 +128,7 @@ export interface BuiltinEnqueueOptions {
  * `runners`. Empty here and widened by the application:
  *
  * ```ts
- * declare module '@noda/core' {
+ * declare module '@praxem/core' {
  *   interface RunnerOptions {
  *     background: { priority?: number; attempts?: number } // BullMQ
  *     durable: { workflowTimeout?: string } // Temporal

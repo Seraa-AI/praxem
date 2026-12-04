@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import type { ServerFrame } from '@noda/protocol'
+import type { ServerFrame } from '@praxem/protocol'
 import { defineAction } from './action'
 import { createMemoryBackplane, createMemoryThreadStore, isClientBound } from './backplane'
 import type { Backplane } from './backplane'

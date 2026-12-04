@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 import { tanstackStart } from '@tanstack/react-start/plugin/vite'
 import viteReact from '@vitejs/plugin-react'
-import { noda as nodaDev } from '@noda/vite'
+import { noda as nodaDev } from '@praxem/vite'
 import { noda } from './src/server/runtime'
 import { webRole } from './src/server/role'
 

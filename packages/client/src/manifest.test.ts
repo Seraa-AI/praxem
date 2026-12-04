@@ -1,4 +1,4 @@
-import type { ActionManifestEntry, App } from '@noda/core'
+import type { ActionManifestEntry, App } from '@praxem/core'
 import { describe, expect, it } from 'vitest'
 import { createClient } from './client'
 import { httpTransport, type HttpTransport } from './transport'

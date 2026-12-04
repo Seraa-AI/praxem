@@ -12,7 +12,7 @@ a host, a table or a credential, so it stays on the server: the runtime logs it 
 `invocation.failed`, and a server-side caller of `runtime.invoke` finds it on `error.cause`.
 
 ```ts
-import { errors } from '@noda/core'
+import { errors } from '@praxem/core'
 
 throw errors.notFound('No note with that id.') // the client reads this, with a 404
 ```

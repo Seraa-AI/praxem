@@ -1,5 +1,5 @@
 import { HeadContent, Scripts, createRootRoute } from '@tanstack/react-router'
-import { NodaProvider } from '@noda/react'
+import { NodaProvider } from '@praxem/react'
 import { useState, type ReactNode } from 'react'
 import { createTodoClient } from '../noda/client'
 import { ChatPanel } from '../components/ChatPanel'

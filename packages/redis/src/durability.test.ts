@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import type { ProjectionRecord } from '@noda/core'
+import type { ProjectionRecord } from '@praxem/core'
 import { connect, keyspace, type IoRedis } from './client'
 import { createRedisIdempotencyStore } from './idempotency'
 import { createRedisOutbox } from './outbox'

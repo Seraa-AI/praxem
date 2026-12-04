@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import type { ServerFrame } from '@noda/protocol'
+import type { ServerFrame } from '@praxem/protocol'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import { silentSink } from './logger'
 import { defineApp, definePlugin } from './plugin'

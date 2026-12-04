@@ -1,10 +1,15 @@
 import { anthropic } from '@ai-sdk/anthropic'
 import { stepCountIs, streamText, tool, type ModelMessage, type ToolSet } from 'ai'
-import { createContextProvider, textStream, type TextChunk, type ToolDescriptor } from '@noda/core'
+import {
+  createContextProvider,
+  textStream,
+  type TextChunk,
+  type ToolDescriptor,
+} from '@praxem/core'
 import { z } from 'zod'
 import type { TodoAgent, TodoAgentContext } from '../todos/agent'
 import type { todoParts } from '../todos/parts'
-import type { ThreadWrite } from '@noda/core'
+import type { ThreadWrite } from '@praxem/core'
 
 /**
  * The Vercel AI SDK, wired to Noda's thread.

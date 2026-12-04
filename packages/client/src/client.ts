@@ -10,9 +10,9 @@ import type {
   ResourceEntity,
   StandardSchemaV1,
   TopicScheme,
-} from '@noda/core'
-import { spreadIf } from '@noda/core'
-import { defaultTopicScheme, validate } from '@noda/core'
+} from '@praxem/core'
+import { spreadIf } from '@praxem/core'
+import { defaultTopicScheme, validate } from '@praxem/core'
 import { ActionCallError, ClientResetError } from './transport'
 import type {
   MessagePartWire,
@@ -23,7 +23,7 @@ import type {
   ServerFrame,
   ThreadEvent,
   WireError,
-} from '@noda/protocol'
+} from '@praxem/protocol'
 import { NormalizedCache } from './cache'
 import {
   addPendingMessage,

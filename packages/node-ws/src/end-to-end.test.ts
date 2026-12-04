@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http'
 import { afterEach, expect, it } from 'vitest'
-import { websocketTransport, type RealtimeStatus } from '@noda/client'
+import { websocketTransport, type RealtimeStatus } from '@praxem/client'
 import {
   createNoda,
   defineApp,
@@ -8,8 +8,8 @@ import {
   memoryStorage,
   silentSink,
   type Principal,
-} from '@noda/core'
-import type { ServerFrame } from '@noda/protocol'
+} from '@praxem/core'
+import type { ServerFrame } from '@praxem/protocol'
 import { z } from 'zod'
 import { attachNodeSockets } from './index'
 

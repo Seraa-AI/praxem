@@ -3,7 +3,7 @@ import {
   type Outbox,
   type OutboxRecord,
   type TransactionRunner,
-} from '@noda/core'
+} from '@praxem/core'
 
 /**
  * The model to add to your Prisma schema. The outbox needs nothing else.

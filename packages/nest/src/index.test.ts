@@ -1,7 +1,7 @@
 import 'reflect-metadata'
 import type { INestApplication } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
-import { httpTransport } from '@noda/client'
+import { httpTransport } from '@praxem/client'
 import {
   createNoda,
   defineApp,
@@ -9,7 +9,7 @@ import {
   memoryStorage,
   silentSink,
   type Noda,
-} from '@noda/core'
+} from '@praxem/core'
 import { afterEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
 import { z } from 'zod'

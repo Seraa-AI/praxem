@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ServerFrame } from '@noda/protocol'
+import type { ServerFrame } from '@praxem/protocol'
 import { createClient } from './client'
 import type { ActionResponse, HttpTransport, RealtimeStatus, RealtimeTransport } from './transport'
 

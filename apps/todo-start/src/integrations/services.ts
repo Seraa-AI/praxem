@@ -1,4 +1,4 @@
-import { defineService } from '@noda/core'
+import { defineService } from '@praxem/core'
 
 /**
  * The same value always gives the same string, whatever order its keys were

@@ -1,4 +1,4 @@
-import type { Topic } from '@noda/protocol'
+import type { Topic } from '@praxem/protocol'
 import type { Principal } from './context'
 import type { InferIn, InferOut, StandardSchemaV1 } from './schema'
 
