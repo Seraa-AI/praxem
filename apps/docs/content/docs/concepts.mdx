@@ -321,4 +321,8 @@ grant: resource({
 An action that writes one records the re-check with the change, in the same transaction on a
 transactional outbox. A revoked grant and the sockets relying on it are then dropped together, or
 not at all. A deletion carries no record to narrow by, so it re-checks every socket. `grantsAccess:
-true` always does. A write that isn't an action still calls `revalidateSessions` after it commits.
+true` always does. A write that isn't an action announces the re-check, in its own transaction where it can:
+
+```ts
+await outbox.append(announcements([{ revalidate: { userId } }], { source: 'graphql' }), tx)
+```

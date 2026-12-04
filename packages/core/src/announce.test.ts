@@ -61,6 +61,21 @@ describe('runtime.announce', () => {
 })
 
 describe('announcements', () => {
+  it('re-checks the sockets a revocation names', async () => {
+    const { runtime, frames, watch } = setup()
+    watch('control/sessions')
+    await runtime.announce([{ revalidate: { userId: 'bob' } }, { revalidate: {} }])
+    await runtime.drainProjections()
+
+    expect(frames).toEqual([
+      { topic: 'control/sessions', t: 'sessions.revalidate' },
+      { topic: 'control/sessions', t: 'sessions.revalidate' },
+    ])
+    const [bob, everyone] = announcements([{ revalidate: { userId: 'bob' } }, { revalidate: {} }])
+    expect(bob?.frame).toEqual({ t: 'sessions.revalidate', userId: 'bob' })
+    expect(everyone?.frame).toEqual({ t: 'sessions.revalidate' })
+  })
+
   it('names topics as the runtime does, under the same scheme', async () => {
     const topics: TopicScheme = {
       ...defaultTopicScheme,
