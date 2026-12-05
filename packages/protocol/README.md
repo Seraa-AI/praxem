@@ -6,4 +6,4 @@ The wire contract between a Praxem runtime and its clients: frame types, the cod
 pnpm add @praxem/protocol
 ```
 
-Apache-2.0. Part of [Praxem](https://github.com/Seraa-AI/noda#readme).
+Apache-2.0. Part of [Praxem](https://github.com/Seraa-AI/praxem#readme).

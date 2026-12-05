@@ -34,4 +34,4 @@ JSON object, never a bare `null`.
 too. For any other Node server, `createNodeMiddleware(praxem.handler, { prefix })` and
 `attachNodeSockets(praxem).attach(server)` are the two pieces it combines.
 
-Node only. Apache-2.0. Part of [Praxem](https://github.com/Seraa-AI/noda#readme).
+Node only. Apache-2.0. Part of [Praxem](https://github.com/Seraa-AI/praxem#readme).

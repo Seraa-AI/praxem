@@ -61,4 +61,4 @@ not arrive. srvx, which runs Start's Node build, takes `plugins` from the entry'
 build bundled.
 
 Node (srvx) deployments. Serverless targets that cannot hold a socket open need a separate realtime
-host. Apache-2.0. Part of [Praxem](https://github.com/Seraa-AI/noda#readme).
+host. Apache-2.0. Part of [Praxem](https://github.com/Seraa-AI/praxem#readme).

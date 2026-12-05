@@ -28,7 +28,7 @@ const PRIMITIVES = [
   },
 ]
 
-const GITHUB_URL = 'https://github.com/Seraa-AI/noda'
+const GITHUB_URL = 'https://github.com/Seraa-AI/praxem'
 
 function HomePage() {
   return (

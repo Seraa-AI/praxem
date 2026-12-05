@@ -19,4 +19,4 @@ const client = createClient<App>({
 await client.actions.todos.create({ title: 'Buy milk' })
 ```
 
-Browser-safe. Apache-2.0. Part of [Praxem](https://github.com/Seraa-AI/noda#readme).
+Browser-safe. Apache-2.0. Part of [Praxem](https://github.com/Seraa-AI/praxem#readme).

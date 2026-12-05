@@ -12,7 +12,7 @@ region: fra
 services:
   - name: docs
     github:
-      repo: Seraa-AI/noda
+      repo: Seraa-AI/praxem
       branch: main
       deploy_on_push: true
     # The repository root, because the docs app builds the workspace packages
