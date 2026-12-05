@@ -7,9 +7,9 @@
     "react",
     "hooks"
   ],
-  "homepage": "https://github.com/Seraa-AI/noda/tree/main/packages/react#readme",
+  "homepage": "https://github.com/Seraa-AI/praxem/tree/main/packages/react#readme",
   "bugs": {
-    "url": "https://github.com/Seraa-AI/noda/issues"
+    "url": "https://github.com/Seraa-AI/praxem/issues"
   },
   "license": "Apache-2.0",
   "type": "module",
@@ -67,7 +67,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Seraa-AI/noda.git",
+    "url": "git+https://github.com/Seraa-AI/praxem.git",
     "directory": "packages/react"
   },
   "author": "Seraa AI",

@@ -63,4 +63,4 @@ and before the delete enqueues again under the same key, which BullMQ's `jobId` 
 Keep a transaction short: an action that waits on a model or a provider should be split into
 actions that each commit.
 
-Apache-2.0. Part of [Praxem](https://github.com/Seraa-AI/noda#readme).
+Apache-2.0. Part of [Praxem](https://github.com/Seraa-AI/praxem#readme).

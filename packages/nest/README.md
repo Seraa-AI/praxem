@@ -54,4 +54,4 @@ export class Billing {
 In a worker built with `NestFactory.createApplicationContext`, there is no HTTP server: the module
 starts the runtime (and its jobs, in the combined role) and serves nothing.
 
-Express platform. Apache-2.0. Part of [Praxem](https://github.com/Seraa-AI/noda#readme).
+Express platform. Apache-2.0. Part of [Praxem](https://github.com/Seraa-AI/praxem#readme).
