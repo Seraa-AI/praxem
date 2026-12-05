@@ -5,7 +5,7 @@ import { createClient } from '@praxem/client'
 import type { ActionResponse, Client, HttpTransport } from '@praxem/client'
 import type { App } from '@praxem/core'
 import { useAction, useCollection, useResource, useResourceState } from './hooks'
-import { NodaProvider } from './provider'
+import { PraxemProvider } from './provider'
 
 interface Note {
   id: string
@@ -36,7 +36,7 @@ function countingHttp(answer: (action: string, input: unknown) => ActionResponse
 
 function wrapperFor(client: Client<App>) {
   return function Wrapper({ children }: { children: ReactNode }) {
-    return <NodaProvider client={client}>{children}</NodaProvider>
+    return <PraxemProvider client={client}>{children}</PraxemProvider>
   }
 }
 

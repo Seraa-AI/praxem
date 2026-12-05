@@ -1,14 +1,14 @@
 import type { Server } from 'node:http'
 import { httpTransport } from '@praxem/client'
-import { createNoda, defineApp, definePlugin, memoryStorage, silentSink } from '@praxem/core'
+import { createPraxem, defineApp, definePlugin, memoryStorage, silentSink } from '@praxem/core'
 import express from 'express'
 import { afterEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
 import { z } from 'zod'
-import { nodaExpress } from './express'
+import { praxemExpress } from './express'
 
 function runtime() {
-  return createNoda({
+  return createPraxem({
     app: defineApp({
       plugins: [
         definePlugin({
@@ -55,10 +55,10 @@ const echo = (origin: string) =>
     body: JSON.stringify({ text: 'hello' }),
   }).then((response) => response.json())
 
-describe('nodaExpress', () => {
+describe('praxemExpress', () => {
   it('serves the routes under the prefix', async () => {
-    const noda = runtime()
-    const api = nodaExpress(noda)
+    const praxem = runtime()
+    const api = praxemExpress(praxem)
     const app = express()
     app.use(api.prefix, api.routes)
     const { origin } = await listen(app)
@@ -67,9 +67,9 @@ describe('nodaExpress', () => {
   })
 
   it('reads a body that express.json() already parsed', async () => {
-    const api = nodaExpress(runtime())
+    const api = praxemExpress(runtime())
     const app = express()
-    // The common setup, and the one that used to hand Noda an empty body.
+    // The common setup, and the one that used to hand Praxem an empty body.
     app.use(express.json())
     app.use(api.prefix, api.routes)
     const { origin } = await listen(app)
@@ -78,9 +78,9 @@ describe('nodaExpress', () => {
   })
 
   it('serves an action with no input after express.json(), as the client calls it', async () => {
-    const api = nodaExpress(runtime())
+    const api = praxemExpress(runtime())
     const app = express()
-    // Strict by default: a top-level `null` body is refused before Noda sees it.
+    // Strict by default: a top-level `null` body is refused before Praxem sees it.
     app.use(express.json())
     app.use(api.prefix, api.routes)
     const { origin } = await listen(app)
@@ -91,14 +91,14 @@ describe('nodaExpress', () => {
   })
 
   it('takes the socket upgrade, and closes the runtime with the server', async () => {
-    const noda = runtime()
+    const praxem = runtime()
     let closed = false
-    const close = noda.close.bind(noda)
-    noda.close = async () => {
+    const close = praxem.close.bind(praxem)
+    praxem.close = async () => {
       closed = true
       await close()
     }
-    const api = nodaExpress(noda)
+    const api = praxemExpress(praxem)
     const app = express()
     app.use(api.prefix, api.routes)
     const { server, origin } = await listen(app)

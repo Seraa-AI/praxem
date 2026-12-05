@@ -1,5 +1,5 @@
 import type { Server as HttpServer } from 'node:http'
-import type { MountOptions, Noda } from '@praxem/core'
+import type { MountOptions, Praxem } from '@praxem/core'
 import { attachNodeSockets, type NodeWebSocketOptions } from '@praxem/node-ws'
 
 /**
@@ -14,7 +14,7 @@ export interface SrvxServerLike {
 /** A srvx server plugin. srvx calls it once, while the server is being constructed. */
 export type SrvxPlugin = (server: SrvxServerLike) => void
 
-export interface NodaStartOptions extends MountOptions {
+export interface PraxemStartOptions extends MountOptions {
   /** Passed to `attachNodeSockets`: the socket path, frame limits, session revalidation. */
   sockets?: NodeWebSocketOptions
 }
@@ -25,32 +25,32 @@ export interface NodaStartOptions extends MountOptions {
  * ```ts
  * // src/server.ts
  * import handler, { createServerEntry } from '@tanstack/react-start/server-entry'
- * import { nodaStart } from '@praxem/tanstack-start'
- * import { noda } from './server/noda'
+ * import { praxemStart } from '@praxem/tanstack-start'
+ * import { praxem } from './server/praxem'
  *
- * export default await nodaStart(noda, createServerEntry({ fetch: handler.fetch }))
+ * export default await praxemStart(praxem, createServerEntry({ fetch: handler.fetch }))
  * ```
  *
- * Opens the runtime (and closes it on SIGTERM and SIGINT) as `noda.mount`
+ * Opens the runtime (and closes it on SIGTERM and SIGINT) as `praxem.mount`
  * does, and adds a srvx plugin that takes the WebSocket upgrade for `/_ai`.
  * `srvx serve --entry dist/server/server.js` reads `plugins` from the entry's
  * default export, so the socket is attached to the server that serves the
  * app, by the runtime the build bundled, with no separate server script.
  *
  * Start's fetch-style entry has no upgrade hook of its own: without this, a
- * deployed Start app serves Noda's HTTP routes and never its socket.
+ * deployed Start app serves Praxem's HTTP routes and never its socket.
  */
-export async function nodaStart<Entry extends object>(
-  noda: Noda,
+export async function praxemStart<Entry extends object>(
+  praxem: Praxem,
   entry: Entry,
-  options: NodaStartOptions = {},
+  options: PraxemStartOptions = {},
 ): Promise<Entry & { plugins: SrvxPlugin[] }> {
   const { sockets, ...mount } = options
-  const mounted = await noda.mount(entry, mount)
+  const mounted = await praxem.mount(entry, mount)
   const existing: unknown = 'plugins' in mounted ? mounted.plugins : undefined
   return {
     ...mounted,
-    plugins: [...(Array.isArray(existing) ? existing : []), nodaSockets(noda, sockets)],
+    plugins: [...(Array.isArray(existing) ? existing : []), praxemSockets(praxem, sockets)],
   }
 }
 
@@ -63,12 +63,12 @@ export async function nodaStart<Entry extends object>(
  * before any connection can arrive. Under srvx's dev loader there is no
  * server at all; in development `@praxem/vite` takes the upgrade instead.
  */
-export function nodaSockets(noda: Noda, options?: NodeWebSocketOptions): SrvxPlugin {
+export function praxemSockets(praxem: Praxem, options?: NodeWebSocketOptions): SrvxPlugin {
   return (server) => {
     queueMicrotask(() => {
       const http = server.node?.server
       if (!isHttpServer(http)) return
-      const adapter = attachNodeSockets(noda, options)
+      const adapter = attachNodeSockets(praxem, options)
       adapter.attach(http)
       http.once('close', () => adapter.close())
     })

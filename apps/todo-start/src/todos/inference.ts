@@ -5,7 +5,7 @@ import type { Todo } from './schema'
  * What the plugin needs from *some* intelligence stack. The plugin declares the
  * shape; the application supplies the implementation (Vercel AI SDK, TanStack
  * AI, Mastra, an internal service, or the fake in `src/server/inference.ts`).
- * Noda itself never sees this type.
+ * Praxem itself never sees this type.
  */
 export interface TodoInference {
   executeTodo(todo: Todo): AsyncIterable<ExecutionChunk> | Promise<AsyncIterable<ExecutionChunk>>

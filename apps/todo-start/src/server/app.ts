@@ -77,7 +77,7 @@ export const app = defineApp({
     sessionPlugin,
     createTodosPlugin({ inference, agent }),
     // Seraa's integrations, shaped as Seraa declares them. In memory: they are
-    // here to hold Noda to Seraa's contract, and their tests are the point.
+    // here to hold Praxem to Seraa's contract, and their tests are the point.
     integrationsPlugin,
     calendarPlugin,
     knowledgePlugin,

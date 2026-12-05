@@ -1,8 +1,8 @@
-Yes. With everything we have now, the Todo example can become a much better **reference application for Noda** because it exercises the framework without making Noda own inference.
+Yes. With everything we have now, the Todo example can become a much better **reference application for Praxem** because it exercises the framework without making Praxem own inference.
 
 I’d define the spike around one principle:
 
-> **Noda owns application semantics around AI work. It does not own the AI call.**
+> **Praxem owns application semantics around AI work. It does not own the AI call.**
 
 So the Todo app proves resources, actions, threads, typed parts, realtime projection, normalized cache, transport portability, and pluggable inference.
 
@@ -79,7 +79,7 @@ AI library
      │
      │ produces data/streams
      ▼
-Noda action
+Praxem action
      │
      ├── writes typed Thread Parts
      ├── mutates Resources
@@ -102,7 +102,7 @@ apps/
       client.ts
 
 packages/
-  noda/
+  praxem/
     core/
     protocol/
     client/
@@ -239,7 +239,7 @@ defineResource({
 })
 ```
 
-gives Noda a canonical identity:
+gives Praxem a canonical identity:
 
 ```text
 todo:123
@@ -277,7 +277,7 @@ resource/todo/123
 
 The Todo plugin doesn't declare it.
 
-Noda knows:
+Praxem knows:
 
 ```text
 Todo
@@ -330,12 +330,12 @@ const todos = await todoRepository.list()
 or eventually:
 
 ```ts
-await noda.resources.list("todo", ...);
+await praxem.resources.list("todo", ...);
 ```
 
-The key isn't that Noda must replace every read.
+The key isn't that Praxem must replace every read.
 
-It's that whatever returns resources can normalize them into the Noda client cache.
+It's that whatever returns resources can normalize them into the Praxem client cache.
 
 ---
 
@@ -348,7 +348,7 @@ const client = createClient<typeof app>({
   }),
 
   realtime: websocketTransport({
-    url: '/_noda',
+    url: '/_praxem',
   }),
 })
 ```
@@ -512,7 +512,7 @@ ctx.socket.send(...)
 
 ---
 
-# 13. Noda records resource changes automatically
+# 13. Praxem records resource changes automatically
 
 The plugin store wrapper records:
 
@@ -537,7 +537,7 @@ into an invocation-local change set:
 
 Action succeeds.
 
-Then Noda commits the projection.
+Then Praxem commits the projection.
 
 ```text
 todos.create
@@ -557,7 +557,7 @@ projection runtime
 
 This is an important limit.
 
-Noda can safely know:
+Praxem can safely know:
 
 ```text
 todo:123 exists
@@ -603,7 +603,7 @@ Simple and correct.
 
 # 15. Execute happens inside a Thread
 
-This is where Noda becomes AI-native.
+This is where Praxem becomes AI-native.
 
 The user doesn't primarily do:
 
@@ -718,7 +718,7 @@ but the action only sees its composed execution context.
 
 This is crucial.
 
-Noda does **not** define:
+Praxem does **not** define:
 
 ```ts
 ctx.ai.generateText(...)
@@ -759,7 +759,7 @@ ctx.thread
 
 because the application composed those facilities.
 
-Noda doesn't know what `inference` means.
+Praxem doesn't know what `inference` means.
 
 That's a strong property.
 
@@ -816,7 +816,7 @@ Still:
 ```text
 no WebSocket
 no Redis stream
-no Vercel SDK dependency in Noda
+no Vercel SDK dependency in Praxem
 ```
 
 ---
@@ -854,11 +854,11 @@ custom code
 another service
 ```
 
-Noda doesn't care.
+Praxem doesn't care.
 
 ---
 
-# 21. Parse before entering Noda
+# 21. Parse before entering Praxem
 
 Provider data is untrusted until validated.
 
@@ -901,7 +901,7 @@ trusted execution stream
 
 ---
 
-# 22. Map provider data into Noda Parts
+# 22. Map provider data into Praxem Parts
 
 Then:
 
@@ -938,7 +938,7 @@ That's exactly where the boundary should be.
 
 ---
 
-# 23. Noda itself can expose `ReadableStream`
+# 23. Praxem itself can expose `ReadableStream`
 
 The Thread runtime should also expose a Web API stream.
 
@@ -989,7 +989,7 @@ thread is writable by this context
 message is still active
 ```
 
-Only after that does Noda turn it into a protocol frame.
+Only after that does Praxem turn it into a protocol frame.
 
 ---
 
@@ -999,7 +999,7 @@ Something minimal:
 
 ```ts
 const ThreadPartFrame = z.object({
-  protocol: z.literal('noda/1'),
+  protocol: z.literal('praxem/1'),
 
   type: z.literal('thread.part'),
 
@@ -1062,7 +1062,7 @@ Runtime schemas give trust.
 One browser connection:
 
 ```text
-ws://app/_noda
+ws://app/_praxem
 ```
 
 contains:
@@ -1197,7 +1197,7 @@ await ctx.store.todos.update(todo.id, {
 })
 ```
 
-Noda's store wrapper records:
+Praxem's store wrapper records:
 
 ```ts
 {
@@ -1612,7 +1612,7 @@ That is the differentiation in executable form.
 
 ---
 
-# 42. The core Noda package needs surprisingly little
+# 42. The core Praxem package needs surprisingly little
 
 For this Todo spike:
 
@@ -1654,12 +1654,12 @@ That's enough.
 
 ---
 
-# 43. Things Noda explicitly does not provide
+# 43. Things Praxem explicitly does not provide
 
 This should be in the README very early:
 
 ```text
-Noda does not provide:
+Praxem does not provide:
 
 - models
 - model routing
@@ -1672,7 +1672,7 @@ Noda does not provide:
 
 Instead:
 
-> **Bring whatever intelligence stack you want. Noda provides the application runtime around it.**
+> **Bring whatever intelligence stack you want. Praxem provides the application runtime around it.**
 
 That's clean.
 
@@ -1695,7 +1695,7 @@ Node HTTP
 
 ### Inference portability
 
-Replace Vercel AI SDK with a fake `ReadableStream` without changing Noda.
+Replace Vercel AI SDK with a fake `ReadableStream` without changing Praxem.
 
 ### Automatic realtime
 
@@ -1737,7 +1737,7 @@ If the spike passes those tests, we have proved most of the architectural thesis
 
 ---
 
-## The Todo app now becomes a much better demonstration of what Noda actually is
+## The Todo app now becomes a much better demonstration of what Praxem actually is
 
 The interesting demo isn't:
 
@@ -1745,7 +1745,7 @@ The interesting demo isn't:
 
 It is:
 
-> **“Look: I used whatever AI library I wanted, wrote ordinary plugin/domain code, and Noda turned it into a typed, realtime, resumable, thread-based application with synchronized client state.”**
+> **“Look: I used whatever AI library I wanted, wrote ordinary plugin/domain code, and Praxem turned it into a typed, realtime, resumable, thread-based application with synchronized client state.”**
 
 That is the actual product.
 

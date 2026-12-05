@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { definePluginExtension, serverBinding } from './extension'
 import type { ExtensionHost } from './extension'
 import { silentSink } from './logger'
-import { createNoda } from './noda'
+import { createPraxem } from './praxem'
 import { defineApp, definePlugin } from './plugin'
 import { createRuntime } from './runtime'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
@@ -58,7 +58,7 @@ function plugins(built: string[]) {
     ],
   })
   // The same extension, a different server half: what a registry keyed by
-  // plugin id would otherwise have to hold beside Noda's.
+  // plugin id would otherwise have to hold beside Praxem's.
   const mail = definePlugin({
     id: 'microsoft-mail',
     extensions: [
@@ -88,20 +88,20 @@ describe('extension server halves', () => {
   it('builds each plugin its own server half from the app services', async () => {
     const built: string[] = []
     const { calendar, mail } = plugins(built)
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({ plugins: [calendar, mail], services: { tokens } }),
       log: silentSink,
       singleton: false,
     })
-    await noda.start()
+    await praxem.start()
 
-    const google = integrationServer.of(calendar, noda.runtime)
+    const google = integrationServer.of(calendar, praxem.runtime)
     expect(google?.provider).toBe('google')
     expect(google?.token('conn_1')).toBe('token-for-conn_1')
     expect(google?.watcher).toEqual({ pollEveryMinutes: 15 })
-    expect(integrationServer.of(mail, noda.runtime)?.provider).toBe('microsoft')
+    expect(integrationServer.of(mail, praxem.runtime)?.provider).toBe('microsoft')
 
-    await noda.close()
+    await praxem.close()
   })
 
   it('builds nothing until asked, then once per set of services', () => {
@@ -137,14 +137,14 @@ describe('extension server halves', () => {
 
   it('keeps the server half out of every metadata read', async () => {
     const { calendar } = plugins([])
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({ plugins: [calendar], services: { tokens } }),
       log: silentSink,
       singleton: false,
     })
 
     expect(integration.get(calendar)).toEqual({ vendor: 'google', secretHint: 'do-not-ship' })
-    const projection = await noda.runtime.projectExtensions({ orgId: 'o' })
+    const projection = await praxem.runtime.projectExtensions({ orgId: 'o' })
     expect(projection.plugins).toEqual({
       'google-calendar': { 'seraa.integration': { vendor: 'google' } },
     })
@@ -167,12 +167,17 @@ describe('extension server halves', () => {
         }
       },
     }
-    const noda = createNoda({ app, log: silentSink, singleton: false, extensionHosts: [watchers] })
+    const praxem = createPraxem({
+      app,
+      log: silentSink,
+      singleton: false,
+      extensionHosts: [watchers],
+    })
 
-    const running = noda.work({ signals: [], signal: new AbortController().signal })
-    while (!noda.running) await new Promise((resolve) => setTimeout(resolve, 1))
+    const running = praxem.work({ signals: [], signal: new AbortController().signal })
+    while (!praxem.running) await new Promise((resolve) => setTimeout(resolve, 1))
     expect(started).toEqual(['google-calendar every 15m'])
-    await noda.close()
+    await praxem.close()
     await running
   })
 

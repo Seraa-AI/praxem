@@ -1,6 +1,6 @@
 # The Projection Boundary
 
-> Every subsystem in Noda eventually asks the same question: **how do you hand
+> Every subsystem in Praxem eventually asks the same question: **how do you hand
 > off from durable truth to live observation without a gap or an overlap?**
 
 Three subsystems have now asked it independently, and two have answered it
@@ -25,7 +25,7 @@ There are only two ways to get it wrong, and they are not equally survivable.
 
 **Overlap** — the live stream starts before the durable read finishes, so events
 arrive twice or out of order. This _sounds_ like the benign one. It is not,
-because every Noda client refuses anything at or below the cursor it has already
+because every Praxem client refuses anything at or below the cursor it has already
 applied — which is exactly what makes at-least-once delivery safe. So one early
 live frame advances the cursor past the replay, and the replay then **vanishes
 as it lands**. Overlap silently becomes loss.

@@ -2,7 +2,7 @@
   "name": "example-nest",
   "private": true,
   "type": "module",
-  "description": "Noda in a NestJS app: NodaModule serves the API and the socket beside your own controllers.",
+  "description": "Praxem in a NestJS app: PraxemModule serves the API and the socket beside your own controllers.",
   "scripts": {
     "dev": "tsx watch src/main.ts",
     "build": "vite build",
@@ -14,7 +14,7 @@
     "@nestjs/common": "^12.6.3",
     "@nestjs/core": "^12.6.3",
     "@nestjs/platform-express": "^12.6.3",
-    "@noda-examples/notes": "workspace:*",
+    "@praxem-examples/notes": "workspace:*",
     "@praxem/core": "workspace:*",
     "@praxem/nest": "workspace:*",
     "express": "^5.1.0",

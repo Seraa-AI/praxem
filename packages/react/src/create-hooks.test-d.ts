@@ -1,10 +1,10 @@
 /**
- * Type-level acceptance for `createNodaHooks().useCollection`. Checked by
+ * Type-level acceptance for `createPraxemHooks().useCollection`. Checked by
  * `tsc --noEmit`; each negative is a `@ts-expect-error`.
  */
 import { defineAction, defineApp, definePlugin, defineResource } from '@praxem/core'
 import { z } from 'zod'
-import { createNodaHooks } from './create-hooks'
+import { createPraxemHooks } from './create-hooks'
 
 const Note = z.object({ id: z.string(), title: z.string() })
 
@@ -24,7 +24,7 @@ const notes = definePlugin({
 })
 const app = defineApp({ plugins: [notes] })
 
-const { useCollection, useResourceState } = createNodaHooks<typeof app>()
+const { useCollection, useResourceState } = createPraxemHooks<typeof app>()
 
 export function Probe() {
   const list = useCollection('notes', { action: 'notes.list' })

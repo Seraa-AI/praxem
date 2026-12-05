@@ -11,7 +11,7 @@
  * would read as a broken factory rather than as the experiment it is.
  */
 import '../src/server/env'
-import { consoleSink, createNoda, defineApp, defineRunner, definePlugin } from '@praxem/core'
+import { consoleSink, createPraxem, defineApp, defineRunner, definePlugin } from '@praxem/core'
 import type { Middleware } from '@praxem/core'
 import { deliver, type Queued } from '../src/server/jobs'
 import { redis as redisStorage } from '@praxem/redis'
@@ -97,7 +97,7 @@ const runner = defineRunner({
   stop: ({ queue }) => queue.close(),
 })
 
-const noda = createNoda({
+const praxem = createPraxem({
   app: defineApp({
     plugins: [plugin],
     runners: { background: runner },
@@ -109,5 +109,5 @@ const noda = createNoda({
   log: consoleSink({ level: 'debug' }),
 })
 
-noda.log.info('crash.worker-up', `worker ${name} consuming`, { worker: name })
-await noda.work()
+praxem.log.info('crash.worker-up', `worker ${name} consuming`, { worker: name })
+await praxem.work()

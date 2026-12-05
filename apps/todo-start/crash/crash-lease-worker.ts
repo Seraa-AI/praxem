@@ -1,13 +1,13 @@
 /**
  * One worker for the crash-lease harness. See `crash-lease.ts`.
  *
- * A real Noda runtime on real Redis, consuming a real BullMQ queue. The action
+ * A real Praxem runtime on real Redis, consuming a real BullMQ queue. The action
  * sleeps and increments a counter in Redis, so "did the body run twice" is a
  * fact rather than an inference from log lines that may not have been flushed
  * when the process was killed.
  */
 import '../src/server/env'
-import { consoleSink, createNoda, defineApp, defineRunner, definePlugin } from '@praxem/core'
+import { consoleSink, createPraxem, defineApp, defineRunner, definePlugin } from '@praxem/core'
 import type { Job } from '@praxem/core'
 import { redis as redisStorage } from '@praxem/redis'
 import { Queue, Worker } from 'bullmq'
@@ -74,7 +74,7 @@ const runner = defineRunner({
   stop: ({ queue }) => queue.close(),
 })
 
-const noda = createNoda({
+const praxem = createPraxem({
   app: defineApp({ plugins: [plugin], runners: { background: runner } }),
   storage: redisStorage(process.env.REDIS_URL!),
   invocationLeaseMs: Number(process.env.CRASH_LEASE_MS),
@@ -82,5 +82,5 @@ const noda = createNoda({
   log: consoleSink({ level: 'debug' }),
 })
 
-noda.log.info('crash.worker-up', `worker ${name} consuming`, { worker: name })
-await noda.work()
+praxem.log.info('crash.worker-up', `worker ${name} consuming`, { worker: name })
+await praxem.work()

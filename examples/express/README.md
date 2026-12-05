@@ -1,6 +1,6 @@
 # Express
 
-Noda in an Express server. `nodaExpress` gives the routes as middleware and `attach(server)` takes the
+Praxem in an Express server. `praxemExpress` gives the routes as middleware and `attach(server)` takes the
 `/_ai` socket; your own routes and middleware sit beside them.
 
 ```sh

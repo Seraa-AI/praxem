@@ -1,9 +1,9 @@
 {
   "name": "@praxem/client",
   "version": "0.1.0",
-  "description": "Transport-neutral Noda client: normalized cache, topics, thread state.",
+  "description": "Transport-neutral Praxem client: normalized cache, topics, thread state.",
   "keywords": [
-    "noda",
+    "praxem",
     "cache",
     "realtime",
     "client"

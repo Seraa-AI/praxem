@@ -2,7 +2,7 @@
   "name": "docs",
   "private": true,
   "type": "module",
-  "description": "The Noda documentation site. Deployed by DigitalOcean App Platform from .do/app.yaml.",
+  "description": "The Praxem documentation site. Deployed by DigitalOcean App Platform from .do/app.yaml.",
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",

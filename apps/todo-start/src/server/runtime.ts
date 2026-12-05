@@ -1,10 +1,10 @@
-import { createNoda, type Noda } from '@praxem/core'
+import { createPraxem, type Praxem } from '@praxem/core'
 import { redis } from '@praxem/redis'
 import { integrationsHosts } from '../integrations/host'
 import { app } from './app'
 
 /**
- * The whole of standing up Noda.
+ * The whole of standing up Praxem.
  *
  * What is not here is the interesting part. No durability ports assembled by
  * hand, no job-queue/runtime cycle closed with a mutable reference, no
@@ -12,8 +12,8 @@ import { app } from './app'
  * plugin answers a conversation is declared by the plugin that hosts it, not
  * by whatever process happens to be serving HTTP.
  */
-export function createTodoNoda(): Noda {
-  return createNoda({
+export function createTodoPraxem(): Praxem {
+  return createPraxem({
     app,
     // Where this application's data lives, stated once. `null` is in-memory and
     // says so at boot; a URL is Redis. There is no third state where half of it
@@ -30,9 +30,10 @@ export function createTodoNoda(): Noda {
 
     // No `log` either. The default sink already shows everything while
     // developing, drops `debug` in production, writes JSON where a collector is
-    // reading, and takes `NODA_LOG_LEVEL` when you need more from something
+    // reading, and takes `PRAXEM_LOG_LEVEL` when you need more from something
     // already running. A deployment that wants a different one passes it here.
-    onError: (error) => noda.runtime.log.error('http.failed', 'An HTTP request failed.', { error }),
+    onError: (error) =>
+      praxem.runtime.log.error('http.failed', 'An HTTP request failed.', { error }),
 
     // One runtime per process. The web process and the worker are separate
     // processes, so they no longer need distinct keys to avoid colliding —
@@ -47,4 +48,4 @@ export function createTodoNoda(): Noda {
  * entry point imports it — `start()` here in the server, `work()` in the
  * worker — and never by this file.
  */
-export const noda = createTodoNoda()
+export const praxem = createTodoPraxem()

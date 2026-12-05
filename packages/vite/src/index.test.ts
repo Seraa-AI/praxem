@@ -1,12 +1,12 @@
-import { createNoda, defineApp, definePlugin, memoryStorage, silentSink } from '@praxem/core'
+import { createPraxem, defineApp, definePlugin, memoryStorage, silentSink } from '@praxem/core'
 import { createServer, resolveConfig, type ViteDevServer } from 'vite'
 import { afterEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
 import { z } from 'zod'
-import { noda } from './index'
+import { praxem } from './index'
 
 function app() {
-  return createNoda({
+  return createPraxem({
     app: defineApp({
       plugins: [
         definePlugin({
@@ -30,7 +30,7 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => server.close()))
 })
 
-async function serve(plugin: ReturnType<typeof noda>) {
+async function serve(plugin: ReturnType<typeof praxem>) {
   const server = await createServer({
     configFile: false,
     logLevel: 'silent',
@@ -47,7 +47,7 @@ async function serve(plugin: ReturnType<typeof noda>) {
 describe('the vite plugin', () => {
   it('serves the routes under mount, and the socket on its path', async () => {
     const runtime = app()
-    const { origin } = await serve(noda({ noda: runtime, mount: '/api' }))
+    const { origin } = await serve(praxem({ praxem: runtime, mount: '/api' }))
 
     const response = await fetch(`${origin}/api/actions/demo.ping`, {
       method: 'POST',
@@ -64,7 +64,7 @@ describe('the vite plugin', () => {
   })
 
   it('leaves HTTP to the framework when nothing is mounted', async () => {
-    const { origin } = await serve(noda({ noda: app() }))
+    const { origin } = await serve(praxem({ praxem: app() }))
     const response = await fetch(`${origin}/api/actions/demo.ping`, {
       method: 'POST',
       body: 'null',
@@ -76,8 +76,8 @@ describe('the vite plugin', () => {
     const order: string[] = []
     const runtime = app()
     await serve(
-      noda({
-        noda: async () => {
+      praxem({
+        praxem: async () => {
           order.push('built')
           return runtime
         },
@@ -98,7 +98,7 @@ describe('the vite plugin', () => {
       closed = true
       await close()
     }
-    const { server } = await serve(noda({ noda: runtime, mount: '/api' }))
+    const { server } = await serve(praxem({ praxem: runtime, mount: '/api' }))
     await server.close()
     servers.length = 0
     expect(closed).toBe(true)
@@ -111,8 +111,8 @@ describe('the vite plugin', () => {
         configFile: false,
         logLevel: 'silent',
         plugins: [
-          noda({
-            noda: () => {
+          praxem({
+            praxem: () => {
               built = true
               return app()
             },
@@ -121,7 +121,7 @@ describe('the vite plugin', () => {
       },
       'build',
     )
-    expect(config.plugins.some((plugin) => plugin.name === 'noda')).toBe(false)
+    expect(config.plugins.some((plugin) => plugin.name === 'praxem')).toBe(false)
     expect(built).toBe(false)
   })
 })

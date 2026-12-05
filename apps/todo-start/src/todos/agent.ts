@@ -5,7 +5,7 @@ import type { todoParts } from './parts'
  * What the plugin needs from an agent, and nothing about which one.
  *
  * The mirror of `TodoInference`: the plugin declares a shape, the application
- * supplies something that satisfies it, and Noda never learns what. Vercel AI
+ * supplies something that satisfies it, and Praxem never learns what. Vercel AI
  * SDK, Mastra, an internal service or a fake are all the same to this file.
  */
 export interface TodoAgent {

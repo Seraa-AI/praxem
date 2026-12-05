@@ -6,7 +6,7 @@ description: In memory for development, Redis when it has to survive a restart o
 ```ts
 import { redis } from '@praxem/redis'
 
-createNoda({ app, storage: redis(process.env.REDIS_URL ?? null) })
+createPraxem({ app, storage: redis(process.env.REDIS_URL ?? null) })
 ```
 
 `null` is in memory and says so at boot. A URL is Redis — the thread log, the cross-process
@@ -14,7 +14,7 @@ backplane, the projection outbox and idempotency claims. There is no third state
 is durable.
 
 To share a connection, pass your own ioredis client instead of a URL. Versions 5 and 6 are both
-supported, and Noda leaves a client it did not open open.
+supported, and Praxem leaves a client it did not open open.
 
 ## One process, or two
 

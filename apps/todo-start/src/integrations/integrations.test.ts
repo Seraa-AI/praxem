@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createClient, httpTransport } from '@praxem/client'
 import type { CollectionHandle, RealtimeStatus, RealtimeTransport } from '@praxem/client'
-import { createNoda, createSession, defineApp, memoryStorage, silentSink } from '@praxem/core'
-import type { Noda, Principal, Session, Storage } from '@praxem/core'
+import { createPraxem, createSession, defineApp, memoryStorage, silentSink } from '@praxem/core'
+import type { Praxem, Principal, Session, Storage } from '@praxem/core'
 import type { ServerFrame } from '@praxem/protocol'
 import { completeConnection, integrationRoute, integrationsHosts, startConnection } from './host'
 import { calendarPlugin, integrationsPlugin, knowledgePlugin, legacyCrmPlugin } from './plugins'
@@ -12,7 +12,7 @@ import { approvals, connectionTable, eventMirror, fakeGoogle, pendingConnections
 /**
  * Seraa's nine integration scenarios, run against the real runtime and the real
  * client: HTTP through the app's own handler, realtime through a socket session
- * in this process. Nothing here is mocked on Noda's side of the boundary.
+ * in this process. Nothing here is mocked on Praxem's side of the boundary.
  */
 
 const alice: Principal = { orgId: 'org_a', userId: 'alice' }
@@ -29,15 +29,15 @@ const app = defineApp({
   },
 })
 
-const open: Noda[] = []
+const open: Praxem[] = []
 afterEach(async () => {
-  await Promise.all(open.splice(0).map((noda) => noda.close()))
+  await Promise.all(open.splice(0).map((praxem) => praxem.close()))
 })
 
 async function harness(options: { role?: 'start' | 'work'; storage?: Storage } = {}) {
   const polls: Array<{ run: () => Promise<void>; ms: number }> = []
   let current = alice
-  const noda = createNoda({
+  const praxem = createPraxem({
     app,
     log: silentSink,
     singleton: false,
@@ -50,23 +50,23 @@ async function harness(options: { role?: 'start' | 'work'; storage?: Storage } =
       every: (run, ms) => void polls.push({ run, ms }),
     }),
   })
-  open.push(noda)
+  open.push(praxem)
 
   if (options.role === 'work') {
-    void noda.work({ signals: [], signal: new AbortController().signal })
-    await until(() => noda.running)
+    void praxem.work({ signals: [], signal: new AbortController().signal })
+    await until(() => praxem.running)
   } else {
-    await noda.start()
+    await praxem.start()
   }
 
   let held: Promise<void> = Promise.resolve()
-  const realtime = inProcessRealtime(noda, () => current)
+  const realtime = inProcessRealtime(praxem, () => current)
   const client = createClient<typeof app>({
     http: httpTransport('http://test/api', {
       // The server answers at once; delivery waits while responses are held,
       // which is a response in flight across whatever the test does next.
       fetch: async (input, init) => {
-        const response = await noda.handler(new Request(input, init))
+        const response = await praxem.handler(new Request(input, init))
         await held
         return response
       },
@@ -76,8 +76,8 @@ async function harness(options: { role?: 'start' | 'work'; storage?: Storage } =
   client.connect()
 
   return {
-    noda,
-    runtime: noda.runtime,
+    praxem,
+    runtime: praxem.runtime,
     client,
     realtime,
     polls,
@@ -93,9 +93,9 @@ async function harness(options: { role?: 'start' | 'work'; storage?: Storage } =
     },
     /** The whole OAuth round trip, from the browser that began it. */
     connect: async (principal: Principal, account: string) => {
-      const { url, nonce } = startConnection(noda.runtime, principal, 'google-calendar')
+      const { url, nonce } = startConnection(praxem.runtime, principal, 'google-calendar')
       const state = new URL(url).searchParams.get('state') ?? ''
-      await completeConnection(noda.runtime, {
+      await completeConnection(praxem.runtime, {
         state,
         code: `code-for-${account}`,
         nonce,
@@ -105,7 +105,7 @@ async function harness(options: { role?: 'start' | 'work'; storage?: Storage } =
   }
 }
 
-describe('Seraa integrations on Noda', () => {
+describe('Seraa integrations on Praxem', () => {
   it('catalogue: lists what is on offer, built from the plugins themselves', async () => {
     const { runtime, connect } = await harness()
 
@@ -303,7 +303,7 @@ describe('Seraa integrations on Noda', () => {
     // A web process registers no poll.
     const web = await harness()
     expect(web.polls).toEqual([])
-    await web.noda.close()
+    await web.praxem.close()
 
     const { client, connect, polls } = await harness({ role: 'work' })
     expect(polls.map((poll) => poll.ms)).toEqual([15 * 60_000])
@@ -497,7 +497,7 @@ describe('what has to hold under pressure', () => {
     const started = await get('/integrations/google-calendar/connect')
     const consent = new URL(started?.headers.get('location') ?? '')
     const setCookie = started?.headers.get('set-cookie') ?? ''
-    expect(setCookie).toMatch(/^noda_oauth_nonce=[^;]+; .*HttpOnly.*SameSite=Lax/)
+    expect(setCookie).toMatch(/^praxem_oauth_nonce=[^;]+; .*HttpOnly.*SameSite=Lax/)
     const state = consent.searchParams.get('state') ?? ''
     const callback = `/integrations/callback?state=${state}&code=code-for-alice@firm.test`
 
@@ -591,7 +591,7 @@ function settle(): Promise<void> {
  * is signed in when it connects — which is what makes `reset()`'s reconnect
  * speak for the new principal.
  */
-function inProcessRealtime(noda: Noda, principal: () => Principal) {
+function inProcessRealtime(praxem: Praxem, principal: () => Principal) {
   const frameHandlers = new Set<(frame: ServerFrame) => void>()
   const statusHandlers = new Set<(status: RealtimeStatus) => void>()
   let session: Session | undefined
@@ -603,8 +603,8 @@ function inProcessRealtime(noda: Noda, principal: () => Principal) {
   }
   const openSession = () => {
     const mine: Session = createSession({
-      runtime: noda.runtime,
-      threads: noda.threads,
+      runtime: praxem.runtime,
+      threads: praxem.threads,
       principal: principal(),
       // A frame from a session this transport has since replaced is not delivered.
       send: (frame) => {

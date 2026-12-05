@@ -1,9 +1,9 @@
-export const appName = 'Noda'
+export const appName = 'Praxem'
 export const docsRoute = '/docs'
 export const docsContentRoute = '/llms.mdx'
 
 export const gitConfig = {
   user: 'Seraa-AI',
-  repo: 'noda',
+  repo: 'praxem',
   branch: 'main',
 }

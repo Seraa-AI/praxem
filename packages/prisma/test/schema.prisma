@@ -1,4 +1,4 @@
-// The outbox model exactly as NODA_OUTBOX_MODEL exports it (a test holds the
+// The outbox model exactly as PRAXEM_OUTBOX_MODEL exports it (a test holds the
 // two together), and one domain table to commit alongside it.
 
 generator client {
@@ -10,7 +10,7 @@ datasource db {
   provider = "postgresql"
 }
 
-model NodaOutbox {
+model PraxemOutbox {
   seq       Int      @id @default(autoincrement())
   id        String   @unique
   kind      String

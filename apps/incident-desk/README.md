@@ -1,6 +1,6 @@
 # Incident Desk
 
-A multi-tenant incident-response app on Noda. Operators open incidents, an
+A multi-tenant incident-response app on Praxem. Operators open incidents, an
 investigator agent proposes remediation plans, approvers authorize them, and
 approved plans run against an external system. Everything is in memory, so it
 runs with nothing installed and no model key:

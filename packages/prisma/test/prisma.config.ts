@@ -4,7 +4,7 @@ import { defineConfig } from 'prisma/config'
 // locally `docker run -p 54329:5432 -e POSTGRES_USER=noda -e POSTGRES_PASSWORD=noda
 // -e POSTGRES_DB=noda_test postgres:17-alpine`.
 export const TEST_DATABASE_URL =
-  process.env.NODA_TEST_DATABASE_URL ?? 'postgres://noda:noda@127.0.0.1:54329/noda_test'
+  process.env.PRAXEM_TEST_DATABASE_URL ?? 'postgres://noda:noda@127.0.0.1:54329/noda_test'
 
 export default defineConfig({
   schema: 'schema.prisma',

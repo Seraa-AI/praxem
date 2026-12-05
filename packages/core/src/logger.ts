@@ -158,7 +158,7 @@ export interface ConsoleSinkOptions {
    * Records below this are dropped.
    *
    * Defaults to `debug` in development and `info` in production, with
-   * `NODA_LOG_LEVEL` overriding both — so turning up the detail on something
+   * `PRAXEM_LOG_LEVEL` overriding both — so turning up the detail on something
    * already running does not need a code change.
    */
   level?: LogLevel
@@ -189,7 +189,7 @@ function env(name: string): string | undefined {
 }
 
 function defaultLevel(): LogLevel {
-  const configured = env('NODA_LOG_LEVEL')
+  const configured = env('PRAXEM_LOG_LEVEL')
   if (configured && LEVELS.has(configured)) return configured as LogLevel
   return env('NODE_ENV') === 'production' ? 'info' : 'debug'
 }
@@ -202,7 +202,7 @@ const ORDER: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 
  *
  * Not a logging library and not trying to be. It exists so a runtime with no
  * configuration already does the sensible thing — everything while developing,
- * `info` and JSON in production, `NODA_LOG_LEVEL` when you need to see more
+ * `info` and JSON in production, `PRAXEM_LOG_LEVEL` when you need to see more
  * from something already running — and so the shape of a record is visible
  * before anyone wires up a collector.
  *
@@ -236,7 +236,7 @@ export function consoleSink(options: ConsoleSinkOptions = {}): LogSink {
       .map(([key, value]) => `${key}=${format(value)}`)
       .join(' ')
 
-    const line = `[noda] ${record.event} ${record.message}${fields ? ` | ${fields}` : ''}`
+    const line = `[praxem] ${record.event} ${record.message}${fields ? ` | ${fields}` : ''}`
     const emit =
       record.level === 'error'
         ? console.error

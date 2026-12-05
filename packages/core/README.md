@@ -6,7 +6,7 @@ Actions, resources, threads, typed parts and realtime projection — the applica
 pnpm add @praxem/core
 ```
 
-Define plugins with `definePlugin`, compose them with `defineApp`, and serve them with `createNoda`. The app's type is what `@praxem/client` infers every action and resource from.
+Define plugins with `definePlugin`, compose them with `defineApp`, and serve them with `createPraxem`. The app's type is what `@praxem/client` infers every action and resource from.
 
 See the [repository README](https://github.com/Seraa-AI/noda#readme) for a complete example, and [docs/internals.md](https://github.com/Seraa-AI/noda/blob/main/docs/internals.md) for how it works.
 

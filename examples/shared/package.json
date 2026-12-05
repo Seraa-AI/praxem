@@ -1,5 +1,5 @@
 {
-  "name": "@noda-examples/notes",
+  "name": "@praxem-examples/notes",
   "private": true,
   "type": "module",
   "description": "The notes app every host example serves: one plugin, one view. Only the host differs.",

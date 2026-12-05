@@ -7,7 +7,7 @@ import type { ThreadWrite } from './thread'
  * Deliberately not any vendor's chunk type, though it is shaped to match what
  * most of them already emit: a stream starts, appends, and either ends or
  * fails. What is missing is the point — a `start-step` describes the shape of
- * one library's agent loop, and teaching Noda's thread protocol about it would
+ * one library's agent loop, and teaching Praxem's thread protocol about it would
  * be adopting that library's model of the world.
  *
  * An adapter is then a filter rather than a loop.

@@ -11,7 +11,7 @@ import { ClientResetError, emptyThreadState } from '@praxem/client'
 import type { ActionInputOf, ActionOutputOf, App, ResourceEntity } from '@praxem/core'
 import type { OutboundMessage } from '@praxem/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { useNodaClient } from './provider'
+import { usePraxemClient } from './provider'
 import { shallowEqual, useSelected, type Equality } from './select'
 
 type AppTypes<A> = A extends App<any> ? A['_types'] : never
@@ -96,7 +96,7 @@ export function useResourceSelection<
   input: UseResourceInput<A, Type> &
     Partial<Selection<ResourceEntity<ResourcesOf<A>[Type]>, unknown>>,
 ): UseResourceResult<unknown> {
-  const client = useNodaClient<A>()
+  const client = usePraxemClient<A>()
   const { type, id, load, resolve } = input
   const handle = useMemo(() => (id ? client.resource(type, id) : undefined), [client, type, id])
 
@@ -289,7 +289,7 @@ export function useCollectionSelection<T>(
   source: CollectionSource<T>,
   options: UseCollectionOptions & Partial<Selection<T[], unknown>> = {},
 ): UseSelectedCollectionResult<unknown> {
-  const client = useNodaClient()
+  const client = usePraxemClient()
   const sourceRef = useRef(source)
   sourceRef.current = source
   const fetchPolicy = options.fetchPolicy ?? 'cache-and-network'
@@ -400,7 +400,7 @@ export function useAction<A extends App<any>, K extends keyof ActionsOf<A> & str
   type In = ActionInputOf<ActionsOf<A>[K]>
   type Out = ActionOutputOf<ActionsOf<A>[K]>
 
-  const client = useNodaClient<A>()
+  const client = usePraxemClient<A>()
   const [data, setData] = useState<Out | undefined>(undefined)
   const [error, setError] = useState<Error | undefined>(undefined)
   const [isPending, setIsPending] = useState(false)
@@ -438,7 +438,7 @@ export function useAction<A extends App<any>, K extends keyof ActionsOf<A> & str
  * Reads 'idle' during SSR, which is honest: no socket exists on the server.
  */
 export function useConnection(): RealtimeStatus {
-  const client = useNodaClient()
+  const client = usePraxemClient()
   const subscribe = useCallback(
     (onChange: () => void) => client.onStatus(() => onChange()),
     [client],
@@ -473,7 +473,7 @@ export interface UseThreadResult {
  * send/stop are no-ops, so a detail page can render before its resource loads.
  */
 export function useThread(input: { id: string | undefined }): UseThreadResult {
-  const client = useNodaClient()
+  const client = usePraxemClient()
   const handle = useMemo(() => (input.id ? client.thread(input.id) : undefined), [client, input.id])
 
   const subscribe = useCallback(
@@ -518,7 +518,7 @@ export function useThread(input: { id: string | undefined }): UseThreadResult {
  * default, and the server refuses the call either way.
  */
 export function useCan(actionId: string): boolean | undefined {
-  const client = useNodaClient()
+  const client = usePraxemClient()
   const [answer, setAnswer] = useState<{ key: string; can: boolean } | undefined>(undefined)
   const [generation, setGeneration] = useState(0)
 

@@ -1,4 +1,4 @@
-import { NotesRoot } from '@noda-examples/notes/web'
+import { NotesRoot } from '@praxem-examples/notes/web'
 import { createRoot } from 'react-dom/client'
 
 const root = document.getElementById('root')

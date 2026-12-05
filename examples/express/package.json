@@ -2,7 +2,7 @@
   "name": "example-express",
   "private": true,
   "type": "module",
-  "description": "Noda in an Express server: nodaExpress serves the API and the socket, Vite serves the client in dev.",
+  "description": "Praxem in an Express server: praxemExpress serves the API and the socket, Vite serves the client in dev.",
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "vite build",
@@ -11,7 +11,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@noda-examples/notes": "workspace:*",
+    "@praxem-examples/notes": "workspace:*",
     "@praxem/core": "workspace:*",
     "@praxem/node-ws": "workspace:*",
     "express": "^5.1.0",

@@ -1,7 +1,7 @@
 import { HeadContent, Scripts, createRootRoute } from '@tanstack/react-router'
-import { NodaProvider } from '@praxem/react'
+import { PraxemProvider } from '@praxem/react'
 import { useState, type ReactNode } from 'react'
-import { createTodoClient } from '../noda/client'
+import { createTodoClient } from '../praxem/client'
 import { ChatPanel } from '../components/ChatPanel'
 import { ThreadSelectionProvider } from '../components/ThreadSelection'
 import appCss from '../styles.css?url'
@@ -11,7 +11,7 @@ export const Route = createRootRoute({
     meta: [
       { charSet: 'utf-8' },
       { name: 'viewport', content: 'width=device-width, initial-scale=1' },
-      { title: 'TodoStack — built on Noda' },
+      { title: 'TodoStack — built on Praxem' },
     ],
     links: [{ rel: 'stylesheet', href: appCss }],
   }),
@@ -28,7 +28,7 @@ function RootDocument({ children }: { children: ReactNode }) {
         <HeadContent />
       </head>
       <body>
-        <NodaProvider client={client}>
+        <PraxemProvider client={client}>
           {/* The panel is app furniture, not page content: a run started on the
               list is still worth watching after navigating to its detail. */}
           <ThreadSelectionProvider>
@@ -37,7 +37,7 @@ function RootDocument({ children }: { children: ReactNode }) {
               <ChatPanel />
             </div>
           </ThreadSelectionProvider>
-        </NodaProvider>
+        </PraxemProvider>
         <Scripts />
       </body>
     </html>

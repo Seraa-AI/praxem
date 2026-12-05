@@ -1,12 +1,12 @@
-import { createNoda, defineApp, definePlugin, memoryStorage, silentSink } from '@praxem/core'
+import { createPraxem, defineApp, definePlugin, memoryStorage, silentSink } from '@praxem/core'
 import { serve, type Server } from 'srvx'
 import { afterEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
 import { z } from 'zod'
-import { nodaSockets, nodaStart } from './index'
+import { praxemSockets, praxemStart } from './index'
 
 function runtime() {
-  return createNoda({
+  return createPraxem({
     app: defineApp({
       plugins: [
         definePlugin({
@@ -51,13 +51,13 @@ const connects = (url: string) =>
     socket.once('error', () => resolve(false))
   })
 
-describe('nodaStart', () => {
+describe('praxemStart', () => {
   it('serves the socket from the same srvx server as the app, as `srvx serve` builds it', async () => {
-    const noda = runtime()
-    // The shape of a Start server entry: a fetch handler, here Noda's own.
-    const entry = await nodaStart(noda, { fetch: noda.handler }, { signals: [] })
+    const praxem = runtime()
+    // The shape of a Start server entry: a fetch handler, here Praxem's own.
+    const entry = await praxemStart(praxem, { fetch: praxem.handler }, { signals: [] })
     // `srvx serve` spreads the entry's default export into its options.
-    const url = await serveEntry(entry, () => noda.close())
+    const url = await serveEntry(entry, () => praxem.close())
 
     const response = await fetch(`${url}/api/actions/demo.ping`, { method: 'POST', body: 'null' })
     expect(await response.json()).toMatchObject({ data: 'pong' })
@@ -65,39 +65,39 @@ describe('nodaStart', () => {
   })
 
   it('keeps plugins the entry already had', async () => {
-    const noda = runtime()
+    const praxem = runtime()
     const seen: string[] = []
-    const entry = await nodaStart(
-      noda,
-      { fetch: noda.handler, plugins: [() => void seen.push('theirs')] },
+    const entry = await praxemStart(
+      praxem,
+      { fetch: praxem.handler, plugins: [() => void seen.push('theirs')] },
       { signals: [] },
     )
-    await serveEntry(entry, () => noda.close())
+    await serveEntry(entry, () => praxem.close())
     expect(seen).toEqual(['theirs'])
     expect(entry.plugins).toHaveLength(2)
   })
 
-  it('opens the runtime, as noda.mount does', async () => {
-    const noda = runtime()
-    await nodaStart(noda, { fetch: noda.handler }, { signals: [] })
-    expect(noda.role).toBe('combined')
-    await noda.close()
+  it('opens the runtime, as praxem.mount does', async () => {
+    const praxem = runtime()
+    await praxemStart(praxem, { fetch: praxem.handler }, { signals: [] })
+    expect(praxem.role).toBe('combined')
+    await praxem.close()
   })
 })
 
 describe('without the plugin', () => {
   it('a Start-style entry serves HTTP and no socket, which is the gap this closes', async () => {
-    const noda = runtime()
-    await noda.mount({ fetch: noda.handler }, { signals: [] })
-    const url = await serveEntry({ fetch: noda.handler }, () => noda.close())
+    const praxem = runtime()
+    await praxem.mount({ fetch: praxem.handler }, { signals: [] })
+    const url = await serveEntry({ fetch: praxem.handler }, () => praxem.close())
     expect(await connects(url)).toBe(false)
   })
 
   it('and the plugin alone closes it', async () => {
-    const noda = runtime()
-    await noda.mount({ fetch: noda.handler }, { signals: [] })
-    const url = await serveEntry({ fetch: noda.handler, plugins: [nodaSockets(noda)] }, () =>
-      noda.close(),
+    const praxem = runtime()
+    await praxem.mount({ fetch: praxem.handler }, { signals: [] })
+    const url = await serveEntry({ fetch: praxem.handler, plugins: [praxemSockets(praxem)] }, () =>
+      praxem.close(),
     )
     expect(await connects(url)).toBe(true)
   })

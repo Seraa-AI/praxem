@@ -43,7 +43,7 @@ export interface Watcher {
   discover(account: string): Promise<{ items: string[]; cursor: string; commit: () => void }>
 }
 
-/** What Seraa's `PluginImplementation` carries that has no other home in Noda. */
+/** What Seraa's `PluginImplementation` carries that has no other home in Praxem. */
 export interface IntegrationServer {
   connection?: ConnectionDriver
   watcher?: Watcher

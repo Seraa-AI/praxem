@@ -1,7 +1,7 @@
 /**
  * Crash test: a healthy attempt runs longer than one lease interval.
  *
- * From `docs/ideas/noda-execution-journal.md`:
+ * From `docs/ideas/praxem-execution-journal.md`:
  *
  * A live attempt renews its claim, so elapsed wall time alone must not let a
  * second process take over. Separately, completion still compares the token:
@@ -20,7 +20,7 @@
  *     pnpm --filter todo-start crash:fence
  */
 import '../src/server/env'
-import { consoleSink, createNoda, defineApp, definePlugin } from '@praxem/core'
+import { consoleSink, createPraxem, defineApp, definePlugin } from '@praxem/core'
 import { redis as redisStorage } from '@praxem/redis'
 import Redis from 'ioredis'
 
@@ -55,7 +55,7 @@ function runtimeFor(name: string) {
     }),
   })
 
-  return createNoda({
+  return createPraxem({
     app: defineApp({ plugins: [plugin] }),
     storage: redisStorage(REDIS_URL),
     invocationLeaseMs: LEASE_MS,

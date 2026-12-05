@@ -9,7 +9,7 @@ import type { Principal } from './context'
  * Standard Schema values, not JSON Schema. Vercel AI SDK and Mastra both take
  * schema objects and convert internally, so emitting JSON Schema here would
  * force a lossy conversion on every caller and pick a winner between formats
- * Noda has no stake in.
+ * Praxem has no stake in.
  *
  * An adapter is then a `.map()`:
  *
@@ -34,7 +34,7 @@ export interface ToolDescriptor {
    * The id in a form every vendor accepts.
    *
    * Most tool-calling APIs constrain names to `[a-zA-Z0-9_-]`, so the dot that
-   * makes Noda's ids readable is not portable. Mapping it once here beats every
+   * makes Praxem's ids readable is not portable. Mapping it once here beats every
    * adapter inventing its own scheme and disagreeing about how to map back.
    */
   name: string

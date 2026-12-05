@@ -191,7 +191,7 @@ agent's tools. It's typed by the app the way a client is:
 import { createCaller } from '@praxem/core'
 import type { App } from './app'
 
-const caller = createCaller<App>(noda.runtime, principal)
+const caller = createCaller<App>(praxem.runtime, principal)
 const note = await caller.actions.notes.create({ title: 'Brief' })
 ```
 
@@ -202,7 +202,7 @@ service that used to reach into another domain's tables now meets that domain's 
 as `surface: 'agent'`, so a guard that keeps an action from models refuses it there too:
 
 ```ts
-const tools = createCaller<App>(noda.runtime, principal, { surface: 'agent' })
+const tools = createCaller<App>(praxem.runtime, principal, { surface: 'agent' })
 await tools.can('notes.archive') // false where a guard allows only people
 ```
 
@@ -276,7 +276,7 @@ watchers still need to know. Announce the change, and every client holding it re
 itself:
 
 ```ts
-await noda.runtime.announce([
+await praxem.runtime.announce([
   { resource: { type: 'note', id } },
   { collection: 'notes', key: orgId },
 ])
@@ -284,22 +284,22 @@ await noda.runtime.announce([
 
 An announcement is always an invalidation, never data. The writer can't know what each reader may
 see or what version the record now has, and an invalidation is right either way. For a process that
-writes the same database without running Noda, see
+writes the same database without running Praxem, see
 [writes from another process](/docs/prisma#writes-from-another-process).
 
 ## When access changes
 
-A join is checked when it happens. After that, Noda re-checks a live socket when asked:
+A join is checked when it happens. After that, Praxem re-checks a live socket when asked:
 
 ```ts
-attachNodeSockets(noda, {
+attachNodeSockets(praxem, {
   // false ends the socket; a principal carries on as that identity; true carries on.
   validateSession: async (principal) => sessions.stillValid(principal),
   revalidateEveryMs: 60_000,
 })
 
 // After changing what someone may see — a role, a membership, a share:
-await noda.runtime.revalidateSessions({ userId })
+await praxem.runtime.revalidateSessions({ userId })
 ```
 
 Every topic the socket holds is checked again as the current identity. Each one now refused is

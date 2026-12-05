@@ -16,7 +16,7 @@ import { defineResource } from './resource'
 import { createHttpHandler } from './http'
 import { silentSink } from './logger'
 import type { LogRecord } from './logger'
-import { createNoda, memoryStorage, type Storage } from './noda'
+import { createPraxem, memoryStorage, type Storage } from './praxem'
 import { spreadIf } from './optional'
 import { textStream, type TextChunk } from './stream'
 import { createMemoryOutbox } from './outbox'
@@ -1777,7 +1777,7 @@ describe('idempotency', () => {
     })
 
     expect(seen).toHaveLength(2)
-    expect(seen[0]?.idempotencyKey).toMatch(/^noda_[a-f0-9]{64}$/)
+    expect(seen[0]?.idempotencyKey).toMatch(/^praxem_[a-f0-9]{64}$/)
     expect(seen[1]?.idempotencyKey).toBe(seen[0]?.idempotencyKey)
     expect(seen[0]?.attemptId).toEqual(expect.any(String))
     expect(seen[1]?.attemptId).not.toBe(seen[0]?.attemptId)
@@ -1822,8 +1822,8 @@ describe('idempotency', () => {
     })
 
     expect(unnamed.output).toEqual({})
-    expect(named.output.idempotencyKey).toMatch(/^noda_[a-f0-9]{64}$/)
-    // No Noda store means no lease claim, but an external provider can still
+    expect(named.output.idempotencyKey).toMatch(/^praxem_[a-f0-9]{64}$/)
+    // No Praxem store means no lease claim, but an external provider can still
     // deduplicate the stable intent the caller supplied.
     expect(named.output.attemptId).toBeUndefined()
   })
@@ -1856,7 +1856,7 @@ describe('idempotency', () => {
     })
 
     expect(storeExecution).toEqual(result.output)
-    expect(storeExecution?.idempotencyKey).toMatch(/^noda_[a-f0-9]{64}$/)
+    expect(storeExecution?.idempotencyKey).toMatch(/^praxem_[a-f0-9]{64}$/)
     expect(storeExecution?.attemptId).toEqual(expect.any(String))
   })
 
@@ -2727,25 +2727,25 @@ describe('Scheduling by Action object', () => {
     })
 
     await expect(runtime.invoke('sched.plan', { id: 'n1' }, { principal })).rejects.toThrow(
-      /is not the Action instance registered in this Noda app/,
+      /is not the Action instance registered in this Praxem app/,
     )
   })
 })
 
-describe('createNoda', () => {
+describe('createPraxem', () => {
   const anonymous = new Request('http://localhost/api/actions/notes.list', { method: 'POST' })
 
   it('returns the same runtime for the same singleton key', () => {
-    const first = createNoda({ app: buildApp(), singleton: 'reuse', log: silentSink })
-    const second = createNoda({ app: buildApp(), singleton: 'reuse', log: silentSink })
+    const first = createPraxem({ app: buildApp(), singleton: 'reuse', log: silentSink })
+    const second = createPraxem({ app: buildApp(), singleton: 'reuse', log: silentSink })
 
     expect(second).toBe(first)
     return first.close()
   })
 
   it('builds a fresh runtime when the singleton is declined', async () => {
-    const first = createNoda({ app: buildApp(), singleton: false, log: silentSink })
-    const second = createNoda({ app: buildApp(), singleton: false, log: silentSink })
+    const first = createPraxem({ app: buildApp(), singleton: false, log: silentSink })
+    const second = createPraxem({ app: buildApp(), singleton: false, log: silentSink })
 
     expect(second).not.toBe(first)
     await first.close()
@@ -2753,31 +2753,31 @@ describe('createNoda', () => {
   })
 
   it('enqueues through the runner the app declared', async () => {
-    const noda = createNoda({
+    const praxem = createPraxem({
       // No runtime handed to the driver, and no half-built reference: the
       // queue is constructible on its own, and a consuming process gets a
-      // callback into Noda when it starts consuming.
+      // callback into Praxem when it starts consuming.
       app: buildApp({ enqueue: async () => 'job_1' }),
       singleton: false,
       log: silentSink,
     })
 
-    await noda.start()
+    await praxem.start()
 
-    const created = await noda.runtime.invoke<{ note: Note }>(
+    const created = await praxem.runtime.invoke<{ note: Note }>(
       'notes.create',
       { title: 'x' },
       { principal },
     )
     await expect(
-      noda.runtime.schedule('notes.run', { id: created.output.note.id }, {}, { principal }),
+      praxem.runtime.schedule('notes.run', { id: created.output.note.id }, {}, { principal }),
     ).resolves.toBe('job_1')
 
-    await noda.close()
+    await praxem.close()
   })
 
   it('uses one principal resolver for every way in', async () => {
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: buildApp(),
       singleton: false,
       log: silentSink,
@@ -2793,35 +2793,35 @@ describe('createNoda', () => {
       method: 'POST',
       headers: { 'x-anonymous': '1' },
     })
-    await expect(noda.principal(request)).resolves.toEqual({ orgId: 'org_1' })
-    await expect(noda.principal(anonymous)).resolves.toEqual({ orgId: 'org_1', userId: 'demo' })
+    await expect(praxem.principal(request)).resolves.toEqual({ orgId: 'org_1' })
+    await expect(praxem.principal(anonymous)).resolves.toEqual({ orgId: 'org_1', userId: 'demo' })
 
-    await noda.close()
+    await praxem.close()
   })
 
   it('serves actions over the mounted prefix', async () => {
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: buildApp(),
       singleton: false,
       log: silentSink,
-      prefix: '/noda',
+      prefix: '/praxem',
       principal: () => principal,
     })
 
-    const response = await noda.routes.POST(
-      new Request('http://localhost/noda/actions/notes.create', {
+    const response = await praxem.routes.POST(
+      new Request('http://localhost/praxem/actions/notes.create', {
         method: 'POST',
         body: JSON.stringify({ title: 'mounted' }),
       }),
     )
 
     expect(response.status).toBe(200)
-    await noda.close()
+    await praxem.close()
   })
 
   it('says so once when storage and principal were not supplied', () => {
     const warnings: string[] = []
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: buildApp(),
       singleton: false,
       log: (record) => warnings.push(record.message),
@@ -2829,7 +2829,7 @@ describe('createNoda', () => {
 
     expect(warnings.filter((message) => message.includes('No storage'))).toHaveLength(1)
     expect(warnings.filter((message) => message.includes('No principal resolver'))).toHaveLength(1)
-    return noda.close()
+    return praxem.close()
   })
 
   it('retries a projection that failed to deliver, without a second invocation', async () => {
@@ -2849,7 +2849,7 @@ describe('createNoda', () => {
       },
     }
 
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: buildApp(),
       singleton: false,
       storage,
@@ -2857,19 +2857,19 @@ describe('createNoda', () => {
       projectionRetryMs: 5,
     })
 
-    await noda.start()
-    await noda.runtime.invoke('notes.create', { title: 'retried' }, { principal })
+    await praxem.start()
+    await praxem.runtime.invoke('notes.create', { title: 'retried' }, { principal })
 
     // Nothing else calls the runtime: the loop is what gets this delivered.
     await vi.waitFor(() => expect(delivered.length).toBeGreaterThan(0), { timeout: 1000 })
-    await noda.close()
+    await praxem.close()
   })
 
   it('closes the runner and the storage it was given', async () => {
     const closed: string[] = []
     const storage: Storage = { ...memoryStorage(), close: async () => void closed.push('storage') }
 
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: buildApp({
         enqueue: async () => 'job_1',
         onStop: () => void closed.push('jobs'),
@@ -2879,14 +2879,14 @@ describe('createNoda', () => {
       log: silentSink,
     })
 
-    await noda.start()
-    await noda.close()
+    await praxem.start()
+    await praxem.close()
     expect(closed).toEqual(['jobs', 'storage'])
 
     // And the key is released, so the next call builds rather than handing back
     // a runtime whose connections are gone.
-    const next = createNoda({ app: buildApp(), singleton: 'closing', log: silentSink })
-    expect(next).not.toBe(noda)
+    const next = createPraxem({ app: buildApp(), singleton: 'closing', log: silentSink })
+    expect(next).not.toBe(praxem)
     await next.close()
   })
 })
@@ -3316,12 +3316,12 @@ describe('Lifecycle', () => {
       onStop: async () => void order.push('stop:app'),
     })
 
-    const noda = createNoda({ app, singleton: false, log: silentSink })
-    expect(noda.running).toBe(false)
+    const praxem = createPraxem({ app, singleton: false, log: silentSink })
+    expect(praxem.running).toBe(false)
 
-    await noda.start()
-    expect(noda.running).toBe(true)
-    await noda.close()
+    await praxem.start()
+    expect(praxem.running).toBe(true)
+    await praxem.close()
 
     // Outer opens first and closes last, the same nesting the app's middleware
     // already has.
@@ -3333,35 +3333,35 @@ describe('Lifecycle', () => {
       'stop:one',
       'stop:app',
     ])
-    expect(noda.running).toBe(false)
+    expect(praxem.running).toBe(false)
   })
 
   it('leaves nothing running when a start hook fails', async () => {
     const app = defineApp({
       plugins: [plugin('one'), plugin('broken', { fail: true }), plugin('three')],
     })
-    const noda = createNoda({ app, singleton: false, log: silentSink })
+    const praxem = createPraxem({ app, singleton: false, log: silentSink })
 
-    await expect(noda.start()).rejects.toThrow(/Starting "broken" failed, so nothing is running/)
+    await expect(praxem.start()).rejects.toThrow(/Starting "broken" failed, so nothing is running/)
 
     // The one that did start was stopped; the one after never started.
     expect(order).toEqual(['start:one', 'stop:one'])
-    expect(noda.running).toBe(false)
-    await noda.close()
+    expect(praxem.running).toBe(false)
+    await praxem.close()
   })
 
   it('starts once when the host starts twice', async () => {
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({ plugins: [plugin('once')] }),
       singleton: false,
       log: silentSink,
     })
 
-    await Promise.all([noda.start(), noda.start()])
-    await noda.start()
+    await Promise.all([praxem.start(), praxem.start()])
+    await praxem.start()
 
     expect(order).toEqual(['start:once'])
-    await noda.close()
+    await praxem.close()
   })
 
   it('makes every concurrent starter wait for readiness', async () => {
@@ -3369,7 +3369,7 @@ describe('Lifecycle', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve
     })
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({
         plugins: [
           definePlugin({
@@ -3382,8 +3382,8 @@ describe('Lifecycle', () => {
       log: silentSink,
     })
 
-    const first = noda.start()
-    const second = noda.start()
+    const first = praxem.start()
+    const second = praxem.start()
     let ready = false
     void second.then(() => {
       ready = true
@@ -3394,7 +3394,7 @@ describe('Lifecycle', () => {
     release()
     await Promise.all([first, second])
     expect(ready).toBe(true)
-    await noda.close()
+    await praxem.close()
   })
 
   it('starts storage once and includes it in the shared readiness barrier', async () => {
@@ -3410,20 +3410,20 @@ describe('Lifecycle', () => {
         await gate
       },
     }
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({ plugins: [] }),
       storage,
       singleton: false,
       log: silentSink,
     })
 
-    const first = noda.start()
-    const second = noda.start()
+    const first = praxem.start()
+    const second = praxem.start()
     expect(starts).toBe(1)
     release()
     await Promise.all([first, second])
     expect(starts).toBe(1)
-    await noda.close()
+    await praxem.close()
   })
 
   it('aborts storage startup and never enters plugin hooks when close races it', async () => {
@@ -3443,7 +3443,7 @@ describe('Lifecycle', () => {
         }),
       close: async () => void events.push('storage:closed'),
     }
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({
         plugins: [
           definePlugin({
@@ -3457,12 +3457,12 @@ describe('Lifecycle', () => {
       log: silentSink,
     })
 
-    const starting = noda.start()
-    const closing = noda.close()
+    const starting = praxem.start()
+    const closing = praxem.close()
     await expect(starting).rejects.toThrow(/closing/i)
     await closing
     expect(events).toEqual(['storage:aborted', 'storage:closed'])
-    expect(noda.running).toBe(false)
+    expect(praxem.running).toBe(false)
   })
 
   it('waits for an in-flight start to unwind before close completes', async () => {
@@ -3474,7 +3474,7 @@ describe('Lifecycle', () => {
     const startedHook = new Promise<void>((resolve) => {
       entered = resolve
     })
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({
         plugins: [
           definePlugin({
@@ -3491,9 +3491,9 @@ describe('Lifecycle', () => {
       log: silentSink,
     })
 
-    const starting = noda.start()
+    const starting = praxem.start()
     await startedHook
-    const closing = noda.close()
+    const closing = praxem.close()
     let closed = false
     void closing.then(() => {
       closed = true
@@ -3505,7 +3505,7 @@ describe('Lifecycle', () => {
     await expect(starting).rejects.toThrow(/operation was aborted/i)
     await closing
     expect(order).toContain('stop:slow-close')
-    expect(noda.running).toBe(false)
+    expect(praxem.running).toBe(false)
   })
 
   it('attempts every framework cleanup and makes concurrent closers wait', async () => {
@@ -3519,7 +3519,7 @@ describe('Lifecycle', () => {
       storageEntered = resolve
     })
     const records: LogRecord[] = []
-    const noda = createNoda({
+    const praxem = createPraxem({
       // The queue stops through the lifecycle now, so a driver that refuses to
       // close is warned about and stepped over — the same treatment a plugin's
       // failing stop hook gets, rather than the duck-typed close that used to
@@ -3544,9 +3544,9 @@ describe('Lifecycle', () => {
       },
     })
 
-    await noda.start()
-    const first = noda.close()
-    const second = noda.close()
+    await praxem.start()
+    const first = praxem.close()
+    const second = praxem.close()
     let closed = false
     void second.catch(() => {
       closed = true
@@ -3579,14 +3579,14 @@ describe('Lifecycle', () => {
     })
 
     const warnings: string[] = []
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({ plugins: [plugin('first'), noisy] }),
       singleton: false,
       log: (record) => warnings.push(record.message),
     })
 
-    await noda.start()
-    await noda.close()
+    await praxem.start()
+    await praxem.close()
 
     // One plugin failing to release must not strand the rest, or the process
     // never exits.
@@ -3606,15 +3606,15 @@ describe('Lifecycle', () => {
       },
     })
 
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({ plugins: [watching] }),
       singleton: false,
       log: silentSink,
     })
-    await noda.start()
+    await praxem.start()
     expect(signalled).toBe(false)
 
-    await noda.close()
+    await praxem.close()
     expect(signalled).toBe(true)
   })
 
@@ -3631,22 +3631,22 @@ describe('Lifecycle', () => {
       },
     })
 
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({ plugins: [seeding] }),
       singleton: false,
       log: silentSink,
     })
-    await noda.start()
+    await praxem.start()
 
     expect(seen).toMatchObject({ output: 'ran' })
-    await noda.close()
+    await praxem.close()
   })
 })
 
 describe('Storage lifecycle', () => {
   it('opens storage before any plugin hook runs', async () => {
     const order: string[] = []
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({
         plugins: [
           definePlugin({
@@ -3660,14 +3660,14 @@ describe('Storage lifecycle', () => {
       storage: { ...memoryStorage(), start: async () => void order.push('storage') },
     })
 
-    await noda.start()
+    await praxem.start()
     // A plugin reaching for a store must not find an unconnected one.
     expect(order).toEqual(['storage', 'plugin'])
-    await noda.close()
+    await praxem.close()
   })
 
   it('fails the boot when storage cannot be opened', async () => {
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({ plugins: [] }),
       singleton: false,
       log: silentSink,
@@ -3681,8 +3681,8 @@ describe('Storage lifecycle', () => {
 
     // Better than coming up and failing the first request: a deploy that does
     // not start is visible, one that starts broken is not.
-    await expect(noda.start()).rejects.toThrow(/redis unreachable/)
-    expect(noda.running).toBe(false)
+    await expect(praxem.start()).rejects.toThrow(/redis unreachable/)
+    expect(praxem.running).toBe(false)
   })
 })
 
@@ -4011,10 +4011,10 @@ describe('Turn lease', () => {
   })
 })
 
-describe('Noda.run', () => {
+describe('Praxem.run', () => {
   it('starts, waits, and closes when its signal aborts', async () => {
     const order: string[] = []
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({
         plugins: [
           definePlugin({
@@ -4029,9 +4029,9 @@ describe('Noda.run', () => {
     })
 
     const controller = new AbortController()
-    const running = noda.run({ signal: controller.signal, signals: [] })
+    const running = praxem.run({ signal: controller.signal, signals: [] })
 
-    await vi.waitFor(() => expect(noda.running).toBe(true))
+    await vi.waitFor(() => expect(praxem.running).toBe(true))
     expect(order).toEqual(['start'])
 
     controller.abort()
@@ -4040,23 +4040,23 @@ describe('Noda.run', () => {
     // Resolves only once shutdown is complete, so a caller that exits when this
     // returns exits after the connections are released rather than during.
     expect(order).toEqual(['start', 'stop'])
-    expect(noda.running).toBe(false)
+    expect(praxem.running).toBe(false)
   })
 
   it('returns immediately when its signal has already aborted', async () => {
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({ plugins: [] }),
       singleton: false,
       log: silentSink,
     })
 
-    await noda.run({ signal: AbortSignal.abort(), signals: [] })
-    expect(noda.running).toBe(false)
+    await praxem.run({ signal: AbortSignal.abort(), signals: [] })
+    expect(praxem.running).toBe(false)
   })
 
   it('shuts down once when told to stop twice', async () => {
     let stops = 0
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({
         plugins: [definePlugin({ id: 'twice', onStop: () => void (stops += 1) })],
       }),
@@ -4065,8 +4065,8 @@ describe('Noda.run', () => {
     })
 
     const controller = new AbortController()
-    const running = noda.run({ signal: controller.signal, signals: [] })
-    await vi.waitFor(() => expect(noda.running).toBe(true))
+    const running = praxem.run({ signal: controller.signal, signals: [] })
+    await vi.waitFor(() => expect(praxem.running).toBe(true))
 
     // An impatient second Ctrl-C must not start a second shutdown.
     controller.abort()
@@ -4077,27 +4077,27 @@ describe('Noda.run', () => {
   })
 })
 
-describe('Noda.run shutdown sources', () => {
+describe('Praxem.run shutdown sources', () => {
   it('resolves when close() is called from somewhere else', async () => {
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({ plugins: [definePlugin({ id: 'external' })] }),
       singleton: false,
       log: silentSink,
     })
 
-    const running = noda.run({ signal: new AbortController().signal, signals: [] })
-    await vi.waitFor(() => expect(noda.running).toBe(true))
+    const running = praxem.run({ signal: new AbortController().signal, signals: [] })
+    await vi.waitFor(() => expect(praxem.running).toBe(true))
 
     // An HTTP server, a test harness or a failing subsystem can start the
     // shutdown. `run()` has to notice, or the worker waits forever with its
     // listeners still attached to a runtime that is already closed.
-    await noda.close()
+    await praxem.close()
     await running
-    expect(noda.running).toBe(false)
+    expect(praxem.running).toBe(false)
   })
 
   it('refuses a run that nothing could ever stop', async () => {
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({ plugins: [] }),
       singleton: false,
       log: silentSink,
@@ -4106,7 +4106,7 @@ describe('Noda.run shutdown sources', () => {
     // Feature detection turns a configuration mistake into an invisible hang:
     // everything starts, and then the process sits waiting for an event that
     // cannot arrive.
-    await expect(noda.run({ signals: [] })).rejects.toThrow(/no way to be stopped/)
+    await expect(praxem.run({ signals: [] })).rejects.toThrow(/no way to be stopped/)
   })
 
   it('unwinds a startup that was interrupted before it finished', async () => {
@@ -4117,7 +4117,7 @@ describe('Noda.run shutdown sources', () => {
     })
 
     const controller = new AbortController()
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({
         plugins: [
           definePlugin({
@@ -4137,7 +4137,7 @@ describe('Noda.run shutdown sources', () => {
       log: silentSink,
     })
 
-    const running = noda.run({ signal: controller.signal, signals: [] })
+    const running = praxem.run({ signal: controller.signal, signals: [] })
     await vi.waitFor(() => expect(order).toContain('starting'))
     release()
     await running
@@ -4145,7 +4145,7 @@ describe('Noda.run shutdown sources', () => {
     // A signal during startup must not kill the process where it stands: what
     // had started is stopped, and only then does the run resolve.
     expect(order).toEqual(['starting', 'started', 'stopped'])
-    expect(noda.running).toBe(false)
+    expect(praxem.running).toBe(false)
   })
 
   it('keeps listening while it cleans up, so a second signal cannot kill it', async () => {
@@ -4167,7 +4167,7 @@ describe('Noda.run shutdown sources', () => {
     }
 
     try {
-      const noda = createNoda({
+      const praxem = createPraxem({
         app: defineApp({
           plugins: [definePlugin({ id: 'slow-stop', onStop: () => slowStop })],
         }),
@@ -4175,8 +4175,8 @@ describe('Noda.run shutdown sources', () => {
         log: silentSink,
       })
 
-      const running = noda.run()
-      await vi.waitFor(() => expect(noda.running).toBe(true))
+      const running = praxem.run()
+      await vi.waitFor(() => expect(praxem.running).toBe(true))
       expect(handlers.get('SIGTERM')?.size).toBe(1)
 
       for (const handler of handlers.get('SIGTERM') ?? []) handler()
@@ -4201,7 +4201,7 @@ describe('Noda.run shutdown sources', () => {
 describe('Host lifecycle hooks', () => {
   it('starts outside the app and stops after it', async () => {
     const order: string[] = []
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({
         plugins: [
           definePlugin({
@@ -4220,11 +4220,11 @@ describe('Host lifecycle hooks', () => {
     // Whatever this process is — a worker consuming a queue, a metrics
     // endpoint, a cron — opens first and closes last, around an application
     // that does not know which process it is running in.
-    await noda.start({
+    await praxem.start({
       onStart: () => void order.push('host start'),
       onStop: () => void order.push('host stop'),
     })
-    await noda.close()
+    await praxem.close()
 
     expect(order).toEqual([
       'host start',
@@ -4238,13 +4238,13 @@ describe('Host lifecycle hooks', () => {
 
   it('gives a host hook the runtime and a shutdown signal', async () => {
     let seen: { hasRuntime: boolean; aborted: boolean } | undefined
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({ plugins: [] }),
       singleton: false,
       log: silentSink,
     })
 
-    await noda.start({
+    await praxem.start({
       onStart: ({ runtime, signal }) => {
         seen = { hasRuntime: Boolean(runtime), aborted: signal.aborted }
         // What a queue consumer needs: something to dispatch into, and
@@ -4256,20 +4256,20 @@ describe('Host lifecycle hooks', () => {
     })
 
     expect(seen).toEqual({ hasRuntime: true, aborted: false })
-    await noda.close()
+    await praxem.close()
     expect(seen?.aborted).toBe(true)
   })
 
   it('carries host hooks through run()', async () => {
     const order: string[] = []
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({ plugins: [] }),
       singleton: false,
       log: silentSink,
     })
 
     const controller = new AbortController()
-    const running = noda.run({
+    const running = praxem.run({
       signal: controller.signal,
       signals: [],
       onStart: () => void order.push('consuming'),
@@ -4285,7 +4285,7 @@ describe('Host lifecycle hooks', () => {
 
   it('leaves nothing running when the host hook fails to start', async () => {
     const order: string[] = []
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({
         plugins: [definePlugin({ id: 'never', onStart: () => void order.push('plugin') })],
       }),
@@ -4296,7 +4296,7 @@ describe('Host lifecycle hooks', () => {
     // The host opens first, so a host that cannot open means the application
     // never starts at all.
     await expect(
-      noda.start({
+      praxem.start({
         onStart: () => {
           throw new Error('queue unreachable')
         },
@@ -4304,7 +4304,7 @@ describe('Host lifecycle hooks', () => {
     ).rejects.toThrow(/queue unreachable/)
 
     expect(order).toEqual([])
-    expect(noda.running).toBe(false)
+    expect(praxem.running).toBe(false)
   })
 })
 
@@ -4312,7 +4312,7 @@ describe('Principal resolution', () => {
   const request = new Request('http://localhost/api/actions')
 
   it('uses the resolver the app declared', async () => {
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({
         plugins: [],
         principal: () => ({ orgId: 'acme', userId: 'u1' }),
@@ -4321,11 +4321,11 @@ describe('Principal resolution', () => {
       log: silentSink,
     })
 
-    expect(await noda.principal(request)).toEqual({ orgId: 'acme', userId: 'u1' })
+    expect(await praxem.principal(request)).toEqual({ orgId: 'acme', userId: 'u1' })
   })
 
   it('lets the deployment override what the app declared', async () => {
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({ plugins: [], principal: () => ({ orgId: 'acme' }) }),
       // A test harness or an admin surface substituting one, without rebuilding
       // the app graph — the same nesting host middleware has over the app's.
@@ -4334,24 +4334,24 @@ describe('Principal resolution', () => {
       log: silentSink,
     })
 
-    expect(await noda.principal(request)).toEqual({ orgId: 'admin', userId: 'root' })
+    expect(await praxem.principal(request)).toEqual({ orgId: 'admin', userId: 'root' })
   })
 
   it('warns and treats every caller as one tenant when neither declares one', async () => {
     const warnings: string[] = []
-    const noda = createNoda({
+    const praxem = createPraxem({
       app: defineApp({ plugins: [] }),
       singleton: false,
       log: (record) => void warnings.push(record.message),
     })
 
     expect(warnings.some((message) => /No principal resolver/.test(message))).toBe(true)
-    expect(await noda.principal(request)).toEqual({ orgId: 'default' })
+    expect(await praxem.principal(request)).toEqual({ orgId: 'default' })
   })
 
   it('does not warn when only the app declares one', () => {
     const warnings: string[] = []
-    createNoda({
+    createPraxem({
       app: defineApp({ plugins: [], principal: () => ({ orgId: 'acme' }) }),
       singleton: false,
       log: (record) => void warnings.push(record.message),

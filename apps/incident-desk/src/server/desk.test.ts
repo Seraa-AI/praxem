@@ -12,7 +12,7 @@ const dev: Principal = { orgId: 'globex', userId: 'dev' } // approver, another t
 
 const open: Array<{ close: () => Promise<void> }> = []
 afterEach(async () => {
-  await Promise.all(open.splice(0).map((noda) => noda.close()))
+  await Promise.all(open.splice(0).map((praxem) => praxem.close()))
 })
 
 /** A desk whose clock the test moves, and whose jobs run only once started. */
@@ -21,8 +21,8 @@ function desk() {
   const db = createDeskDb({ now: () => new Date(now) })
   const provider = createRemediationProvider()
   const built = createDesk({ db, provider, approvalTtlMs: 10 * 60_000 })
-  open.push(built.noda)
-  const runtime = built.noda.runtime
+  open.push(built.praxem)
+  const runtime = built.praxem.runtime
 
   const call = async <T>(
     principal: Principal,
@@ -68,7 +68,7 @@ function desk() {
     reviewed,
     execution,
     advance: (ms: number) => void (now += ms),
-    startJobs: () => built.noda.startCombined(),
+    startJobs: () => built.praxem.startCombined(),
   }
 }
 
@@ -107,8 +107,8 @@ const finished = (execution: Execution | undefined) =>
 
 describe('who may decide', () => {
   it('never offers the decision to the agent, and refuses it on the agent surface', async () => {
-    const { noda, call, pending, reviewed } = desk()
-    const tools = await noda.runtime.tools({ principal: ana })
+    const { praxem, call, pending, reviewed } = desk()
+    const tools = await praxem.runtime.tools({ principal: ana })
     const ids = tools.map((tool) => tool.id)
 
     expect(ids).toContain('remediation.propose')
@@ -340,13 +340,13 @@ describe('carrying out an approval', () => {
 
 describe('the investigator', () => {
   it('proposes a plan and asks for approval as the agent, and leaves the card in the thread', async () => {
-    const { call, noda, storage } = desk()
+    const { call, praxem, storage } = desk()
     const { incident } = await call<{ incident: Incident }>(ben, 'incidents.open', {
       title: 'Errors after the 14:02 deploy',
       severity: 'sev2',
     })
 
-    await noda.threads.send({
+    await praxem.threads.send({
       threadId: incident.threadId,
       principal: ben,
       message: { parts: [{ type: 'text', text: 'What should we do?' }] },
@@ -366,7 +366,7 @@ describe('the investigator', () => {
     expect(log).toContain(approval?.id)
 
     // And the agent said why it stopped there.
-    const transcript = await noda.runtime.transcript(incident.threadId)
+    const transcript = await praxem.runtime.transcript(incident.threadId)
     expect(transcript.at(-1)?.text).toContain('cannot approve')
   })
 })

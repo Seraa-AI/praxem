@@ -48,10 +48,10 @@ export function ThreadView<A extends App<any>>({
   const unspoken = withDefaults(renderers, { showCommand: true })
 
   return (
-    <div className="noda-thread">
+    <div className="praxem-thread">
       {messages.map((message) => (
-        <article key={message.id} className={`noda-turn noda-turn-${message.role}`}>
-          <div className="noda-turn-body">
+        <article key={message.id} className={`praxem-turn praxem-turn-${message.role}`}>
+          <div className="praxem-turn-body">
             {message.parts.map((part) => (
               <PartRenderer
                 key={part.id}
@@ -67,10 +67,10 @@ export function ThreadView<A extends App<any>>({
             {/* A turn that is still open and has produced nothing yet reads as a
                 dropped message otherwise. */}
             {message.status === 'streaming' && message.parts.length === 0 ? (
-              <p className="noda-thinking">Working…</p>
+              <p className="praxem-thinking">Working…</p>
             ) : null}
 
-            {message.error ? <p className="noda-error">{message.error.message}</p> : null}
+            {message.error ? <p className="praxem-error">{message.error.message}</p> : null}
           </div>
         </article>
       ))}
@@ -79,7 +79,7 @@ export function ThreadView<A extends App<any>>({
 }
 
 /**
- * Conversational defaults for the parts every Noda app has.
+ * Conversational defaults for the parts every Praxem app has.
  *
  * `action` is the interesting one. In a chat surface a tool call is not the
  * content — it is a footnote to the content — so it renders as one quiet line
@@ -103,14 +103,14 @@ function withDefaults<A extends App<any>>(
   const defaults: {
     [K in keyof BuiltinParts]: ComponentType<BuiltinParts[K]>
   } = {
-    text: ({ text }) => <p className="noda-text">{text}</p>,
+    text: ({ text }) => <p className="praxem-text">{text}</p>,
 
     action: ({ actionId, status, error }) => (
-      <p className={`noda-activity noda-activity-${status}`}>
-        <span className="noda-activity-dot" aria-hidden="true" />
-        <span className="noda-activity-name">{actionId}</span>
+      <p className={`praxem-activity praxem-activity-${status}`}>
+        <span className="praxem-activity-dot" aria-hidden="true" />
+        <span className="praxem-activity-name">{actionId}</span>
         {status === 'failed' ? (
-          <span className="noda-activity-note">{error ?? 'failed'}</span>
+          <span className="praxem-activity-note">{error ?? 'failed'}</span>
         ) : null}
       </p>
     ),
@@ -120,10 +120,10 @@ function withDefaults<A extends App<any>>(
     // Phrased as an ask rather than a report — it sits in the turn where
     // someone asked for the work, not the one accounting for it.
     command: ({ action }) =>
-      options.showCommand ? <p className="noda-asked">Run {action}</p> : null,
+      options.showCommand ? <p className="praxem-asked">Run {action}</p> : null,
 
     resource: ({ type, id }) => (
-      <span className="noda-ref">
+      <span className="praxem-ref">
         {type}/{id}
       </span>
     ),

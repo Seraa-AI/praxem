@@ -1,8 +1,8 @@
-export { createNodaHooks } from './create-hooks'
-export type { CollectionActionsOf, CollectionItemOf, NodaHooks } from './create-hooks'
+export { createPraxemHooks } from './create-hooks'
+export type { CollectionActionsOf, CollectionItemOf, PraxemHooks } from './create-hooks'
 
-export { NodaProvider, useNodaClient } from './provider'
-export type { NodaProviderProps } from './provider'
+export { PraxemProvider, usePraxemClient } from './provider'
+export type { PraxemProviderProps } from './provider'
 
 export {
   useAction,

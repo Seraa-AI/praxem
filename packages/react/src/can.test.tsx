@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { createClient, type HttpTransport } from '@praxem/client'
 import type { ActionManifestEntry, App } from '@praxem/core'
 import { useCan } from './hooks'
-import { NodaProvider } from './provider'
+import { PraxemProvider } from './provider'
 
 const entry = (id: string): ActionManifestEntry => ({ id, describe: undefined, effect: 'mutate' })
 
@@ -21,7 +21,7 @@ function setup(answers: Array<() => Promise<ActionManifestEntry[]>>) {
   }
   const client = createClient<App>({ http })
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <NodaProvider client={client}>{children}</NodaProvider>
+    <PraxemProvider client={client}>{children}</PraxemProvider>
   )
   return { client, wrapper }
 }

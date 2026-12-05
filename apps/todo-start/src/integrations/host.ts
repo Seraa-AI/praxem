@@ -89,7 +89,7 @@ const interval: NonNullable<IntegrationsHostOptions['every']> = (run, ms, signal
   signal.addEventListener('abort', () => clearInterval(timer), { once: true })
 }
 
-/** The two hosts this app's integration extensions need, for `createNoda({ extensionHosts })`. */
+/** The two hosts this app's integration extensions need, for `createPraxem({ extensionHosts })`. */
 export function integrationsHosts(options: IntegrationsHostOptions): ExtensionHost[] {
   const integrationPluginIds = new Set(
     options.plugins.filter((plugin) => integration.get(plugin)).map((plugin) => plugin.id),
@@ -229,12 +229,12 @@ export async function completeConnection(
 }
 
 /**
- * The OAuth routes, for a host to mount beside Noda's:
+ * The OAuth routes, for a host to mount beside Praxem's:
  *
  *     GET {prefix}/integrations/:pluginId/connect  -> redirect to the provider
  *     GET {prefix}/integrations/callback           -> record, then back to the app
  *
- * `undefined` for any other path, so the host falls through to Noda's routes.
+ * `undefined` for any other path, so the host falls through to Praxem's routes.
  */
 export async function integrationRoute(
   runtime: Runtime,
@@ -266,7 +266,7 @@ export async function integrationRoute(
   )
 }
 
-const NONCE_COOKIE = 'noda_oauth_nonce'
+const NONCE_COOKIE = 'praxem_oauth_nonce'
 // Lax, so the provider's top-level redirect back still carries it.
 const COOKIE_SCOPE = 'Path=/; HttpOnly; Secure; SameSite=Lax'
 

@@ -16,7 +16,7 @@ export type { RedisBackplaneOptions } from './backplane'
  * Redis-backed storage, and the one switch between developing and deploying.
  *
  * ```ts
- * createNoda({ app, storage: redis(process.env.REDIS_URL ?? null) })
+ * createPraxem({ app, storage: redis(process.env.REDIS_URL ?? null) })
  * ```
  *
  * The argument is a URL, a client you already have, or `null` — so a host says

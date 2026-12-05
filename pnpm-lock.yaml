@@ -229,7 +229,7 @@ importers:
 
   examples/express:
     dependencies:
-      '@noda-examples/notes':
+      '@praxem-examples/notes':
         specifier: workspace:*
         version: link:../shared
       '@praxem/core':
@@ -296,7 +296,7 @@ importers:
       '@nestjs/platform-express':
         specifier: ^12.6.3
         version: 12.6.3(@nestjs/common@12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.6.3)(rxjs@7.8.2)
-      '@noda-examples/notes':
+      '@praxem-examples/notes':
         specifier: workspace:*
         version: link:../shared
       '@praxem/core':
@@ -385,7 +385,7 @@ importers:
 
   examples/tanstack-start:
     dependencies:
-      '@noda-examples/notes':
+      '@praxem-examples/notes':
         specifier: workspace:*
         version: link:../shared
       '@praxem/core':
@@ -434,7 +434,7 @@ importers:
 
   examples/vite-react:
     dependencies:
-      '@noda-examples/notes':
+      '@praxem-examples/notes':
         specifier: workspace:*
         version: link:../shared
       react:

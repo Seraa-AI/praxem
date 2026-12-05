@@ -3,7 +3,7 @@
  * service, a cloud API. Faked, but with the one property a real one must have
  * for retries to be safe: it deduplicates by a key the caller supplies.
  *
- * Noda cannot make a side effect happen exactly once. What it can do is hand
+ * Praxem cannot make a side effect happen exactly once. What it can do is hand
  * the action a key that stays the same across every retry of one intent
  * (`ctx.execution.idempotencyKey`), and a provider that honours keys turns a
  * repeated call into a repeated answer.

@@ -16,10 +16,10 @@ function client() {
 }
 
 it('calls an action through its plugin, and by its id', async () => {
-  const { client: noda, calls } = client()
-  const notes = noda.actions['notes']
+  const { client: praxem, calls } = client()
+  const notes = praxem.actions['notes']
   const archive = notes?.['archive']
-  const byId = noda.actions['notes.archive']
+  const byId = praxem.actions['notes.archive']
   if (typeof archive !== 'function' || typeof byId !== 'function') throw new Error('No caller')
   await archive({})
   await byId({})
@@ -27,10 +27,10 @@ it('calls an action through its plugin, and by its id', async () => {
 })
 
 it('can hand a plugin’s actions through a promise without calling one', async () => {
-  const { client: noda, calls } = client()
+  const { client: praxem, calls } = client()
   // Awaiting the node used to read `notes.then` as an action, call it, and
   // never settle.
-  const notes = await Promise.resolve(noda.actions['notes'])
+  const notes = await Promise.resolve(praxem.actions['notes'])
   expect(notes).toBeDefined()
   expect(calls).toEqual([])
 })

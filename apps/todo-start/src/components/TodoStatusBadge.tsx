@@ -1,4 +1,4 @@
-import { useResource } from '../noda/hooks'
+import { useResource } from '../praxem/hooks'
 import type { TodoStatus } from '../todos/schema'
 
 export function TodoStatusBadge({ status }: { status: TodoStatus }) {

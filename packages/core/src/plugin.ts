@@ -33,7 +33,7 @@ export type StoreFactory<Stores extends StoreRecord> = (env: {
   execution: ExecutionMeta
   /**
    * The current invocation's transaction, when the app supplied a runner.
-   * Opaque to Noda — pass it to whatever the data layer wants so this
+   * Opaque to Praxem — pass it to whatever the data layer wants so this
    * invocation's writes commit or roll back together.
    */
   tx?: TransactionHandle
@@ -359,10 +359,10 @@ export interface AppDefinition<
    * depends on its shape: `requireSession` reads `userId`, every thread access
    * policy takes a principal, every store scopes by `orgId`. Two deployments of
    * one application resolve it identically, so a resolver that lives only on
-   * `createNoda` is a property of the app declared somewhere it can be
+   * `createPraxem` is a property of the app declared somewhere it can be
    * forgotten — and forgetting it means every caller is the same tenant.
    *
-   * `createNoda({ principal })` still wins, the way host middleware wraps
+   * `createPraxem({ principal })` still wins, the way host middleware wraps
    * application middleware: a test harness or an internal admin surface
    * substitutes one without rebuilding the app graph.
    */
@@ -372,7 +372,7 @@ export interface AppDefinition<
    *
    * On the app because this is where a developer composes what their
    * application *is*, and its level policy travels with it — the same reason
-   * `principal` is here. `createNoda({ log })` still wins, because which
+   * `principal` is here. `createPraxem({ log })` still wins, because which
    * collector a given deployment ships to is the deployment's business: the
    * app decides it wants structured logs, the environment decides where they
    * land.

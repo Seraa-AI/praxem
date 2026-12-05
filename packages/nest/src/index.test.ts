@@ -3,20 +3,20 @@ import type { INestApplication } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
 import { httpTransport } from '@praxem/client'
 import {
-  createNoda,
+  createPraxem,
   defineApp,
   definePlugin,
   memoryStorage,
   silentSink,
-  type Noda,
+  type Praxem,
 } from '@praxem/core'
 import { afterEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
 import { z } from 'zod'
-import { NODA, NodaModule } from './index'
+import { PRAXEM, PraxemModule } from './index'
 
 function runtime() {
-  return createNoda({
+  return createPraxem({
     app: defineApp({
       plugins: [
         definePlugin({
@@ -44,8 +44,8 @@ afterEach(async () => {
   await Promise.all(apps.splice(0).map((app) => app.close()))
 })
 
-async function boot(noda: Noda | (() => Promise<Noda>)) {
-  const app = await NestFactory.create(NodaModule.forRoot({ noda }), { logger: false })
+async function boot(praxem: Praxem | (() => Promise<Praxem>)) {
+  const app = await NestFactory.create(PraxemModule.forRoot({ praxem }), { logger: false })
   apps.push(app)
   await app.listen(0)
   const address = app.getHttpServer().address()
@@ -53,7 +53,7 @@ async function boot(noda: Noda | (() => Promise<Noda>)) {
   return { app, origin: `http://localhost:${address.port}` }
 }
 
-describe('NodaModule', () => {
+describe('PraxemModule', () => {
   it("serves the routes from Nest's server, behind Nest's JSON body parser", async () => {
     const { origin } = await boot(runtime())
     const response = await fetch(`${origin}/api/actions/notes.echo`, {
@@ -88,20 +88,20 @@ describe('NodaModule', () => {
   })
 
   it('builds the runtime from a factory, and lets providers inject it', async () => {
-    const noda = runtime()
-    const { app } = await boot(async () => noda)
-    expect(app.get(NODA)).toBe(noda)
+    const praxem = runtime()
+    const { app } = await boot(async () => praxem)
+    expect(app.get(PRAXEM)).toBe(praxem)
   })
 
   it('closes the runtime when the application closes', async () => {
-    const noda = runtime()
+    const praxem = runtime()
     let closed = false
-    const close = noda.close.bind(noda)
-    noda.close = async () => {
+    const close = praxem.close.bind(praxem)
+    praxem.close = async () => {
       closed = true
       await close()
     }
-    const { app } = await boot(noda)
+    const { app } = await boot(praxem)
     apps.length = 0
     await app.close()
     expect(closed).toBe(true)

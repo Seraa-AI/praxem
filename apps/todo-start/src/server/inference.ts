@@ -8,7 +8,7 @@ import type { Todo } from '../todos/schema'
  * The application chooses the intelligence stack, and this is the whole of that
  * choice: one provider, swapped by whether a key exists. The plugin declares
  * what it needs (`TodoInference`); nothing above this line knows a model is
- * involved, and Noda never sees the type at all.
+ * involved, and Praxem never sees the type at all.
  */
 export const inference = createContextProvider(() => ({
   inference: process.env.ANTHROPIC_API_KEY
@@ -54,7 +54,7 @@ export function createClaudeTodoInference(): TodoInference {
 
 /**
  * The deterministic stand-in, and the sanity check the positioning doc asks
- * for: with no key, every other Noda primitive still works — actions, commit
+ * for: with no key, every other Praxem primitive still works — actions, commit
  * boundaries, projection, threads, replay. Only the words go missing.
  */
 export const fakeInference = createContextProvider(() => ({

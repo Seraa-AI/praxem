@@ -1,11 +1,11 @@
 export { createNodeMiddleware, sendWebResponse, toWebRequest } from './http'
 export type { NodeRequestOptions } from './http'
-export { nodaExpress } from './express'
-export type { NodaExpress, NodaExpressOptions } from './express'
+export { praxemExpress } from './express'
+export type { PraxemExpress, PraxemExpressOptions } from './express'
 
 import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
-import type { Noda, Principal } from '@praxem/core'
+import type { Praxem, Principal } from '@praxem/core'
 import { createSession, toWireError } from '@praxem/core'
 import {
   FrameError,
@@ -69,7 +69,7 @@ export interface NodeWebSocketOptions {
    * socket holds, and drops what is now refused.
    *
    * Asked every `revalidateEveryMs`, and whenever `revalidate` or
-   * `runtime.revalidateSessions` names this socket. The policy is yours: Noda
+   * `runtime.revalidateSessions` names this socket. The policy is yours: Praxem
    * does not decide what an expired session is.
    */
   validateSession?: (principal: Principal) => boolean | Principal | Promise<boolean | Principal>
@@ -109,7 +109,7 @@ export interface NodeWebSocketAdapter {
 }
 
 /**
- * Attach Noda's socket surface to a Node server.
+ * Attach Praxem's socket surface to a Node server.
  *
  * Takes the assembled runtime rather than its pieces, which is what keeps the
  * two doors agreeing: the principal resolver here is the one the HTTP surface
@@ -118,11 +118,11 @@ export interface NodeWebSocketAdapter {
  * quietly diverged.
  */
 export function attachNodeSockets(
-  noda: Noda,
+  praxem: Praxem,
   options: NodeWebSocketOptions = {},
 ): NodeWebSocketAdapter {
   const path = options.path ?? HANDSHAKE.path
-  const resolvePrincipal = options.principal ?? ((request: Request) => noda.principal(request))
+  const resolvePrincipal = options.principal ?? ((request: Request) => praxem.principal(request))
   const maxFrameBytes = options.maxFrameBytes ?? MAX_CLIENT_FRAME_BYTES
   const maxBufferedBytes = options.maxBufferedBytes ?? DEFAULT_MAX_BUFFERED_BYTES
   // `maxPayload` refuses an oversized message as it arrives, before `ws` has
@@ -134,7 +134,7 @@ export function attachNodeSockets(
   >()
   const report = (event: string, message: string, error: unknown) => {
     if (options.onError) options.onError(error)
-    else noda.log.error(event, message, { error })
+    else praxem.log.error(event, message, { error })
   }
 
   /** Every socket this process has bound, with how to re-check it. */
@@ -152,8 +152,8 @@ export function attachNodeSockets(
 
   // Told by any process — the one that changed someone's access may not hold
   // their sockets.
-  const control = noda.runtime
-    .subscribe(noda.runtime.topics.sessionControl(), (message) => {
+  const control = praxem.runtime
+    .subscribe(praxem.runtime.topics.sessionControl(), (message) => {
       if (message.t !== 'sessions.revalidate') return
       void revalidate({
         ...(message.orgId !== undefined ? { orgId: message.orgId } : {}),
@@ -173,7 +173,7 @@ export function attachNodeSockets(
 
   async function bind(socket: WebSocket, request: IncomingMessage): Promise<void> {
     const drop = (reason: string) => {
-      noda.log.warn('socket.overloaded', 'Dropped a WebSocket client that was not keeping up.', {
+      praxem.log.warn('socket.overloaded', 'Dropped a WebSocket client that was not keeping up.', {
         reason,
       })
       // A close reason is capped at 123 bytes by the protocol.
@@ -248,8 +248,8 @@ export function attachNodeSockets(
     if (socket.readyState !== socket.OPEN) return
 
     const session = createSession({
-      runtime: noda.runtime,
-      threads: noda.threads,
+      runtime: praxem.runtime,
+      threads: praxem.threads,
       principal,
       send,
       ...(options.maxHeldFrames !== undefined ? { maxHeldFrames: options.maxHeldFrames } : {}),

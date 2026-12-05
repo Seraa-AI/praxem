@@ -18,14 +18,14 @@ import {
 } from '@praxem/core'
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { NODA_OUTBOX_MODEL, prismaOutbox, prismaTransactions } from '../src/index'
+import { PRAXEM_OUTBOX_MODEL, prismaOutbox, prismaTransactions } from '../src/index'
 import { Prisma, PrismaClient } from './generated/client'
 import { TEST_DATABASE_URL } from './prisma.config'
 
 const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: TEST_DATABASE_URL }) })
 afterAll(() => prisma.$disconnect())
 beforeEach(async () => {
-  await prisma.nodaOutbox.deleteMany()
+  await prisma.praxemOutbox.deleteMany()
   await prisma.approval.deleteMany()
 })
 
@@ -170,9 +170,9 @@ function setup() {
 }
 
 describe('prismaOutbox, in Postgres', () => {
-  it('is the model NODA_OUTBOX_MODEL tells you to add', () => {
+  it('is the model PRAXEM_OUTBOX_MODEL tells you to add', () => {
     const schema = readFileSync(new URL('./schema.prisma', import.meta.url), 'utf8')
-    expect(schema.replace(/\s+/g, ' ')).toContain(NODA_OUTBOX_MODEL.replace(/\s+/g, ' '))
+    expect(schema.replace(/\s+/g, ' ')).toContain(PRAXEM_OUTBOX_MODEL.replace(/\s+/g, ' '))
   })
 
   it('commits the job with the approval, and the dispatcher sends it under its key', async () => {
@@ -183,7 +183,7 @@ describe('prismaOutbox, in Postgres', () => {
 
     expect(await prisma.approval.count()).toBe(1)
     expect(queued.map((entry) => entry.options.key)).toEqual(['remediate:apr_1'])
-    expect(await prisma.nodaOutbox.count()).toBe(0)
+    expect(await prisma.praxemOutbox.count()).toBe(0)
   })
 
   it('rolls the job back with the approval', async () => {
@@ -195,7 +195,7 @@ describe('prismaOutbox, in Postgres', () => {
     await runtime.drainProjections()
 
     expect(await prisma.approval.count()).toBe(0)
-    expect(await prisma.nodaOutbox.count()).toBe(0)
+    expect(await prisma.praxemOutbox.count()).toBe(0)
     expect(queued).toEqual([])
   })
 
@@ -221,7 +221,7 @@ describe('prismaOutbox, in Postgres', () => {
     await runtime.drainProjections()
 
     expect(await prisma.approval.count()).toBe(0)
-    expect(await prisma.nodaOutbox.count()).toBe(0)
+    expect(await prisma.praxemOutbox.count()).toBe(0)
     expect(queued).toEqual([])
   })
 
@@ -235,7 +235,7 @@ describe('prismaOutbox, in Postgres', () => {
     await runtime.drainProjections()
 
     expect(await prisma.approval.count()).toBe(0)
-    expect(await prisma.nodaOutbox.count()).toBe(0)
+    expect(await prisma.praxemOutbox.count()).toBe(0)
     expect(queued).toEqual([])
   })
 

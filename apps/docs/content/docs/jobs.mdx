@@ -63,7 +63,7 @@ installed or run by this repository's tests; the reference app's BullMQ runner i
 import { DelayedError, Queue, UnrecoverableError, Worker, type Job as BullJob } from 'bullmq'
 import { defineRunner, isTerminal, retryAfterOf, spreadIf, type Job } from '@praxem/core'
 
-const QUEUE = 'noda-jobs'
+const QUEUE = 'praxem-jobs'
 const connection = { url: process.env.REDIS_URL }
 
 export const bullmq = defineRunner({
@@ -111,8 +111,8 @@ export const bullmq = defineRunner({
 defineApp({ plugins, runners: { background: bullmq } })
 ```
 
-A web process that only enqueues starts with `noda.start()`; a worker that consumes starts with
-`noda.startCombined()`, from the same app.
+A web process that only enqueues starts with `praxem.start()`; a worker that consumes starts with
+`praxem.startCombined()`, from the same app.
 
 ## Temporal
 
@@ -123,15 +123,15 @@ deterministic and is bundled separately, so it does nothing but call the activit
 // src/temporal/workflows.ts
 import { proxyActivities } from '@temporalio/workflow'
 import type { Job } from '@praxem/core'
-import type { NodaActivities } from './activities'
+import type { PraxemActivities } from './activities'
 
-const { runNodaJob } = proxyActivities<NodaActivities>({
+const { runPraxemJob } = proxyActivities<PraxemActivities>({
   startToCloseTimeout: '10 minutes',
-  retry: { maximumAttempts: 5, nonRetryableErrorTypes: ['NodaTerminal'] },
+  retry: { maximumAttempts: 5, nonRetryableErrorTypes: ['PraxemTerminal'] },
 })
 
-export async function nodaJob(job: Job, jobId: string): Promise<void> {
-  await runNodaJob(job, jobId)
+export async function praxemJob(job: Job, jobId: string): Promise<void> {
+  await runPraxemJob(job, jobId)
 }
 ```
 
@@ -140,15 +140,15 @@ export async function nodaJob(job: Job, jobId: string): Promise<void> {
 import { ApplicationFailure } from '@temporalio/activity'
 import { isTerminal, retryAfterOf, type Job } from '@praxem/core'
 
-export function nodaActivities(run: (job: Job, jobId: string) => Promise<void>) {
+export function praxemActivities(run: (job: Job, jobId: string) => Promise<void>) {
   return {
-    async runNodaJob(job: Job, jobId: string): Promise<void> {
+    async runPraxemJob(job: Job, jobId: string): Promise<void> {
       try {
         // jobId is the workflow id: the same on every activity retry.
         await run(job, jobId)
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        if (isTerminal(error)) throw ApplicationFailure.nonRetryable(message, 'NodaTerminal')
+        if (isTerminal(error)) throw ApplicationFailure.nonRetryable(message, 'PraxemTerminal')
         const retryAfterMs = retryAfterOf(error)
         if (retryAfterMs !== undefined) {
           throw ApplicationFailure.create({ message, nextRetryDelay: retryAfterMs })
@@ -159,7 +159,7 @@ export function nodaActivities(run: (job: Job, jobId: string) => Promise<void>) 
   }
 }
 
-export type NodaActivities = ReturnType<typeof nodaActivities>
+export type PraxemActivities = ReturnType<typeof praxemActivities>
 ```
 
 ```ts
@@ -167,11 +167,11 @@ export type NodaActivities = ReturnType<typeof nodaActivities>
 import { Client, Connection, WorkflowExecutionAlreadyStartedError } from '@temporalio/client'
 import { NativeConnection, Worker } from '@temporalio/worker'
 import { defineRunner } from '@praxem/core'
-import { nodaActivities } from './activities'
-import { nodaJob } from './workflows'
+import { praxemActivities } from './activities'
+import { praxemJob } from './workflows'
 
 const address = process.env.TEMPORAL_ADDRESS ?? 'localhost:7233'
-const taskQueue = 'noda'
+const taskQueue = 'praxem'
 
 export const temporal = defineRunner({
   name: 'temporal',
@@ -180,9 +180,9 @@ export const temporal = defineRunner({
   }),
 
   enqueue: async ({ client }, job, options) => {
-    const workflowId = options.key ?? `noda-${crypto.randomUUID()}`
+    const workflowId = options.key ?? `praxem-${crypto.randomUUID()}`
     try {
-      await client.workflow.start(nodaJob, {
+      await client.workflow.start(praxemJob, {
         taskQueue,
         workflowId,
         args: [job, workflowId],
@@ -200,7 +200,7 @@ export const temporal = defineRunner({
       connection: await NativeConnection.connect({ address }),
       taskQueue,
       workflowsPath: require.resolve('./workflows'),
-      activities: nodaActivities(run),
+      activities: praxemActivities(run),
     })
     const running = worker.run()
     return {
@@ -215,7 +215,7 @@ export const temporal = defineRunner({
 
 What Temporal adds over a queue is visibility and long delays: every job is a workflow you can find,
 inspect and cancel, and a job scheduled for next month survives every deploy in between. What it
-does not change is the contract above. Noda still decides whether a repeated `jobId` runs again,
+does not change is the contract above. Praxem still decides whether a repeated `jobId` runs again,
 and side effects still need provider keys.
 
 ## Options per runner

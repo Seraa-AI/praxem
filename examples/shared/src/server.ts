@@ -1,5 +1,5 @@
 import {
-  createNoda,
+  createPraxem,
   defineApp,
   definePlugin,
   errors,
@@ -88,8 +88,8 @@ export function createNotesApp() {
 export type NotesApp = ReturnType<typeof createNotesApp>
 
 /** In memory throughout. A deployed app passes `storage: redis(url)` from `@praxem/redis`. */
-export function createNotesNoda() {
-  return createNoda({ app: createNotesApp(), storage: memoryStorage(), singleton: false })
+export function createNotesPraxem() {
+  return createPraxem({ app: createNotesApp(), storage: memoryStorage(), singleton: false })
 }
 
 export { NoteSchema, type Note } from './schema.ts'

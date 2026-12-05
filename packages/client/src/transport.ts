@@ -63,7 +63,7 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
         // No input, no body. The server reads an empty body exactly as it reads
         // `null`, and a strict JSON body parser in front of it (Express's
         // `express.json()`, Nest's default) refuses a top-level `null` before
-        // Noda ever sees the request. An empty body is skipped instead.
+        // Praxem ever sees the request. An empty body is skipped instead.
         ...(input === undefined || input === null ? {} : { body: JSON.stringify(input) }),
         ...spreadIf('signal', callOptions.signal),
       })

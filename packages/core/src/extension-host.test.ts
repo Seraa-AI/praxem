@@ -4,8 +4,8 @@ import { definePluginExtension } from './extension'
 import type { ExtensionHost } from './extension'
 import { silentSink } from './logger'
 import type { Middleware } from './middleware'
-import { createNoda } from './noda'
-import type { Noda } from './noda'
+import { createPraxem } from './praxem'
+import type { Praxem } from './praxem'
 import { defineApp, definePlugin } from './plugin'
 import type { Guard } from './guard'
 
@@ -62,7 +62,7 @@ function build(
       },
     ],
   })
-  return createNoda({
+  return createPraxem({
     app,
     log: silentSink,
     singleton: false,
@@ -79,23 +79,23 @@ const recording =
   }
 
 /** Start in a role, let it settle, close. Deterministic, as in roles.test.ts. */
-async function runBriefly(noda: Noda, verb: 'start' | 'work'): Promise<void> {
+async function runBriefly(praxem: Praxem, verb: 'start' | 'work'): Promise<void> {
   if (verb === 'start') {
-    await noda.start()
+    await praxem.start()
   } else {
-    const running = noda.work({ signals: [], signal: new AbortController().signal })
-    while (!noda.running) await new Promise((resolve) => setTimeout(resolve, 1))
-    await noda.close()
+    const running = praxem.work({ signals: [], signal: new AbortController().signal })
+    while (!praxem.running) await new Promise((resolve) => setTimeout(resolve, 1))
+    await praxem.close()
     await running
     return
   }
-  await noda.close()
+  await praxem.close()
 }
 
 describe('extension host guards', () => {
   it('refuses through the same guards invoke, can and tools use', async () => {
-    const noda = build([{ extension: exposure, guards: [exposed] }])
-    const { runtime } = noda
+    const praxem = build([{ extension: exposure, guards: [exposed] }])
+    const { runtime } = praxem
 
     await expect(
       runtime.invoke('mail.send', undefined, { principal, surface: 'agent' }),
@@ -153,7 +153,7 @@ describe('extension host middleware', () => {
 describe('extension host lifecycle', () => {
   it('starts after the plugins and stops before them', async () => {
     const order: string[] = []
-    const noda = build(
+    const praxem = build(
       [
         { extension: exposure },
         {
@@ -165,7 +165,7 @@ describe('extension host lifecycle', () => {
       { order },
     )
 
-    await runBriefly(noda, 'start')
+    await runBriefly(praxem, 'start')
     expect(order).toEqual(['start plugin', 'start watcher', 'stop watcher', 'stop plugin'])
   })
 
@@ -189,7 +189,7 @@ describe('extension host lifecycle', () => {
 
   it('rolls back the plugins when a host fails to start', async () => {
     const order: string[] = []
-    const noda = build(
+    const praxem = build(
       [
         { extension: exposure },
         {
@@ -202,7 +202,7 @@ describe('extension host lifecycle', () => {
       { order },
     )
 
-    await expect(noda.start()).rejects.toThrow('watch subscription refused')
+    await expect(praxem.start()).rejects.toThrow('watch subscription refused')
     expect(order).toEqual(['start plugin', 'stop plugin'])
   })
 })

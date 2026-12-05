@@ -53,7 +53,7 @@ export interface TraceMeta {
  *
  * `idempotencyKey` names the intent and is stable across retries. It is the
  * value an application may pass to an external system's idempotency API.
- * `attemptId` names one Noda-owned claim and changes when another process takes
+ * `attemptId` names one Praxem-owned claim and changes when another process takes
  * over; it is useful for diagnostics, never as an external idempotency key.
  */
 export interface ExecutionMeta {
@@ -96,7 +96,7 @@ export interface Invoke {
 /**
  * Everything the runtime itself can offer a context provider.
  *
- * Note what is NOT here: inference. Noda owns the application around the model
+ * Note what is NOT here: inference. Praxem owns the application around the model
  * call, not the model call. An app injects whatever inference facility it likes
  * — Vercel AI SDK, TanStack AI, Mastra, an internal service, a fake — through
  * `createContextProvider`, and the runtime never learns which.

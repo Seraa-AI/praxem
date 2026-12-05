@@ -16,4 +16,4 @@ import type { ProcessRole } from '@praxem/core'
  * tell which process executes it.
  */
 export const webRole: Extract<ProcessRole, 'combined' | 'server'> =
-  process.env.NODA_SPLIT === '1' ? 'server' : 'combined'
+  process.env.PRAXEM_SPLIT === '1' ? 'server' : 'combined'

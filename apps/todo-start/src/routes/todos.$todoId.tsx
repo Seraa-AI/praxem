@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { createFileRoute, Link } from '@tanstack/react-router'
-import { useAction, useCollection, useResource, useThread } from '../noda/hooks'
+import { useAction, useCollection, useResource, useThread } from '../praxem/hooks'
 import type { Todo } from '../todos/schema'
 import { TodoStatusBadge, TodoStatusById } from '../components/TodoStatusBadge'
 import { ConnectionBadge } from '../components/ConnectionBadge'

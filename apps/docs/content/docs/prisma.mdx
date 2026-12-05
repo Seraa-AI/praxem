@@ -3,7 +3,7 @@ title: Prisma
 description: Stores on Prisma, invocations in one transaction, and conditional updates for conflicts.
 ---
 
-Noda does not own your data layer. A store is any object with `get`, `list`, `create`, `update` and
+Praxem does not own your data layer. A store is any object with `get`, `list`, `create`, `update` and
 `delete`; a transaction runner is one function. With Prisma both are short.
 
 This page is written against Prisma 6 and 7. The reference app's Postgres store is
@@ -46,7 +46,7 @@ export function todoTable(
 ```
 
 A `version` column that every write increments is what lets clients order updates. Name it
-`version` (or `updatedAt`) and Noda reads it; see [Client: Versions](/docs/client#versions).
+`version` (or `updatedAt`) and Praxem reads it; see [Client: Versions](/docs/client#versions).
 
 ## One transaction per invocation, and an outbox inside it
 
@@ -54,10 +54,10 @@ A `version` column that every write increments is what lets clients order update
 database, written in that same transaction. An action's writes, the projections that describe them,
 and the jobs it schedules then commit together or not at all.
 
-Add the outbox model (the same text is exported as `NODA_OUTBOX_MODEL`):
+Add the outbox model (the same text is exported as `PRAXEM_OUTBOX_MODEL`):
 
 ```prisma
-model NodaOutbox {
+model PraxemOutbox {
   seq       Int      @id @default(autoincrement())
   id        String   @unique
   kind      String
@@ -71,7 +71,7 @@ Give the runtime both:
 ```ts
 import { prismaOutbox, prismaTransactions } from '@praxem/prisma'
 
-createNoda({
+createPraxem({
   app,
   storage: {
     ...redis(process.env.REDIS_URL ?? null),
@@ -84,7 +84,7 @@ createNoda({
 And have every store write through the handle it is given:
 
 ```ts
-/** The handle is opaque to Noda; this is how a store recognises it without a cast. */
+/** The handle is opaque to Praxem; this is how a store recognises it without a cast. */
 const isTransaction = (handle: unknown): handle is Prisma.TransactionClient =>
   typeof handle === 'object' && handle !== null && '$executeRaw' in handle
 
@@ -132,9 +132,9 @@ the same in memory and lists the full statement in `src/server/db.ts`.
 
 ## Writes from another process
 
-A process that writes the same tables without running Noda can still tell clients. A collaboration
+A process that writes the same tables without running Praxem can still tell clients. A collaboration
 server saving a document is one. It appends `announcements(...)` to the outbox in the transaction
-that made the write, and any process running Noda delivers them:
+that made the write, and any process running Praxem delivers them:
 
 ```ts
 import { announcements } from '@praxem/core'

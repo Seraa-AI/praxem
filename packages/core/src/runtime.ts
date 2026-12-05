@@ -259,7 +259,7 @@ export interface RuntimeOptions {
    * Where scheduled work goes. Without one, `ctx.schedule` throws rather than
    * dropping the job — a queue that silently discards is worse than no queue.
    */
-  /** Runners by execution class. Usually supplied from the app by `createNoda`. */
+  /** Runners by execution class. Usually supplied from the app by `createPraxem`. */
   runners?: Record<string, Runner>
   /** Which one a schedule with no class named uses. */
   defaultRunner?: string
@@ -271,7 +271,7 @@ export interface RuntimeOptions {
    */
   middleware?: readonly Middleware<any>[]
   /**
-   * Host guards, checked before the app's. `createNoda` fills this from its
+   * Host guards, checked before the app's. `createPraxem` fills this from its
    * extension hosts.
    */
   guards?: readonly Guard[]
@@ -1319,7 +1319,7 @@ export class Runtime {
     // own. Projection intent and scheduled jobs join it too when the outbox is
     // `transactional`; otherwise they are recorded after the fact, and the
     // idempotency stores never join it. What holds in each case is stated on
-    // `TransactionRunner`. → `docs/ideas/noda-execution-journal.md`
+    // `TransactionRunner`. → `docs/ideas/praxem-execution-journal.md`
     try {
       const scheduled: HeldSchedules = joined?.scheduled ?? { pending: [], count: 0 }
       const work = async (tx: TransactionHandle): Promise<InvokeResult<T>> => {
@@ -2294,13 +2294,13 @@ export class Runtime {
     if (!actionOrId.id) {
       throw new RuntimeError(
         'bad_request',
-        `Cannot ${verb} an Action before it has been registered in a Noda plugin.`,
+        `Cannot ${verb} an Action before it has been registered in a Praxem plugin.`,
       )
     }
     if (this.app.actions[actionOrId.id] !== actionOrId) {
       throw new RuntimeError(
         'bad_request',
-        `Action "${actionOrId.id}" is not the Action instance registered in this Noda app.`,
+        `Action "${actionOrId.id}" is not the Action instance registered in this Praxem app.`,
       )
     }
     return actionOrId.id
@@ -2648,7 +2648,7 @@ async function requestIdentityOf(
   // Versioned, so a later change of encoding can never meet a key retained
   // under this one. Outcomes retained under the old, ambiguous keys are not
   // consulted; they expire with the store's TTL.
-  return { requestKey, claimKey: `v2:${hash}`, idempotencyKey: `noda_${hash}` }
+  return { requestKey, claimKey: `v2:${hash}`, idempotencyKey: `praxem_${hash}` }
 }
 
 function isMatchList(

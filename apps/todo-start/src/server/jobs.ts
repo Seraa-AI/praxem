@@ -10,7 +10,7 @@ import { defineRunner, inlineRunner, isTerminal, retryAfterOf, spreadIf } from '
 import type { Job, Logger, Runner, RunnerOptionsOf } from '@praxem/core'
 
 /**
- * What this driver accepts beyond what Noda knows about, under the name the
+ * What this driver accepts beyond what Praxem knows about, under the name the
  * app gives it in `runners`.
  *
  * Declared once by the application; from here every plugin's `ctx.schedule`
@@ -29,19 +29,19 @@ declare module '@praxem/core' {
 }
 
 /**
- * BullMQ as Noda's job queue, which is most of what this file demonstrates:
+ * BullMQ as Praxem's job queue, which is most of what this file demonstrates:
  * the port is one method, so a real driver is a thin wrapper rather than an
  * integration.
  *
  * The application owns retries, backoff, concurrency and dead letters, because
- * BullMQ already has opinions about all of them and a second set inside Noda
+ * BullMQ already has opinions about all of them and a second set inside Praxem
  * would only be a worse copy.
  */
 
-const QUEUE = 'noda-jobs'
+const QUEUE = 'praxem-jobs'
 
 /**
- * What this driver puts on the queue: Noda's job, plus its own bookkeeping.
+ * What this driver puts on the queue: Praxem's job, plus its own bookkeeping.
  *
  * A sibling field rather than a wrapper object, so a job enqueued before this
  * existed still reads as a job — the counter is absent and absent means none.
@@ -81,8 +81,8 @@ function connection(): ConnectionOptions {
  * `app.ts` and no edit to any plugin.
  *
  * Nothing here says whether this process consumes. That is the entry point's to
- * choose: `noda.run()` serves and consumes, `noda.work()` is a worker,
- * `noda.start()` enqueues and leaves the running to someone else.
+ * choose: `praxem.run()` serves and consumes, `praxem.work()` is a worker,
+ * `praxem.start()` enqueues and leaves the running to someone else.
  *
  * BullMQ when there is a Redis to reach, an in-process timer otherwise. That
  * choice lives here because it is a fact about this driver, and because
@@ -97,7 +97,7 @@ interface BullValue {
 
 export const background: Runner = usingBull()
   ? defineRunner<BullValue, RunnerOptionsOf<'background'>>({
-      name: 'bullmq:noda-jobs',
+      name: 'bullmq:praxem-jobs',
 
       // The logger is captured here and threaded into every other method, which
       // is what `defineRunner` passing the started value along is for. A driver
@@ -131,7 +131,7 @@ export const background: Runner = usingBull()
       },
 
       /**
-       * The whole contract: take the job, hand it back to Noda.
+       * The whole contract: take the job, hand it back to Praxem.
        *
        * Everything an action gets from an HTTP call it gets here — validation,
        * middleware, the commit boundary, idempotency, and projection to every
@@ -191,7 +191,7 @@ const MAX_DEFERRALS = 5
  * to classify — a domain error may well succeed on a second try, and the
  * application is the one that decided how many tries that is worth.
  *
- * Which is the division the runner port is for. Noda says whether repeating is
+ * Which is the division the runner port is for. Praxem says whether repeating is
  * capable of helping; BullMQ owns how many times and how far apart.
  */
 export async function deliver(

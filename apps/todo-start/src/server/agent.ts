@@ -12,11 +12,11 @@ import type { todoParts } from '../todos/parts'
 import type { ThreadWrite } from '@praxem/core'
 
 /**
- * The Vercel AI SDK, wired to Noda's thread.
+ * The Vercel AI SDK, wired to Praxem's thread.
  *
  * This is the adapter the thread-protocol note argues for, and the whole of it:
- * a mapping in one direction (Noda actions -> AI SDK tools) and a mapping back
- * (SDK stream parts -> thread writes). Nothing from the SDK appears in a Noda
+ * a mapping in one direction (Praxem actions -> AI SDK tools) and a mapping back
+ * (SDK stream parts -> thread writes). Nothing from the SDK appears in a Praxem
  * type, and swapping it for Mastra means rewriting this file and nothing else.
  *
  * It is a *capability*, injected the way inference is, rather than a handler
@@ -83,7 +83,7 @@ function createClaudeAgent(): TodoAgent {
         abortSignal: ctx.signal,
       })
 
-      // SDK stream part -> thread write, via the vocabulary Noda understands.
+      // SDK stream part -> thread write, via the vocabulary Praxem understands.
       // The dropped cases are the point: tool calls already write their own
       // `action` part, because they run through `invoke` with this thread
       // bound, so mapping them again here would render every call twice.
@@ -124,7 +124,7 @@ function historyOf(history: TodoAgentContext['history']): ModelMessage[] {
 }
 
 /**
- * Noda action -> AI SDK tool.
+ * Praxem action -> AI SDK tool.
  *
  * `descriptor.input` is a Standard Schema, which the SDK accepts directly —
  * this is why `ctx.tools()` deliberately does not emit JSON Schema. And
@@ -151,7 +151,7 @@ function toolsFrom(descriptors: ToolDescriptor[]): ToolSet {
 /**
  * Present the action's input the way tool-calling APIs require it.
  *
- * Every vendor wants a top-level object schema, and Noda's actions are not
+ * Every vendor wants a top-level object schema, and Praxem's actions are not
  * written with that in mind: `todos.list` takes an optional object, which
  * converts to JSON Schema with no `type` and is rejected by the provider —
  * surfacing as `tools.0.custom.input_schema.type: Field required` at call

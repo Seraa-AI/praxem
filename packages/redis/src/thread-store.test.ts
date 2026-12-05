@@ -9,7 +9,7 @@ import { createRedisThreadStore } from './thread-store'
  * accepted, whether a script is atomic. A fake would assert my beliefs about
  * those rather than the behaviour.
  */
-const url = process.env.NODA_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379'
+const url = process.env.PRAXEM_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379'
 
 let client: IoRedis
 let reachable = false
@@ -28,7 +28,7 @@ beforeAll(async () => {
 
 afterEach(async () => {
   if (reachable) {
-    const keys = await client.keys('noda:test_thread_store:*')
+    const keys = await client.keys('praxem:test_thread_store:*')
     if (keys.length > 0) await client.del(...keys)
   }
 })
@@ -39,7 +39,7 @@ afterAll(async () => {
 
 const store = () => createRedisThreadStore(client, { key: keyspace('test_thread_store') })
 
-describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis thread store', () => {
+describe.runIf(process.env.PRAXEM_SKIP_REDIS !== '1')('redis thread store', () => {
   it('round-trips a thread record', async () => {
     const threads = store()
     const created = await threads.create({
@@ -168,7 +168,7 @@ describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis thread store', () => 
   })
 })
 
-describe.runIf(process.env.NODA_SKIP_REDIS !== '1')('redis turn lease', () => {
+describe.runIf(process.env.PRAXEM_SKIP_REDIS !== '1')('redis turn lease', () => {
   const store = () => createRedisThreadStore(client, { key: keyspace('test_thread_store') })
 
   it('gives the turn to exactly one of many racing processes', async () => {

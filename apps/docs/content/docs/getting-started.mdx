@@ -11,12 +11,12 @@ Any [Standard Schema](https://standardschema.dev) validator works; these example
 
 ## The server
 
-A plugin declares resources and actions. An app composes plugins. `createNoda` serves it. The
+A plugin declares resources and actions. An app composes plugins. `createPraxem` serves it. The
 app's type is the only contract the client needs.
 
 ```ts title="server.ts"
 import {
-  createNoda,
+  createPraxem,
   defineApp,
   definePlugin,
   defineResource,
@@ -84,11 +84,11 @@ export const app = defineApp({ plugins: [todos] })
 export type App = typeof app
 
 // `null` is in memory and says so at boot; a URL is Redis.
-export const noda = createNoda({ app, storage: redis(process.env.REDIS_URL ?? null) })
+export const praxem = createPraxem({ app, storage: redis(process.env.REDIS_URL ?? null) })
 
-// Mount `noda.routes.GET` / `noda.routes.POST` under `/api` in your framework,
+// Mount `praxem.routes.GET` / `praxem.routes.POST` under `/api` in your framework,
 // and attach the socket upgrade to your Node server:
-//   attachNodeSockets(noda).attach(server)   // from @praxem/node-ws
+//   attachNodeSockets(praxem).attach(server)   // from @praxem/node-ws
 ```
 
 `null` storage is in memory and says so at boot; a URL is Redis. There is no third state where half
@@ -98,7 +98,7 @@ of it is durable.
 
 ```tsx title="client.tsx"
 import { createClient, httpTransport, websocketTransport } from '@praxem/client'
-import { createNodaHooks, NodaProvider } from '@praxem/react'
+import { createPraxemHooks, PraxemProvider } from '@praxem/react'
 import { TodoSchema, type App } from './server'
 
 export const client = createClient<App>({
@@ -108,7 +108,7 @@ export const client = createClient<App>({
   resources: { todo: TodoSchema },
 })
 
-const { useAction, useCollection } = createNodaHooks<App>()
+const { useAction, useCollection } = createPraxemHooks<App>()
 
 function Todos() {
   // The element type is inferred from what `todos.list` returns. The name is the
@@ -130,9 +130,9 @@ function Todos() {
 
 export function Root() {
   return (
-    <NodaProvider client={client}>
+    <PraxemProvider client={client}>
       <Todos />
-    </NodaProvider>
+    </PraxemProvider>
   )
 }
 ```
@@ -142,7 +142,7 @@ action and resource the client offers is inferred from it.
 
 ## Running it
 
-Mount `noda.routes.GET` and `noda.routes.POST` under `/api`, and take the socket upgrade for `/_ai`.
+Mount `praxem.routes.GET` and `praxem.routes.POST` under `/api`, and take the socket upgrade for `/_ai`.
 [Hosts](/docs/hosts) shows both for Vite, Express, NestJS, TanStack Start and any Node server.
 
 Each host has a runnable example in

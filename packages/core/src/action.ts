@@ -73,7 +73,7 @@ export interface ActionDefinition<
   guards?: readonly Guard[]
   /**
    * Typed metadata for this action, from extensions that support `'action'`.
-   * Carried and validated by Noda, interpreted by whoever defined it.
+   * Carried and validated by Praxem, interpreted by whoever defined it.
    */
   extensions?: readonly ExtensionAttachment<'action'>[]
   execute: (input: ActionInput<In>, ctx: ActionContext<Facilities>) => Result | Promise<Result>

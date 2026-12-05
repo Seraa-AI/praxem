@@ -2,7 +2,7 @@
   "name": "example-tanstack-start",
   "private": true,
   "type": "module",
-  "description": "Noda in a TanStack Start app: a server route for the API, and the socket in dev and in production.",
+  "description": "Praxem in a TanStack Start app: a server route for the API, and the socket in dev and in production.",
   "scripts": {
     "dev": "vite dev --port 3034",
     "build": "vite build",
@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@noda-examples/notes": "workspace:*",
+    "@praxem-examples/notes": "workspace:*",
     "@praxem/core": "workspace:*",
     "@praxem/tanstack-start": "workspace:*",
     "@tanstack/react-router": "^1.170.0",

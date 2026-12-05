@@ -125,7 +125,7 @@ export type ThreadWrite<Parts extends PartRecord> =
 /**
  * What an action uses to write into the assistant message it is building.
  *
- * Noda understands typed parts, not model tokens: `pipe` accepts any async
+ * Praxem understands typed parts, not model tokens: `pipe` accepts any async
  * iterable, so a Vercel AI SDK stream, a Mastra run or a hand-rolled generator
  * all reach a thread the same way, and none of them appear in this type.
  */

@@ -6,12 +6,12 @@ import { createContext, useContext, useEffect, type ReactNode } from 'react'
 
 const ClientContext = createContext<Client<any> | null>(null)
 
-export interface NodaProviderProps {
+export interface PraxemProviderProps {
   client: Client<any>
   children: ReactNode
 }
 
-export function NodaProvider({ client, children }: NodaProviderProps) {
+export function PraxemProvider({ client, children }: PraxemProviderProps) {
   useEffect(() => {
     client.connect()
   }, [client])
@@ -19,8 +19,8 @@ export function NodaProvider({ client, children }: NodaProviderProps) {
   return <ClientContext.Provider value={client}>{children}</ClientContext.Provider>
 }
 
-export function useNodaClient<A extends App<any> = App<any>>(): Client<A> {
+export function usePraxemClient<A extends App<any> = App<any>>(): Client<A> {
   const client = useContext(ClientContext)
-  if (!client) throw new Error('useNodaClient must be used inside <NodaProvider>')
+  if (!client) throw new Error('usePraxemClient must be used inside <PraxemProvider>')
   return client as Client<A>
 }

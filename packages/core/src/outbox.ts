@@ -29,7 +29,7 @@ export interface ProjectionRecord {
  *
  * Recorded in the same transaction as the action's writes when the outbox can
  * join it, so the job exists if and only if they committed. The dispatcher
- * enqueues it afterwards under `key`, which every runner Noda documents uses as
+ * enqueues it afterwards under `key`, which every runner Praxem documents uses as
  * its job id: enqueueing it twice, after a crash between the enqueue and the
  * mark, queues it once.
  */
@@ -199,7 +199,7 @@ export interface ProjectionWorker {
  */
 export function createProjectionWorker(options: ProjectionWorkerOptions): ProjectionWorker {
   const { outbox, backplane, batchSize = 100 } = options
-  const onError = options.onError ?? ((error) => console.error('[noda:projection]', error))
+  const onError = options.onError ?? ((error) => console.error('[praxem:projection]', error))
 
   let timer: ReturnType<typeof setInterval> | undefined
   let running: Promise<number> | undefined
