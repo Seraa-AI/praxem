@@ -220,6 +220,8 @@ export type {
 } from './praxem'
 
 export { DEFAULT_MAX_IN_FLIGHT, createHttpHandler, createRouteHandlers } from './http'
+export { originAllowed } from './origin'
+export type { AllowedOrigins, OriginHeaders } from './origin'
 export type { HttpHandlerOptions, RouteHandlers, RouteInput, WireChange } from './http'
 
 export { createMemoryTransactionRunner, noTransactions } from './transaction'

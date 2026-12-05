@@ -229,6 +229,23 @@ The server hands the token to your principal resolver as `Authorization: Bearer 
 resolver you wrote for HTTP answers the socket too. An app authenticated by cookies leaves `token`
 out.
 
+Browsers send cookies with a cross-site socket handshake and a cross-site POST, so with cookie auth
+another site's page could act as the signed-in user. Praxem refuses both unless the request's
+`Origin` is the page's own: a socket upgrade gets `403`, an action or read gets `403 forbidden`.
+Requests without an `Origin` (servers, scripts, tests) are not browsers acting for another site, and
+pass. When the app is served from another origin than the API, or a proxy rewrites `Host`, list the
+origins:
+
+```ts
+createPraxem({
+  app,
+  allowedOrigins: ['https://app.example.com', 'http://localhost:5173'],
+})
+```
+
+`'*'` turns the check off, and a function decides per origin. `attachNodeSockets({ allowedOrigins })`
+overrides it for sockets alone.
+
 How the server closes a socket says whether to come back:
 
 | Close                 | Code | The client                                                |
