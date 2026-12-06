@@ -18,6 +18,9 @@ import type { InferIn, InferOut, StandardSchemaV1 } from './schema'
  * factory that creates the action instead (`actionsWith`, or a plugin's
  * `action` builder), where there is nothing to race with.
  */
+/** See `ActionDefinition.exposure`. */
+export type ActionExposure = 'public' | 'server'
+
 export interface ActionDefinition<
   In extends StandardSchemaV1 | undefined,
   Out extends StandardSchemaV1 | undefined,
@@ -40,6 +43,18 @@ export interface ActionDefinition<
    * key off — properties of the work, not hints for a model.
    */
   effect?: ActionEffect
+  /**
+   * Who may call this action. `'public'`, the default, is any caller its
+   * guards admit, over HTTP and sockets included. `'server'` is server code
+   * only: `createCaller`, `ctx.invoke`, jobs and lifecycle hooks. A call from
+   * the network is answered as if the action did not exist, it is left out of
+   * the manifest a client reads, and it is never offered to a model as a tool.
+   *
+   * For an action whose input the server vouches for, such as a route that
+   * stored an upload and then registers it, so the action need not distrust
+   * its own input.
+   */
+  exposure?: ActionExposure
   /**
    * Which parts of this action's output are resources, so the client can
    * normalize them by identity instead of treating the result as an opaque blob.

@@ -299,6 +299,13 @@ export interface InvokeOptions {
   trace?: Partial<TraceMeta>
   /** Who is pressing the button. Defaults to `'ui'`; `tools()` passes `'agent'`. */
   surface?: Surface
+  /**
+   * The call came from a client over the network, not from server code. Set
+   * by the HTTP and socket transports; a remote call cannot reach an action
+   * with `exposure: 'server'`. Not inherited: what an action calls through
+   * `ctx.invoke` is server code, whoever called the action.
+   */
+  remote?: boolean
 }
 
 /** How long a job from a newer plugin version waits before it is offered again. */
@@ -334,6 +341,8 @@ interface JoinedTransaction {
 export interface CanOptions {
   /** Defaults to `'ui'`, the surface `invoke` assumes when none is named. */
   surface?: Surface
+  /** Asked for a client over the network. See `InvokeOptions.remote`. */
+  remote?: boolean
 }
 
 export interface InvokeResult<T = unknown> {
@@ -452,7 +461,7 @@ export class Runtime {
    * action its reader would be refused — and never tells them one exists.
    */
   async manifest(principal: Principal, options: CanOptions = {}): Promise<ActionManifestEntry[]> {
-    const visible = await this.admittedActions(principal, options.surface ?? 'ui')
+    const visible = await this.admittedActions(principal, options)
     return visible.map((action) => ({
       id: action.id,
       describe: action.describe,
@@ -472,7 +481,7 @@ export class Runtime {
   async can(principal: Principal, actionId: string, options: CanOptions = {}): Promise<boolean> {
     const action = this.app.actions[actionId]
     const plugin = this.app.pluginOf[actionId]
-    if (!action || !plugin) return false
+    if (!action || !plugin || !reachable(action, options.remote)) return false
     return this.answers(
       {
         principal,
@@ -497,7 +506,7 @@ export class Runtime {
     options: CanOptions = {},
   ): Promise<ExtensionProjection> {
     const surface = options.surface ?? 'ui'
-    const actions = new Set((await this.admittedActions(principal, surface)).map((a) => a.id))
+    const actions = new Set((await this.admittedActions(principal, options)).map((a) => a.id))
     const resources = new Set<string>()
     for (const [type, plugin] of Object.entries(this.app.pluginOfResource)) {
       const context = {
@@ -533,8 +542,13 @@ export class Runtime {
    */
   async tools(options: ToolsOptions): Promise<ToolDescriptor[]> {
     // Asked as the agent, because that is who will call them: a tool the guards
-    // would refuse is a tool the model should never be offered.
-    const visible = await this.admittedActions(options.principal, 'agent')
+    // would refuse is a tool the model should never be offered. And as a remote
+    // caller: a model acts on what users type, so server-only actions are not
+    // its to call.
+    const visible = await this.admittedActions(options.principal, {
+      surface: 'agent',
+      remote: true,
+    })
     return visible
       .map((action) => ({
         id: action.id,
@@ -551,6 +565,7 @@ export class Runtime {
           const { output } = await this.invoke(descriptor.id, input, {
             principal: options.principal,
             surface: 'agent',
+            remote: true,
             ...spreadIf('thread', options.thread),
           })
           return output
@@ -1699,7 +1714,10 @@ export class Runtime {
   private async authorize(actionId: string, options: InvokeOptions): Promise<void> {
     const action = this.app.actions[actionId]
     const plugin = this.app.pluginOf[actionId]
-    if (!action || !plugin) throw new RuntimeError('not_found', `Unknown action: ${actionId}`)
+    // A server-only action answers a remote caller exactly as a missing one
+    // does, so the network learns nothing about it.
+    if (!action || !plugin || !reachable(action, options.remote))
+      throw new RuntimeError('not_found', `Unknown action: ${actionId}`)
     const invocation = invocationOf(action, plugin, options.surface ?? 'ui')
     await this.refuseUnless(
       { principal: options.principal, invocation, action, plugin },
@@ -1743,10 +1761,10 @@ export class Runtime {
   }
 
   /** Every action this caller may invoke on this surface, in declaration order. */
-  private async admittedActions(principal: Principal, surface: Surface): Promise<Action[]> {
+  private async admittedActions(principal: Principal, options: CanOptions): Promise<Action[]> {
     const actions = Object.values(this.app.actions)
     const admitted = await Promise.all(
-      actions.map((action) => this.can(principal, action.id, { surface })),
+      actions.map((action) => this.can(principal, action.id, options)),
     )
     return actions.filter((_, index) => admitted[index])
   }
@@ -2553,6 +2571,11 @@ export function toWireError(error: unknown): WireError {
     }
   }
   return { code: 'internal', message: 'Internal error' }
+}
+
+/** Whether a caller, remote or not, may reach this action at all. See `ActionDefinition.exposure`. */
+function reachable(action: Action, remote: boolean | undefined): boolean {
+  return !(remote && action.exposure === 'server')
 }
 
 function invocationOf(action: Action, plugin: AnyPlugin, surface: Surface): InvocationMeta {
