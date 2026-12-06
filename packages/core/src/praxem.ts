@@ -14,6 +14,7 @@ import type { HttpHandlerOptions, RouteHandlers } from './http'
 import { createMemoryIdempotencyStore } from './idempotency'
 import type { IdempotencyStore } from './idempotency'
 import type { JobConsumer, Runner } from './jobs'
+import type { AllowedOrigins } from './origin'
 import { createMemoryOutbox } from './outbox'
 import type { Outbox } from './outbox'
 import type { AnyPlugin, App } from './plugin'
@@ -103,6 +104,12 @@ export interface PraxemOptions {
   /** HTTP requests worked on at once before refusing with 503. See `HttpHandlerOptions.maxInFlight`. */
   maxInFlight?: number
   /**
+   * Browser origins allowed to run actions and open sockets as their cookies'
+   * user. Defaults to the page's own origin; list others, such as a separate
+   * app domain or a dev server on another port. See `originAllowed`.
+   */
+  allowedOrigins?: AllowedOrigins
+  /**
    * Where log records go, for this deployment only.
    *
    * The app declares its own on `defineApp`; this overrides it, the way
@@ -163,6 +170,8 @@ export interface Praxem {
   readonly handler: (request: Request) => Promise<Response>
   /** The one principal resolver, for hosts that need it themselves. */
   principal(request: Request): Promise<Principal>
+  /** The deployment's `allowedOrigins`, for hosts that check a socket upgrade themselves. */
+  readonly allowedOrigins: AllowedOrigins | undefined
   /**
    * This runtime's logger, for the entry point that opened it.
    *
@@ -427,6 +436,7 @@ export function createPraxem(options: PraxemOptions): Praxem {
     prefix: options.prefix ?? '/api',
     ...spreadIf('onError', options.onError),
     ...spreadIf('maxInFlight', options.maxInFlight),
+    ...spreadIf('allowedOrigins', options.allowedOrigins),
   })
 
   const lifecycle = new Lifecycle()
@@ -727,6 +737,7 @@ export function createPraxem(options: PraxemOptions): Praxem {
     routes,
     handler: routes.handler,
     principal: async (request) => principal(request),
+    allowedOrigins: options.allowedOrigins,
     log,
     async mount(host, mountOptions = {}) {
       const processHost = globalThis as {

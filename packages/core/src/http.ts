@@ -1,6 +1,8 @@
 import { statusForCode } from '@praxem/protocol'
 import type { CollectionEntryWire } from '@praxem/protocol'
 import { spreadIf } from './optional'
+import { originAllowed } from './origin'
+import type { AllowedOrigins } from './origin'
 import type { Principal } from './context'
 import type { Runtime } from './runtime'
 import type { ResourceListInput } from './resource'
@@ -49,6 +51,11 @@ export interface HttpHandlerOptions {
    * Defaults to `DEFAULT_MAX_IN_FLIGHT`; `Infinity` turns it off.
    */
   maxInFlight?: number
+  /**
+   * Browser origins whose requests may run actions and reads. Defaults to the
+   * page's own origin. See `originAllowed`.
+   */
+  allowedOrigins?: AllowedOrigins
 }
 
 /** See `HttpHandlerOptions.maxInFlight`. */
@@ -91,6 +98,22 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
   async function serve(request: Request): Promise<Response> {
     const url = new URL(request.url)
     const path = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : url.pathname
+
+    // Every POST runs as whoever the request's cookies name, so a page on
+    // another site must not be able to send one. GETs read only the manifest.
+    if (
+      request.method !== 'GET' &&
+      request.method !== 'HEAD' &&
+      !originAllowed(
+        { origin: request.headers.get('origin'), host: request.headers.get('host') ?? url.host },
+        options.allowedOrigins,
+      )
+    ) {
+      return json(
+        { error: { code: 'forbidden', message: 'Requests from this origin are not allowed.' } },
+        statusForCode('forbidden'),
+      )
+    }
 
     try {
       // GET /actions — the manifest a model or a client reads.

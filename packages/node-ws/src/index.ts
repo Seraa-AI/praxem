@@ -5,8 +5,8 @@ export type { PraxemExpress, PraxemExpressOptions } from './express'
 
 import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
-import type { Praxem, Principal } from '@praxem/core'
-import { createSession, toWireError } from '@praxem/core'
+import type { AllowedOrigins, Praxem, Principal } from '@praxem/core'
+import { createSession, originAllowed, toWireError } from '@praxem/core'
 import {
   FrameError,
   MAX_CLIENT_FRAME_BYTES,
@@ -40,6 +40,12 @@ export interface NodeWebSocketOptions {
    * authenticated by bearer tokens needs no second resolver for its sockets.
    */
   principal?: (request: Request) => Principal | Promise<Principal>
+  /**
+   * Browser origins that may open a socket, overriding the runtime's
+   * `allowedOrigins`. A browser sends cookies with a cross-site handshake, so
+   * without this check another site could open a socket as the signed-in user.
+   */
+  allowedOrigins?: AllowedOrigins
   onError?: (error: unknown) => void
   /**
    * The largest message a client may send. Larger ones close the connection
@@ -339,6 +345,13 @@ export function attachNodeSockets(
   }
 
   function handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
+    const origin = { origin: request.headers.origin, host: request.headers.host }
+    if (!originAllowed(origin, options.allowedOrigins ?? praxem.allowedOrigins)) {
+      // Refused before the handshake: the client sees a failed connection,
+      // and no session ever exists to act as the cookie's user.
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+      return
+    }
     wss.handleUpgrade(request, socket, head, (client) => {
       wss.emit('connection', client, request)
     })
