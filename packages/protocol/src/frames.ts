@@ -282,6 +282,8 @@ export type ErrorCode =
    * resumes from the last cursor.
    */
   | 'overloaded'
+  /** The request body was larger than the server accepts. Sending it again won't help. */
+  | 'too_large'
   | 'internal'
 
 /** HTTP status for an error code — used by the HTTP adapter, kept next to the codes. */
@@ -303,6 +305,8 @@ export function statusForCode(code: ErrorCode): number {
       return 499
     case 'overloaded':
       return 503
+    case 'too_large':
+      return 413
     case 'action_failed':
     case 'internal':
       return 500
@@ -326,6 +330,7 @@ export function retryableForCode(code: ErrorCode): boolean | undefined {
     case 'forbidden':
     case 'not_found':
     case 'validation_failed':
+    case 'too_large':
       return false
     // The caller withdrew. Nobody is waiting for a second attempt.
     case 'aborted':

@@ -1,4 +1,4 @@
-import { statusForCode } from '@praxem/protocol'
+import { MAX_CLIENT_FRAME_BYTES, statusForCode } from '@praxem/protocol'
 import type { CollectionEntryWire } from '@praxem/protocol'
 import { spreadIf } from './optional'
 import { originAllowed } from './origin'
@@ -56,10 +56,21 @@ export interface HttpHandlerOptions {
    * page's own origin. See `originAllowed`.
    */
   allowedOrigins?: AllowedOrigins
+  /**
+   * The largest request body read, in bytes. A larger one is refused with 413
+   * `too_large` before it is buffered: a body read whole with no ceiling lets
+   * one request hold as much memory as it cares to send. Defaults to
+   * `DEFAULT_MAX_BODY_BYTES`, the same ceiling as a socket frame, so an input
+   * is accepted or refused the same way on either transport.
+   */
+  maxBodyBytes?: number
 }
 
 /** See `HttpHandlerOptions.maxInFlight`. */
 export const DEFAULT_MAX_IN_FLIGHT = 1_024
+
+/** See `HttpHandlerOptions.maxBodyBytes`. */
+export const DEFAULT_MAX_BODY_BYTES = MAX_CLIENT_FRAME_BYTES
 
 /** How long an overloaded caller is told to wait. */
 const OVERLOADED_RETRY_MS = 1_000
@@ -68,6 +79,7 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
   const prefix = options.prefix ?? '/api'
   const resolvePrincipal = options.principal ?? (() => ({ orgId: 'default' }))
   const maxInFlight = options.maxInFlight ?? DEFAULT_MAX_IN_FLIGHT
+  const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
   let inFlight = 0
 
   return async function handle(request: Request): Promise<Response> {
@@ -125,7 +137,7 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
       // POST /actions/:id — invoke.
       if (request.method === 'POST' && path.startsWith('/actions/')) {
         const actionId = decodeURIComponent(path.slice('/actions/'.length))
-        const body = await readJson(request)
+        const body = await readJson(request, maxBodyBytes)
         const principal = await resolvePrincipal(request)
         const { output, changes, resources } = await runtime.invoke(actionId, body, {
           principal,
@@ -145,7 +157,7 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
       // POST /resources/:type/list — uniform search
       if (request.method === 'POST' && path.startsWith('/resources/') && path.endsWith('/list')) {
         const type = decodeURIComponent(path.slice('/resources/'.length, -'/list'.length))
-        const body = (await readJson(request)) as ResourceListInput | undefined
+        const body = (await readJson(request, maxBodyBytes)) as ResourceListInput | undefined
         const principal = await resolvePrincipal(request)
         const result = await runtime.list(type, body ?? {}, { principal, signal: request.signal })
         return json(result)
@@ -158,7 +170,7 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
         path.endsWith('/resolve')
       ) {
         const type = decodeURIComponent(path.slice('/resources/'.length, -'/resolve'.length))
-        const body = (await readJson(request)) as { ids?: string[] } | undefined
+        const body = (await readJson(request, maxBodyBytes)) as { ids?: string[] } | undefined
         const principal = await resolvePrincipal(request)
         const result = await runtime.resolve(type, body?.ids ?? [], {
           principal,
@@ -232,8 +244,8 @@ function wireChanges(changes: Change[]): WireChange[] {
   )
 }
 
-async function readJson(request: Request): Promise<unknown> {
-  const text = await request.text()
+async function readJson(request: Request, maxBytes: number): Promise<unknown> {
+  const text = await readText(request, maxBytes)
   if (!text) return undefined
   try {
     const value: unknown = JSON.parse(text)
@@ -243,6 +255,39 @@ async function readJson(request: Request): Promise<unknown> {
   } catch {
     throw new RuntimeError('bad_request', 'Invalid JSON body')
   }
+}
+
+/**
+ * The body as text, refusing past `maxBytes`. `Content-Length` refuses an
+ * honest oversized request without reading it; counting while reading refuses
+ * a chunked one, or one whose header lied, as soon as it passes the limit.
+ */
+async function readText(request: Request, maxBytes: number): Promise<string> {
+  const tooLarge = () => new RuntimeError('too_large', `Request body exceeds ${maxBytes} bytes`)
+  const declared = Number(request.headers.get('content-length'))
+  if (declared > maxBytes) throw tooLarge()
+  if (!request.body) return ''
+
+  const reader = request.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > maxBytes) {
+      await reader.cancel()
+      throw tooLarge()
+    }
+    chunks.push(value)
+  }
+  const body = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) {
+    body.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return new TextDecoder().decode(body)
 }
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
