@@ -189,12 +189,12 @@ export const errors = {
  */
 export const DEFAULT_INVOCATION_LEASE_MS = 10_000
 
-export interface RuntimeOptions {
+export interface RuntimeOptions<A extends App<any> = App<any>> {
   /** How long a thread's turn lease survives without a heartbeat. Defaults to 15 s. */
   turnLeaseMs?: number
   /** How long a turn waits for a lease another holder owns before giving up. Defaults to 30 s. */
   turnWaitMs?: number
-  app: App<any>
+  app: A
   backplane: Backplane
   threads: ThreadStore
   /**
@@ -368,8 +368,12 @@ export interface ActionManifestEntry {
   effect: ActionEffect
 }
 
-export class Runtime {
-  readonly app: App<any>
+/**
+ * Typed by the app it was built from, so `runtime.app` keeps that app's type
+ * and `createCaller(runtime, principal)` infers its actions.
+ */
+export class Runtime<A extends App<any> = App<any>> {
+  readonly app: A
   readonly topics: TopicScheme
   private readonly options: RuntimeOptions
   private readonly newId: (prefix: string) => string
@@ -384,7 +388,7 @@ export class Runtime {
   readonly log: Logger
   private readonly storeFactories = new Map<string, StoreFactory<StoreRecord>>()
 
-  constructor(options: RuntimeOptions) {
+  constructor(options: RuntimeOptions<A>) {
     if (
       options.invocationLeaseMs !== undefined &&
       (!Number.isFinite(options.invocationLeaseMs) || options.invocationLeaseMs <= 0)
@@ -2514,7 +2518,7 @@ async function validatePart(
   }
 }
 
-export function createRuntime(options: RuntimeOptions): Runtime {
+export function createRuntime<A extends App<any>>(options: RuntimeOptions<A>): Runtime<A> {
   return new Runtime(options)
 }
 

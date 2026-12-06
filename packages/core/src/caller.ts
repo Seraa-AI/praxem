@@ -2,6 +2,7 @@ import type { ActionInputOf, ActionOutputOf } from './action'
 import type { Principal, TraceMeta } from './context'
 import type { Surface } from './guard'
 import { spreadIf } from './optional'
+import type { App } from './plugin'
 import type { Runtime } from './runtime'
 
 /** The app's actions by id, read from its phantom types as the client does. */
@@ -73,11 +74,12 @@ export interface Caller<A> {
 
 /**
  * ```ts
- * import type { App } from './app'
- *
- * const caller = createCaller<App>(praxem.runtime, principal)
+ * const caller = createCaller(praxem.runtime, principal)
  * const note = await caller.actions.notes.create({ title: 'Brief' })
  * ```
+ *
+ * The app's type comes from the runtime. One typed only as `Runtime` takes it
+ * explicitly: `createCaller<App>(runtime, principal)`.
  *
  * Inside an action, use `ctx.invoke` instead: it joins the caller's
  * transaction and inherits its principal and surface. This is for code that
@@ -85,7 +87,9 @@ export interface Caller<A> {
  * tools, and starts a new invocation each time.
  */
 export function createCaller<A>(
-  runtime: Runtime,
+  // Typed by the app, so a runtime built from it gives a caller without naming
+  // the app again; a runtime typed only as `Runtime` still takes an explicit A.
+  runtime: Runtime<A extends App<any> ? A : App<any>>,
   principal: Principal,
   options: CallerOptions = {},
 ): Caller<A> {
