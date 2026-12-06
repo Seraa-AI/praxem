@@ -12,14 +12,14 @@ them in its own idiom. The runtime is the same object in all of them:
 export const praxem = createPraxem({ app, storage: redis(process.env.REDIS_URL ?? null) })
 ```
 
-| Host                   | Package             | HTTP routes              | Socket upgrade         |
-| ---------------------- | ------------------- | ------------------------ | ---------------------- |
-| `vite dev`             | `@praxem/vite`        | `mount`, or a framework  | yes                    |
+| Host                   | Package               | HTTP routes                | Socket upgrade         |
+| ---------------------- | --------------------- | -------------------------- | ---------------------- |
+| `vite dev`             | `@praxem/vite`        | `mount`, or a framework    | yes                    |
 | Express, Connect       | `@praxem/node-ws`     | `praxemExpress` middleware | `attach(server)`       |
-| NestJS (Express)       | `@praxem/nest`        | under `prefix`           | on Nest's server       |
-| TanStack Start         | `@praxem/vite` in dev | a server route           | dev only; see below    |
-| Any Node `http.Server` | `@praxem/node-ws`     | `createNodeMiddleware`   | `attachNodeSockets`    |
-| Fetch servers          | none                | `praxem.handler`           | the host's own upgrade |
+| NestJS (Express)       | `@praxem/nest`        | under `prefix`             | on Nest's server       |
+| TanStack Start         | `@praxem/vite` in dev | a server route             | dev only; see below    |
+| Any Node `http.Server` | `@praxem/node-ws`     | `createNodeMiddleware`     | `attachNodeSockets`    |
+| Fetch servers          | none                  | `praxem.handler`           | the host's own upgrade |
 
 ## Vite
 
@@ -130,6 +130,25 @@ reads it and attaches the socket to the server running the app, using the runtim
 In development Vite loads its config and Start's server bundle separately, so the module creating
 the runtime is evaluated twice. Keep `createPraxem`'s default `singleton` there: both then get the same
 runtime, and the route that writes and the socket that delivers agree.
+
+## Work at boot
+
+Rebuilding a derived table, a backfill, warming a cache: work that runs once when the server starts
+goes in `onStart`, which runs after storage has connected:
+
+```ts
+export const app = defineApp({
+  plugins,
+  onStart: async ({ runtime }) => {
+    await runtime.invoke('ledger.rebuild', {}, { principal: { orgId: 'system' } })
+  },
+})
+```
+
+Not at the top of the module that creates the runtime. That module loads before anything starts,
+so storage that has to connect, Redis for one, isn't open yet. A call made there is refused with
+`unavailable` and a message saying so, and an HTTP request that arrives while the server is still
+starting gets the same refusal as a retryable 503.
 
 ## Any Node server
 

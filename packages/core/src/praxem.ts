@@ -414,6 +414,9 @@ export function createPraxem(options: PraxemOptions): Praxem {
     app: options.app,
     backplane: storage.backplane,
     threads: storage.threads,
+    // Storage with nothing to connect is open from the start; one that
+    // connects is open once `start()` has awaited it.
+    storageOpen: () => storage.start === undefined || storageOpened,
     outbox: storage.outbox,
     idempotency: storage.idempotency,
     ...spreadIf('transactions', storage.transactions),
@@ -457,6 +460,7 @@ export function createPraxem(options: PraxemOptions): Praxem {
   let closed = false
   let startPromise: Promise<void> | undefined
   let storageStartPromise: Promise<void> | undefined
+  let storageOpened = false
   let closePromise: Promise<void> | undefined
   let detachMountedSignals: (() => void) | undefined
   const storageStartup = new AbortController()
@@ -611,6 +615,7 @@ export function createPraxem(options: PraxemOptions): Praxem {
           storage.start?.({ signal: storageStartup.signal, log }),
         )
         await storageStartPromise
+        storageOpened = true
         if (closing) throw new Error('Startup was stopped while storage was opening.')
 
         // Owns timers, so construction must not start them: importing an
