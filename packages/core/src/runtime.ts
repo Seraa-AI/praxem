@@ -8,7 +8,7 @@ import type {
   WireError,
 } from '@praxem/protocol'
 import { spreadIf } from './optional'
-import type { Action, ActionEffect } from './action'
+import type { Action, ActionEffect, ActionRef } from './action'
 import type { Resource, ResourceListInput, ResourceListResult, SessionMatch } from './resource'
 import { chainMiddleware } from './middleware'
 import type { InvocationMeta, Middleware, MiddlewareContext } from './middleware'
@@ -2235,7 +2235,7 @@ export class Runtime<A extends App<any> = App<any>> {
         ? this.threadWriter(call.thread.threadId, call.thread.messageId, call.thread.lease)
         : nullThreadWriter((message) => log.warn('thread.write-discarded', message)),
       invoke: (async (
-        actionOrId: string | Action,
+        actionOrId: string | Action | ActionRef<any, any>,
         input: unknown,
         options: InvokeFromActionOptions | undefined,
       ) => {
@@ -2277,7 +2277,11 @@ export class Runtime<A extends App<any> = App<any>> {
           : await this.invoke(actionId, input, inherited)
         return result.output
       }) as Invoke,
-      schedule: ((actionOrId: string | Action, input: unknown, options: EnqueueOptions = {}) => {
+      schedule: ((
+        actionOrId: string | Action | ActionRef<any, any>,
+        input: unknown,
+        options: EnqueueOptions = {},
+      ) => {
         const actionId = this.resolveActionId(actionOrId, 'schedule')
         const meta = {
           principal: call.principal,
@@ -2341,8 +2345,22 @@ export class Runtime<A extends App<any> = App<any>> {
    * rather than resolved by id — two apps can hold actions that share an id,
    * and running the wrong one would be silent.
    */
-  private resolveActionId(actionOrId: string | Action, verb: string): string {
+  private resolveActionId(actionOrId: string | Action | ActionRef<any, any>, verb: string): string {
     if (typeof actionOrId === 'string') return actionOrId
+    if (actionOrId.kind === 'action-ref') {
+      // Not implemented at all is `not_found`, from authorize. Implemented from
+      // a different contract with the same id means two declarations of one
+      // action, which is exactly the drift a contract exists to rule out.
+      const implemented = this.app.actions[actionOrId.id]
+      if (implemented && implemented.ref !== actionOrId) {
+        throw new RuntimeError(
+          'bad_request',
+          `"${actionOrId.id}" is implemented from a different contract than the one passed to ` +
+            `${verb}. Import the contract the action implements rather than declaring it again.`,
+        )
+      }
+      return actionOrId.id
+    }
 
     if (!actionOrId.id) {
       throw new RuntimeError(

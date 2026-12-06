@@ -1,7 +1,8 @@
 // Type model (brief §2)
-export { actionsWith, createActionFactory, defineAction } from './action'
+export { actionRef, actionsWith, createActionFactory, defineAction } from './action'
 export type {
   Action,
+  ActionContract,
   ActionDefinition,
   ActionEffect,
   ActionExposure,
@@ -10,7 +11,13 @@ export type {
   ActionInputOf,
   ActionOutputOf,
   ActionRecord,
+  ActionRef,
   BoundActionDefinition,
+  BoundContractImplementation,
+  ContractImplementation,
+  ContractResult,
+  RefInputOf,
+  RefOutputOf,
 } from './action'
 
 export { defineResource, refKey, refOf } from './resource'

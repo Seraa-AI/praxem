@@ -111,6 +111,8 @@ export interface Action<
   Result = unknown,
 > extends ActionDefinition<In, Out, Facilities, Result> {
   readonly kind: 'action'
+  /** The contract this action implements, when it was defined from one. */
+  readonly ref?: ActionRef<any, any>
   /** Assigned by `definePlugin`: `${pluginId}.${key}`. */
   readonly id: string
   /** Phantom types used for end-to-end client inference; never populated. */
@@ -120,19 +122,157 @@ export interface Action<
   }
 }
 
+/**
+ * An action's contract: its id and schemas, with no implementation.
+ *
+ * Plugins that call each other can't import each other's actions: each
+ * plugin's type includes its actions' results, which would include the other
+ * plugin's, and TypeScript gives up on the cycle. A contract depends on its
+ * schemas alone, so it can live in a module both plugins import. The plugin
+ * that owns the action implements it with `action({ ref, execute })`, which
+ * takes every schema from the contract, and any plugin calls it with
+ * `ctx.invoke(ref, input)`, typed by the same schemas. One declaration, so the
+ * caller and the implementation can't drift apart.
+ *
+ * ```ts
+ * // ledger/contracts.ts
+ * export const categories = actionRef('ledger.categories', {
+ *   effect: 'read',
+ *   output: z.array(CategorySchema),
+ * })
+ * ```
+ */
+export interface ActionRef<
+  In extends StandardSchemaV1 | undefined = undefined,
+  Out extends StandardSchemaV1 | undefined = undefined,
+> {
+  readonly kind: 'action-ref'
+  /** The id the implementing action is registered under: `${pluginId}.${key}`. */
+  readonly id: string
+  readonly input?: In
+  readonly output?: Out
+  readonly effect?: ActionEffect
+  readonly describe?: string
+}
+
+/** What an action's contract declares: everything about it but how it runs. */
+export interface ActionContract<
+  In extends StandardSchemaV1 | undefined,
+  Out extends StandardSchemaV1 | undefined,
+> {
+  input?: In
+  output?: Out
+  effect?: ActionEffect
+  describe?: string
+}
+
+/** Declare an action's contract. See `ActionRef`. */
+export function actionRef<
+  In extends StandardSchemaV1 | undefined = undefined,
+  Out extends StandardSchemaV1 | undefined = undefined,
+>(id: string, contract: ActionContract<In, Out>): ActionRef<In, Out> {
+  return {
+    kind: 'action-ref',
+    id,
+    ...spreadIf('input', contract.input),
+    ...spreadIf('output', contract.output),
+    ...spreadIf('effect', contract.effect),
+    ...spreadIf('describe', contract.describe),
+  }
+}
+
+/** What a caller passes to the action behind a contract. */
+export type RefInputOf<R> =
+  R extends ActionRef<infer In, any> ? (In extends StandardSchemaV1 ? InferIn<In> : void) : never
+
+/** What a caller gets back from the action behind a contract. */
+export type RefOutputOf<R> =
+  R extends ActionRef<any, infer Out>
+    ? Out extends StandardSchemaV1
+      ? InferOut<Out>
+      : unknown
+    : never
+
+/** What an implementation's `execute` must return: whatever the output schema accepts. */
+export type ContractResult<Out> = Out extends StandardSchemaV1 ? InferIn<Out> : unknown
+
+/**
+ * An action implementing a contract. The contract's schemas, effect and
+ * description are the action's, so the implementation can't restate them.
+ */
+export type ContractImplementation<
+  In extends StandardSchemaV1 | undefined,
+  Out extends StandardSchemaV1 | undefined,
+  Facilities extends object,
+> = Omit<
+  ActionDefinition<In, Out, Facilities, ContractResult<Out>>,
+  'input' | 'output' | 'effect' | 'describe'
+> & {
+  ref: ActionRef<In, Out>
+  input?: never
+  output?: never
+  effect?: never
+  describe?: never
+}
+
+/** A contract implementation minus the facilities the factory already bound. */
+export type BoundContractImplementation<
+  In extends StandardSchemaV1 | undefined,
+  Out extends StandardSchemaV1 | undefined,
+  Facilities extends object,
+> = Omit<ContractImplementation<In, Out, Facilities>, 'context'>
+
+export function defineAction<
+  In extends StandardSchemaV1 | undefined,
+  Out extends StandardSchemaV1 | undefined,
+  Facilities extends object = Record<never, never>,
+>(
+  definition: ContractImplementation<In, Out, Facilities>,
+): Action<In, Out, Facilities, ContractResult<Out>>
 export function defineAction<
   In extends StandardSchemaV1 | undefined = undefined,
   Out extends StandardSchemaV1 | undefined = undefined,
   Facilities extends object = Record<never, never>,
   Result = unknown,
->(definition: ActionDefinition<In, Out, Facilities, Result>): Action<In, Out, Facilities, Result> {
+>(definition: ActionDefinition<In, Out, Facilities, Result>): Action<In, Out, Facilities, Result>
+export function defineAction(
+  definition: ActionDefinition<any, any, any, unknown> | ContractImplementation<any, any, any>,
+): Action {
   // `_types` is phantom: declared for inference, never populated at runtime.
-  const action: ActionDefinition<In, Out, Facilities, Result> & { kind: 'action'; id: string } = {
+  if (!('ref' in definition) || !definition.ref) {
+    const action: ActionDefinition<any, any, any, unknown> & { kind: 'action'; id: string } = {
+      ...definition,
+      kind: 'action',
+      id: '',
+    }
+    return action as Action
+  }
+
+  const { ref } = definition
+  // The types forbid these; a JavaScript caller gets the same answer.
+  for (const field of ['input', 'output', 'effect', 'describe'] as const) {
+    if (definition[field] !== undefined) {
+      throw new Error(
+        `The action implementing "${ref.id}" sets \`${field}\`, which its contract declares. ` +
+          'Change the contract instead, so every caller sees the same thing.',
+      )
+    }
+  }
+  const action: ActionDefinition<any, any, any, unknown> & {
+    kind: 'action'
+    id: string
+    ref: ActionRef<any, any>
+  } = {
     ...definition,
+    ...spreadIf('input', ref.input),
+    ...spreadIf('output', ref.output),
+    ...spreadIf('effect', ref.effect),
+    ...spreadIf('describe', ref.describe),
+    ref,
     kind: 'action',
     id: '',
   }
-  return action as Action<In, Out, Facilities, Result>
+  return action as Action
 }
 
 /** An action definition minus the facilities the factory already bound. */
@@ -155,6 +295,9 @@ export type BoundActionDefinition<
  * without a `context` property ever appearing next to `execute`.
  */
 export interface ActionFactory<Facilities extends object> {
+  <In extends StandardSchemaV1 | undefined, Out extends StandardSchemaV1 | undefined>(
+    definition: BoundContractImplementation<In, Out, Facilities>,
+  ): Action<In, Out, Facilities, ContractResult<Out>>
   <
     In extends StandardSchemaV1 | undefined = undefined,
     Out extends StandardSchemaV1 | undefined = undefined,
@@ -170,14 +313,12 @@ export interface ActionFactory<Facilities extends object> {
 export function createActionFactory<Facilities extends object>(
   provider?: ContextProvider<Facilities>,
 ): ActionFactory<Facilities> {
-  const factory = (<
-    In extends StandardSchemaV1 | undefined,
-    Out extends StandardSchemaV1 | undefined,
-    Result,
-  >(
-    definition: BoundActionDefinition<In, Out, Facilities, Result>,
+  const factory = ((
+    definition:
+      | BoundActionDefinition<any, any, Facilities, unknown>
+      | BoundContractImplementation<any, any, Facilities>,
   ) =>
-    defineAction<In, Out, Facilities, Result>({
+    defineAction({
       ...definition,
       ...spreadIf('context', provider),
     })) as ActionFactory<Facilities>
