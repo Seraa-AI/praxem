@@ -197,6 +197,13 @@ export interface RuntimeOptions {
   app: App<any>
   backplane: Backplane
   threads: ThreadStore
+  /**
+   * Whether the storage this runtime writes through is open. Until it is,
+   * calls that need it (`invoke`, `schedule`, `announce`, `openThread`) are
+   * refused with `unavailable` rather than failing inside a driver.
+   * `createPraxem` ties it to storage startup; left out, storage is always open.
+   */
+  storageOpen?: () => boolean
   /** Override to own the topic vocabulary end to end. */
   topics?: TopicScheme
   /** Ids for invocations, messages and parts. Injected so tests stay deterministic. */
@@ -784,6 +791,7 @@ export class Runtime {
       surface?: Surface
     },
   ): Promise<string> {
+    this.assertStorageOpen(`schedule "${actionId}"`)
     const prepared = await this.prepareSchedule(actionId, input, options, call)
     return prepared.runner.enqueue(prepared.job, options)
   }
@@ -939,6 +947,7 @@ export class Runtime {
     input: { threadId: string; principal: Principal; definition?: string },
     options: { background?: boolean } = {},
   ): Promise<Thread> {
+    this.assertStorageOpen(`open thread "${input.threadId}"`)
     const { threadId, principal } = input
 
     const existing = await this.threadStore.get(threadId)
@@ -1161,11 +1170,31 @@ export class Runtime {
    * Run one action. Input is validated, facilities are composed, mutations are
    * recorded, and resource snapshots publish only after success (brief §9).
    */
+  /**
+   * Refuse a call that needs storage before storage is open.
+   *
+   * Calling an action while the server module loads runs before startup has
+   * connected anything, and used to fail inside the driver with a message
+   * about its offline queue. Boot work belongs in an `onStart` hook, which
+   * runs once storage is open.
+   */
+  private assertStorageOpen(what: string): void {
+    if (this.options.storageOpen?.() !== false) return
+    throw new RuntimeError(
+      'unavailable',
+      `Cannot ${what}: Praxem has not started, so its storage is not connected yet. ` +
+        'Run work at boot in an onStart hook (defineApp({ onStart: ({ runtime }) => … })), ' +
+        'which runs once storage is open.',
+      { retryAfterMs: 1_000 },
+    )
+  }
+
   async invoke<T = unknown>(
     actionId: string,
     input?: unknown,
     options: InvokeOptions = { principal: { orgId: 'default' } },
   ): Promise<InvokeResult<T>> {
+    this.assertStorageOpen(`invoke "${actionId}"`)
     // Before anything else: a caller who may not act learns nothing about what
     // the input should have been, and leaves no request key claimed.
     await this.authorize(actionId, options)
@@ -1886,6 +1915,7 @@ export class Runtime {
     tx?: TransactionHandle,
   ): Promise<void> {
     if (changes.length === 0) return
+    this.assertStorageOpen('announce changes')
 
     const records: ProjectionRecord[] = [
       ...this.shareable(changes).map((change) => ({

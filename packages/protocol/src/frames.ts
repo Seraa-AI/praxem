@@ -284,6 +284,8 @@ export type ErrorCode =
   | 'overloaded'
   /** The request body was larger than the server accepts. Sending it again won't help. */
   | 'too_large'
+  /** The server isn't ready to serve this yet, such as during startup. Try again shortly. */
+  | 'unavailable'
   | 'internal'
 
 /** HTTP status for an error code — used by the HTTP adapter, kept next to the codes. */
@@ -304,6 +306,7 @@ export function statusForCode(code: ErrorCode): number {
     case 'aborted':
       return 499
     case 'overloaded':
+    case 'unavailable':
       return 503
     case 'too_large':
       return 413
@@ -335,8 +338,9 @@ export function retryableForCode(code: ErrorCode): boolean | undefined {
     // The caller withdrew. Nobody is waiting for a second attempt.
     case 'aborted':
       return false
-    // A buffer filled. Later, with the backlog gone, the same thing succeeds.
+    // A buffer filled, or startup hasn't finished. Later, the same thing succeeds.
     case 'overloaded':
+    case 'unavailable':
       return true
     // Genuinely both: a request key reused for different arguments can never
     // succeed, and a key held by a live attempt succeeds as soon as it is
