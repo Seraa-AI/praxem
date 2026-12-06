@@ -209,6 +209,23 @@ await tools.can('notes.archive') // false where a guard allows only people
 Inside an action, use `ctx.invoke` instead. It runs in the action's own transaction and inherits its
 principal and surface.
 
+Some actions exist only for server code to call: a route that stored an upload and registers it by
+the hash it computed, a job's step, a rebuild run at boot. Mark them `exposure: 'server'` and the
+action can trust its input, because no browser can send it:
+
+```ts
+registerFile: action({
+  exposure: 'server',
+  input: z.object({ sha256: z.string(), fileName: z.string() }),
+  execute: ({ sha256, fileName }, ctx) => ctx.store.create({ sha256, fileName }),
+}),
+```
+
+A caller, `ctx.invoke`, jobs and lifecycle hooks reach it. A call over HTTP is answered as if the
+action didn't exist (`404 not_found`), the manifest a client reads leaves it out, a thread message
+can't name it in a command, and it is never offered to a model as a tool. `ctx.invoke` from an
+action a browser called still reaches it: that call is the server's code, not the browser's.
+
 ## Connecting a socket
 
 A socket's first frame is `hello`, carrying the protocol version and, optionally, a credential. The

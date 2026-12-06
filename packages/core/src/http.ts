@@ -131,7 +131,9 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
       // GET /actions — the manifest a model or a client reads.
       // Filtered by the caller's guards, so it lists only what they may call.
       if (request.method === 'GET' && path === '/actions') {
-        return json({ actions: await runtime.manifest(await resolvePrincipal(request)) })
+        return json({
+          actions: await runtime.manifest(await resolvePrincipal(request), { remote: true }),
+        })
       }
 
       // POST /actions/:id — invoke.
@@ -142,6 +144,7 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
         const { output, changes, resources } = await runtime.invoke(actionId, body, {
           principal,
           signal: request.signal,
+          remote: true,
           // Names one intent, so a retried request replays its first outcome
           // rather than running the work again — and, whether or not it is ever
           // retried, gives the invocation an attempt to be fenced by. A job

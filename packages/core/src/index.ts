@@ -4,6 +4,7 @@ export type {
   Action,
   ActionDefinition,
   ActionEffect,
+  ActionExposure,
   ReturnsDeclaration,
   ActionFactory,
   ActionInputOf,

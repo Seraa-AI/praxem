@@ -245,6 +245,9 @@ export class ThreadRuntime {
           threadId,
           assistantMessageId,
           command: { action: command.action, input: command.input },
+          // A command part names its action from the message, which a client
+          // wrote. The thread's own handler, below, is the app's choice.
+          remote: true,
           principal,
           signal: controller.signal,
           answering: input.userMessageId,
@@ -471,6 +474,8 @@ export class ThreadRuntime {
     threadId: string
     assistantMessageId: string
     command: { action: string; input?: unknown }
+    /** The action was named by the message rather than by the app. See `InvokeOptions.remote`. */
+    remote?: boolean
     principal: Principal
     signal: AbortSignal
     /** The message this turn answers, so history can stop there. */
@@ -494,6 +499,7 @@ export class ThreadRuntime {
       const { output } = await this.runtime.invoke(command.action, command.input, {
         principal,
         signal,
+        ...spreadIf('remote', input.remote),
         thread: {
           threadId,
           messageId: assistantMessageId,
