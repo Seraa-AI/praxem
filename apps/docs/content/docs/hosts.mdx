@@ -38,8 +38,12 @@ export default defineConfig({
 ```
 
 The runtime starts with the dev server and closes with it. A function for `praxem` is called when the
-dev server starts, so `vite build` never constructs one. Development only: production mounts the
-same runtime with one of the hosts below.
+dev server starts, so `vite build` never constructs one. It also matters on every restart: Vite
+restarts the dev server when a file the config imports changes, which includes the app itself.
+The previous runtime closes first, then the function builds a new one from the edited code, and HTTP
+and sockets both use it. Pass the runtime itself and only the first start works; a restart refuses
+it with a message saying to pass a function. Development only: production mounts the same runtime
+with one of the hosts below.
 
 ## Express
 
