@@ -67,14 +67,18 @@ export interface IncidentQuery {
   status?: Incident['status']
 }
 
+/** Incidents are resolved, not deleted, so the store has no `delete`. */
 export function incidentTable(
   db: DeskDb,
   orgId: string,
-): ResourceStore<
-  Incident,
-  IncidentQuery,
-  { title: string; severity: Severity; openedBy: string },
-  { status: Incident['status'] }
+): Omit<
+  ResourceStore<
+    Incident,
+    IncidentQuery,
+    { title: string; severity: Severity; openedBy: string },
+    { status: Incident['status'] }
+  >,
+  'delete'
 > {
   return {
     get: async (id) => owned(db.incidents.get(id), orgId),
@@ -104,20 +108,23 @@ export function incidentTable(
       db.incidents.set(id, next)
       return next
     },
-    delete: async () => {
-      throw errors.badRequest('Incidents are resolved, not deleted.')
-    },
   }
 }
 
+/**
+ * A plan is never edited, since a change is a new version, and never deleted,
+ * since approvals refer to it. The store only appends.
+ */
 export function planTable(
   db: DeskDb,
   orgId: string,
-): ResourceStore<
-  Plan,
-  { incidentId: string },
-  { incidentId: string; rationale: string; steps: string[]; proposedBy: string },
-  never
+): Omit<
+  ResourceStore<
+    Plan,
+    { incidentId: string },
+    { incidentId: string; rationale: string; steps: string[]; proposedBy: string }
+  >,
+  'update' | 'delete'
 > {
   return {
     get: async (id) => owned(db.plans.get(id), orgId),
@@ -143,12 +150,6 @@ export function planTable(
       db.plans.set(plan.id, plan)
       return plan
     },
-    update: async () => {
-      throw errors.badRequest('A plan is never edited. Propose a new version.')
-    },
-    delete: async () => {
-      throw errors.badRequest('A plan is never deleted: approvals refer to it.')
-    },
   }
 }
 
@@ -165,14 +166,18 @@ export type ApprovalChange =
   | { kind: 'revoke'; by: string }
   | { kind: 'supersede' }
 
+/** Approvals are evidence: revoked, never deleted, so the store has no `delete`. */
 export function approvalTable(
   db: DeskDb,
   orgId: string,
-): ResourceStore<
-  Approval,
-  { incidentId?: string; status?: Approval['status'] },
-  { incidentId: string; requestedBy: string; ttlMs: number },
-  ApprovalChange
+): Omit<
+  ResourceStore<
+    Approval,
+    { incidentId?: string; status?: Approval['status'] },
+    { incidentId: string; requestedBy: string; ttlMs: number },
+    ApprovalChange
+  >,
+  'delete'
 > {
   /**
    * An approval past its deadline reads as expired, and is stored as expired
@@ -234,9 +239,6 @@ export function approvalTable(
       db.approvals.set(id, next)
       return next
     },
-    delete: async () => {
-      throw errors.badRequest('Approvals are evidence; they are revoked, not deleted.')
-    },
   }
 }
 
@@ -291,14 +293,18 @@ function applyChange(db: DeskDb, current: Approval, change: ApprovalChange): App
   }
 }
 
+/** Executions are evidence and never deleted, so the store has no `delete`. */
 export function executionTable(
   db: DeskDb,
   orgId: string,
-): ResourceStore<
-  Execution,
-  { incidentId: string },
-  { approval: Approval; totalSteps: number },
-  Partial<Pick<Execution, 'status' | 'completedSteps' | 'detail'>>
+): Omit<
+  ResourceStore<
+    Execution,
+    { incidentId: string },
+    { approval: Approval; totalSteps: number },
+    Partial<Pick<Execution, 'status' | 'completedSteps' | 'detail'>>
+  >,
+  'delete'
 > {
   return {
     get: async (id) => owned(db.executions.get(id), orgId),
@@ -332,9 +338,6 @@ export function executionTable(
       const next = { ...current, ...patch, version: current.version + 1 }
       db.executions.set(id, next)
       return next
-    },
-    delete: async () => {
-      throw errors.badRequest('Executions are evidence; they are never deleted.')
     },
   }
 }

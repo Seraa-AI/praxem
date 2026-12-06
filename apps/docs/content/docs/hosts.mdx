@@ -84,10 +84,10 @@ and closes on `app.close()`. Inject it to call actions from your own providers, 
 ```ts
 @Injectable()
 export class Reports {
-  constructor(@Inject(PRAXEM) private readonly praxem: Praxem) {}
+  constructor(@Inject(PRAXEM) private readonly praxem: Praxem<App>) {}
 
   run(principal: Principal) {
-    return createCaller<App>(this.praxem.runtime, principal).actions.reports.generate({})
+    return createCaller(this.praxem.runtime, principal).actions.reports.generate({})
   }
 }
 ```

@@ -131,6 +131,138 @@ export function createTodosPlugin({ inference, agent }: TodosPluginOptions) {
         }),
       })
 
+      const execute = action.with(threadContext(todoParts)).with(inference)({
+        describe: 'Execute a Todo and narrate the work as it happens.',
+        input: z.object({ todo: resourceRef('todo') }),
+        output: z.object({ todo: TodoSchema, summary: z.string() }),
+        returns: { todo: 'todo' },
+        execute: async (input, ctx) => {
+          // Stable across BullMQ redelivery or worker takeover. An outbound
+          // mutation made here would pass this value to the provider's own
+          // idempotency API; `attemptId` is intentionally only diagnostic.
+          ctx.log.debug('todo.execution-identity', 'Todo execution identity is available.', {
+            idempotencyKey: ctx.execution.idempotencyKey,
+            attemptId: ctx.execution.attemptId,
+          })
+
+          const existing = await ctx.store.todos.get(input.todo.id)
+          if (!existing) throw errors.notFound(`No todo with id ${input.todo.id}`)
+
+          // A nested invocation is a separate commit boundary, so this reaches
+          // subscribers now rather than when the whole run finishes.
+          const started = await ctx.invoke(start, { todo: input.todo })
+          let todo: Todo = started.todo
+
+          /**
+           * A Todo with steps is a plan, and running it runs them.
+           *
+           * Each step is a full nested invocation — its own commit boundary,
+           * its own middleware pass, its own projection — so a watcher sees
+           * step three go running while steps one and two already read
+           * completed. The parent narrates the sequence into its own thread
+           * while each child narrates the detail into its own, which is what
+           * makes a long plan readable at two levels instead of one.
+           */
+          const steps = await ctx.store.todos.list({ parentId: todo.id })
+          if (steps.length > 0) {
+            for (const [index, step] of steps.entries()) {
+              await ctx.thread.write(
+                todoParts.progress(
+                  {
+                    todoId: todo.id,
+                    progress: index / steps.length,
+                    message: `Step ${index + 1} of ${steps.length}: ${step.title}`,
+                  },
+                  { id: ctx.thread.partId() },
+                ),
+              )
+
+              // Into the step's *own* thread. Inheriting this one would put
+              // every step's detail in the parent's transcript and leave each
+              // step's thread empty — so opening a step that plainly ran would
+              // show nothing.
+              await ctx.invoke(
+                'todos.execute',
+                { todo: { type: 'todo', id: step.id } },
+                { threadId: step.threadId },
+              )
+            }
+
+            const summary = `Ran ${steps.length} step${steps.length === 1 ? '' : 's'}.`
+            await ctx.thread.text(summary)
+            const finished = await ctx.store.todos.update(todo.id, {
+              status: 'completed',
+              summary,
+            })
+            return { todo: finished, summary }
+          }
+
+          const progressId = ctx.thread.partId()
+          const answerId = ctx.thread.partId()
+          let answered = false
+          await ctx.thread.write(
+            todoParts.progress(
+              { todoId: todo.id, progress: 0.05, message: 'Starting task' },
+              { id: progressId },
+            ),
+          )
+
+          let summary = ''
+          try {
+            const source = await ctx.inference.executeTodo(todo)
+
+            for await (const chunk of validatedChunks(source)) {
+              ctx.signal.throwIfAborted()
+
+              if (chunk.type === 'text') {
+                // The model's own words, appended as they arrive. This is the
+                // run: what the thread is *for*, and the thing a card would
+                // have flattened into a status line.
+                await ctx.thread.text(chunk.delta, { id: answerId })
+                answered = true
+              } else if (chunk.type === 'progress') {
+                // Only meaningful before the first word arrives. One part
+                // updated in place, and transient, so it leaves no trace.
+                if (!answered) {
+                  await ctx.thread.write(
+                    todoParts.progress(
+                      { todoId: todo.id, progress: chunk.progress, message: chunk.message },
+                      { id: progressId },
+                    ),
+                  )
+                }
+              } else {
+                // For the Todo record, not the thread — the thread already has
+                // the full answer above.
+                summary = chunk.summary
+              }
+            }
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            // The thread part still goes out — a thread is a record of what
+            // happened, and this did happen. The status write does not: it
+            // would roll back with the invocation, leaving the read and every
+            // subscriber agreeing that the Todo is still running.
+            await ctx.thread.write(todoParts.failure({ todoId: todo.id, message }))
+            // Recording the failure durably is its own committed transition,
+            // for the same reason starting is: it must survive the failure of
+            // the run it describes.
+            await ctx.invoke(fail, { todo: input.todo, message })
+            throw error
+          }
+
+          await ctx.thread.write(
+            todoParts.progress(
+              { todoId: todo.id, progress: 1, message: 'Done' },
+              { id: progressId },
+            ),
+          )
+
+          todo = await ctx.store.todos.update(todo.id, { status: 'completed', summary })
+          return { todo, summary }
+        },
+      })
+
       return {
         list: action({
           describe:
@@ -329,7 +461,7 @@ export function createTodosPlugin({ inference, agent }: TodosPluginOptions) {
             const runsAt = new Date(Date.now() + input.delaySeconds * 1000).toISOString()
 
             const jobId = await ctx.schedule(
-              'todos.execute',
+              execute,
               { todo: input.todo },
               {
                 delayMs: input.delaySeconds * 1000,
@@ -351,137 +483,7 @@ export function createTodosPlugin({ inference, agent }: TodosPluginOptions) {
           },
         }),
 
-        execute: action.with(threadContext(todoParts)).with(inference)({
-          describe: 'Execute a Todo and narrate the work as it happens.',
-          input: z.object({ todo: resourceRef('todo') }),
-          output: z.object({ todo: TodoSchema, summary: z.string() }),
-          returns: { todo: 'todo' },
-          execute: async (input, ctx) => {
-            // Stable across BullMQ redelivery or worker takeover. An outbound
-            // mutation made here would pass this value to the provider's own
-            // idempotency API; `attemptId` is intentionally only diagnostic.
-            ctx.log.debug('todo.execution-identity', 'Todo execution identity is available.', {
-              idempotencyKey: ctx.execution.idempotencyKey,
-              attemptId: ctx.execution.attemptId,
-            })
-
-            const existing = await ctx.store.todos.get(input.todo.id)
-            if (!existing) throw errors.notFound(`No todo with id ${input.todo.id}`)
-
-            // A nested invocation is a separate commit boundary, so this reaches
-            // subscribers now rather than when the whole run finishes.
-            const started = await ctx.invoke(start, { todo: input.todo })
-            let todo: Todo = started.todo
-
-            /**
-             * A Todo with steps is a plan, and running it runs them.
-             *
-             * Each step is a full nested invocation — its own commit boundary,
-             * its own middleware pass, its own projection — so a watcher sees
-             * step three go running while steps one and two already read
-             * completed. The parent narrates the sequence into its own thread
-             * while each child narrates the detail into its own, which is what
-             * makes a long plan readable at two levels instead of one.
-             */
-            const steps = await ctx.store.todos.list({ parentId: todo.id })
-            if (steps.length > 0) {
-              for (const [index, step] of steps.entries()) {
-                await ctx.thread.write(
-                  todoParts.progress(
-                    {
-                      todoId: todo.id,
-                      progress: index / steps.length,
-                      message: `Step ${index + 1} of ${steps.length}: ${step.title}`,
-                    },
-                    { id: ctx.thread.partId() },
-                  ),
-                )
-
-                // Into the step's *own* thread. Inheriting this one would put
-                // every step's detail in the parent's transcript and leave each
-                // step's thread empty — so opening a step that plainly ran would
-                // show nothing.
-                await ctx.invoke(
-                  'todos.execute',
-                  { todo: { type: 'todo', id: step.id } },
-                  { threadId: step.threadId },
-                )
-              }
-
-              const summary = `Ran ${steps.length} step${steps.length === 1 ? '' : 's'}.`
-              await ctx.thread.text(summary)
-              const finished = await ctx.store.todos.update(todo.id, {
-                status: 'completed',
-                summary,
-              })
-              return { todo: finished, summary }
-            }
-
-            const progressId = ctx.thread.partId()
-            const answerId = ctx.thread.partId()
-            let answered = false
-            await ctx.thread.write(
-              todoParts.progress(
-                { todoId: todo.id, progress: 0.05, message: 'Starting task' },
-                { id: progressId },
-              ),
-            )
-
-            let summary = ''
-            try {
-              const source = await ctx.inference.executeTodo(todo)
-
-              for await (const chunk of validatedChunks(source)) {
-                ctx.signal.throwIfAborted()
-
-                if (chunk.type === 'text') {
-                  // The model's own words, appended as they arrive. This is the
-                  // run: what the thread is *for*, and the thing a card would
-                  // have flattened into a status line.
-                  await ctx.thread.text(chunk.delta, { id: answerId })
-                  answered = true
-                } else if (chunk.type === 'progress') {
-                  // Only meaningful before the first word arrives. One part
-                  // updated in place, and transient, so it leaves no trace.
-                  if (!answered) {
-                    await ctx.thread.write(
-                      todoParts.progress(
-                        { todoId: todo.id, progress: chunk.progress, message: chunk.message },
-                        { id: progressId },
-                      ),
-                    )
-                  }
-                } else {
-                  // For the Todo record, not the thread — the thread already has
-                  // the full answer above.
-                  summary = chunk.summary
-                }
-              }
-            } catch (error) {
-              const message = error instanceof Error ? error.message : String(error)
-              // The thread part still goes out — a thread is a record of what
-              // happened, and this did happen. The status write does not: it
-              // would roll back with the invocation, leaving the read and every
-              // subscriber agreeing that the Todo is still running.
-              await ctx.thread.write(todoParts.failure({ todoId: todo.id, message }))
-              // Recording the failure durably is its own committed transition,
-              // for the same reason starting is: it must survive the failure of
-              // the run it describes.
-              await ctx.invoke(fail, { todo: input.todo, message })
-              throw error
-            }
-
-            await ctx.thread.write(
-              todoParts.progress(
-                { todoId: todo.id, progress: 1, message: 'Done' },
-                { id: progressId },
-              ),
-            )
-
-            todo = await ctx.store.todos.update(todo.id, { status: 'completed', summary })
-            return { todo, summary }
-          },
-        }),
+        execute,
 
         delete: action({
           describe: 'Delete a Todo permanently. Confirm with the user before calling this.',

@@ -1,4 +1,3 @@
-import './principal'
 import {
   createContextProvider,
   definePlugin,
@@ -24,9 +23,6 @@ import {
   type MirroredEvent,
   type PendingConnection,
 } from './services'
-
-/** The OAuth return and the watchers, never a client. See `principal.ts`. */
-export const hostOnly: Guard = ({ principal }) => principal.channel === 'host'
 
 /** Something only a person may do — agreeing to an agent's call, above all. */
 const personOnly: Guard = ({ invocation }) => invocation.surface === 'ui'
@@ -179,11 +175,11 @@ export const calendarPlugin = definePlugin({
       execute: (input, ctx) => ctx.google.api.calendars(ctx.google.account, input?.cursor),
     }),
     // What the watcher applies through, so a provider's change projects like
-    // any other write. No exposure: nothing but the host reaches it.
+    // any other write. Server code only: nothing but the host reaches it.
     sync: action({
+      exposure: 'server',
       input: z.object({ account: z.string(), items: z.array(z.string()) }),
       output: z.object({ applied: z.number() }),
-      guards: [hostOnly],
       execute: async (input, ctx) => {
         const fresh = fakeGoogle()
           .events(input.account)
@@ -266,7 +262,8 @@ function connectionStore(table: ConnectionTable, orgId: string, userId: string) 
     pluginId,
     account,
   })
-  return resourceStore<typeof ConnectionSchema, Connection, void, Omit<Connection, 'id'>>(
+  // Connections are replaced, not edited: the store has no `update`.
+  return resourceStore(
     'connection',
     {
       get: async (id) => {
@@ -274,13 +271,10 @@ function connectionStore(table: ConnectionTable, orgId: string, userId: string) 
         return row ? toConnection(row) : null
       },
       list: async () => mine().map(toConnection),
-      create: async (data) => {
+      create: async (data: Omit<Connection, 'id'>) => {
         const row = { ...data, id: `conn_${table.rows.length + 1}`, orgId, userId }
         table.rows.push(row)
         return toConnection(row)
-      },
-      update: async (id) => {
-        throw errors.notFound(`Connections are replaced, not edited: ${id}`)
       },
       delete: async (id) => {
         const index = table.rows.findIndex(
@@ -353,7 +347,7 @@ export function createIntegrationsPlugin(providers: readonly AnyPlugin[]) {
         input: z.object({ state: z.string(), account: z.string() }),
         output: ConnectionSchema,
         returns: 'connection',
-        guards: [hostOnly],
+        exposure: 'server',
         execute: async (input, ctx) => {
           const pending = pendingConnections().get(input.state)
           if (!pending || !sameCaller(pending, ctx.principal) || pending.expiresAt <= Date.now()) {

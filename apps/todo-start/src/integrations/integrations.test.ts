@@ -214,7 +214,8 @@ describe('Seraa integrations on Praxem', () => {
     ).rejects.toMatchObject({ code: 'forbidden' })
 
     // A surface reaches only what it was offered: the picker is a person's,
-    // and `sync` is nobody's but the host's.
+    // and `sync` is nobody's but the host's. Server-only, so a client is told
+    // it doesn't exist rather than that it may not call it.
     await expect(
       runtime.invoke('google-calendar.calendars', undefined, {
         principal: alice,
@@ -223,7 +224,7 @@ describe('Seraa integrations on Praxem', () => {
     ).rejects.toMatchObject({ code: 'forbidden' })
     await expect(
       client.actions['google-calendar.sync']({ account: 'alice@firm.test', items: [] }),
-    ).rejects.toMatchObject({ code: 'forbidden' })
+    ).rejects.toMatchObject({ code: 'not_found' })
   })
 
   it('agent discovery: a model is offered only what it may call, as this person', async () => {

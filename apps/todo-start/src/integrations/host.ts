@@ -1,4 +1,3 @@
-import './principal'
 import {
   RuntimeError,
   type AnyPlugin,
@@ -22,12 +21,14 @@ import {
  *
  * Seraa checks this inside `PluginActionService.run`; here it is a guard, so
  * `can`, `tools()` and the manifest give the same answer before anything is
- * called. An integration action with no exposure at all is the host's alone.
+ * called. An integration action that declares no exposure must be the host's
+ * alone, `exposure: 'server'`, which the runtime keeps from every client and
+ * model; one that declares neither is reachable by nobody.
  */
-const exposed: Guard = ({ action, plugin, invocation, principal }) => {
+const exposed: Guard = ({ action, plugin, invocation }) => {
   if (!action || !integration.get(plugin)) return true
   const declared = exposure.get(action)
-  if (!declared) return principal.channel === 'host'
+  if (!declared) return action.exposure === 'server'
   return invocation.surface === 'ui' ? declared.ui !== undefined : declared.agent !== undefined
 }
 
@@ -131,7 +132,7 @@ async function pollOnce(runtime: Runtime, plugin: AnyPlugin): Promise<void> {
         `${plugin.id}.sync`,
         { account: row.account, items: changed.items },
         {
-          principal: { orgId: row.orgId, userId: row.userId, channel: 'host' },
+          principal: { orgId: row.orgId, userId: row.userId },
           // Every worker that read this batch names it the same way, so the
           // runtime's claim lets one apply it and hands the rest its result.
           // Without a shared idempotency store (Redis in production) this
@@ -224,7 +225,7 @@ export async function completeConnection(
   await runtime.invoke(
     'integrations.record',
     { state: params.state, account },
-    { principal: { orgId: pending.orgId, userId: pending.userId, channel: 'host' } },
+    { principal: { orgId: pending.orgId, userId: pending.userId } },
   )
 }
 
