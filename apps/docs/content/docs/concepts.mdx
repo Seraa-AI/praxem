@@ -228,6 +228,42 @@ action didn't exist (`404 not_found`), the manifest a client reads leaves it out
 can't name it in a command, and it is never offered to a model as a tool. `ctx.invoke` from an
 action a browser called still reaches it: that call is the server's code, not the browser's.
 
+### Plugins that call each other
+
+`ctx.invoke` takes an action object, typed by its schemas. Plugins that call each other can't import
+each other's actions, though: each plugin's type includes its actions' results, which would include
+the other plugin's, and TypeScript gives up on the cycle. Declare the action's contract instead, in a
+module that knows nothing about either plugin:
+
+```ts
+// ledger/contracts.ts
+export const categories = actionRef('ledger.categories', {
+  effect: 'read',
+  output: z.array(CategorySchema),
+})
+```
+
+The ledger plugin implements it under the matching key, taking every schema from the contract:
+
+```ts
+actions: (action) => ({
+  categories: action({ ref: categories, execute: (_input, ctx) => ctx.store.categories.list() }),
+})
+```
+
+Any plugin calls it, typed by the same schemas:
+
+```ts
+const list = await ctx.invoke(categories, undefined) // Category[]
+```
+
+The contract is the only declaration, so the caller and the implementation can't drift: `execute`
+must return what the output schema accepts, an implementation can't restate the contract's input,
+output, effect or description, and registering it under a key other than the contract's id fails
+at `definePlugin`. A contract no plugin implements answers `not_found`, and a second contract
+declared with the same id is refused. A contract is not permission: the call goes through the same
+guards, validation, middleware and transaction as any other.
+
 ## Connecting a socket
 
 A socket's first frame is `hello`, carrying the protocol version and, optionally, a credential. The

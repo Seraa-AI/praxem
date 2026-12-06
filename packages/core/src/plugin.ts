@@ -258,7 +258,16 @@ export function definePlugin<
     assign(topic, 'name', name)
   }
   for (const [key, action] of Object.entries(actions)) {
-    assign(action, 'id', `${definition.id}.${key}`)
+    const id = `${definition.id}.${key}`
+    // A contract names where its implementation lives; registered anywhere
+    // else, every caller of the contract would reach nothing.
+    if (action.ref && action.ref.id !== id) {
+      throw new Error(
+        `Plugin "${definition.id}" registers the implementation of "${action.ref.id}" as "${id}". ` +
+          `Register it under the key "${action.ref.id.slice(definition.id.length + 1)}", or fix the contract's id.`,
+      )
+    }
+    assign(action, 'id', id)
   }
 
   // Last, so a definition can hold the actions and parts built above rather

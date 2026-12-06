@@ -1,6 +1,13 @@
 import type { Logger } from './logger'
 import type { Schedule } from './jobs'
-import type { Action, ActionInputOf, ActionOutputOf } from './action'
+import type {
+  Action,
+  ActionInputOf,
+  ActionOutputOf,
+  ActionRef,
+  RefInputOf,
+  RefOutputOf,
+} from './action'
 import type { PartRecord } from './part'
 import type { StoreRegistry } from './store'
 import type { ThreadWriter, TranscriptMessage } from './thread'
@@ -90,6 +97,13 @@ export interface Invoke {
     input: ActionInputOf<A>,
     options?: InvokeFromActionOptions,
   ): Promise<ActionOutputOf<A>>
+
+  /** By contract, typed by its schemas: for actions in plugins this one can't import. */
+  <R extends ActionRef<any, any>>(
+    ref: R,
+    input: RefInputOf<R>,
+    options?: InvokeFromActionOptions,
+  ): Promise<RefOutputOf<R>>
 
   (actionId: string, input?: unknown, options?: InvokeFromActionOptions): Promise<unknown>
 }
