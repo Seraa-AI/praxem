@@ -128,3 +128,38 @@ defineApp({
 
 // @ts-expect-error a plugin needs `db` and the app opens nothing at all
 defineApp({ plugins: [notesPlugin] })
+
+// A store implements the writes it supports, and the bound store keeps exactly
+// those. Calling a write it left out is a compile error, not a runtime throw.
+const files = resourceStore(
+  'note',
+  { get: async () => ({}) as NoteRow | null, list: async () => [] as NoteRow[] },
+  { serves: NoteSchema },
+)
+void files.list()
+// @ts-expect-error a read-only store has no update
+void files.update('n1', {})
+
+const log = resourceStore(
+  'note',
+  {
+    get: async () => ({}) as CompleteNote | null,
+    list: async () => [] as CompleteNote[],
+    create: async (input: { title: string }) => ({ ...input, id: 'n1', createdAt: '' }),
+  },
+  { serves: NoteSchema },
+)
+void log.create({ title: 'appended' })
+// @ts-expect-error create keeps its own input type
+void log.create({ heading: 'x' })
+// @ts-expect-error an append-only store has no delete
+void log.delete('n1')
+
+const summaryReads = { get: async () => ({}) as NoteSummary | null, list: async () => [] }
+// @ts-expect-error leaving writes out doesn't excuse a store from serving every field
+resourceStore('note', summaryReads, { serves: NoteSchema })
+
+// A store with every write still types as it always did.
+const complete = resourceStore('note', implFor({} as CompleteNote), { serves: NoteSchema })
+void complete.update('n1', { title: 'renamed' })
+void complete.delete('n1')

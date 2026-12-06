@@ -14,7 +14,23 @@ export interface ResourceStore<T, Query = unknown, Create = T, Patch = Partial<T
   delete(id: string): Promise<void>
 }
 
-export type StoreRecord = Record<string, ResourceStore<any, any, any, any>>
+/**
+ * What a store must do to serve a resource: read it. Writes are its own
+ * choice. A record that never changes leaves out `update` and `delete`, an
+ * append-only log leaves out those two, and a read-only view leaves out all
+ * three; the store bound to it then has no such method, so calling one doesn't
+ * compile. Write parameters are `never` here because this type only checks
+ * what a store returns; its own signature says what it accepts.
+ */
+export interface ServedStore<T> {
+  get(id: string): Promise<T | null>
+  list(query?: never): Promise<T[]>
+  create?(data: never): Promise<T>
+  update?(id: string, patch: never): Promise<T>
+  delete?(id: string): Promise<void>
+}
+
+export type StoreRecord = Record<string, ServedStore<any>>
 
 /** Binds a store implementation to the resource type it owns. */
 export interface BoundStore {
@@ -35,9 +51,59 @@ export interface BoundStore {
   collectionsOf: (entity: unknown) => readonly string[]
   /** Whether a list's changes travel as entries rather than an invalidation. */
   mergeable: (collection: string) => boolean
-  impl: ResourceStore<any, any, any, any>
+  impl: ServedStore<any>
 }
 
+/** How `resourceStore` binds a store to the resource it serves. */
+export interface ResourceStoreOptions<S extends StandardSchemaV1, Entity> {
+  /**
+   * The resource schema this store must be total over.
+   *
+   * The relationship nothing used to enforce. Stores and resources were
+   * independent type parameters, so a store returning eight fields against a
+   * schema declaring ten compiled, shipped, and failed on the client at
+   * validation — naming a type rather than the store that produced it.
+   *
+   * The direction is the whole point, and only one way round is a bug. A row
+   * is *meant* to be wider than its resource: embeddings, provider ids, lock
+   * tokens, soft-delete flags, the column somebody added last week. The store
+   * narrows, always. What must hold is that it can always produce every field
+   * the schema promises a client.
+   */
+  serves: S
+  collection?: string
+  key?: string
+  /**
+   * Every collection this entity belongs to, including the base list.
+   *
+   * Return names a client would use with `useCollection`, so a create, delete
+   * or reparent invalidates exactly the lists that changed and nothing else.
+   */
+  collections?: (entity: Entity) => readonly string[]
+  /**
+   * Lists whose changes are sent as the entries that joined and left, so an
+   * open client updates without reading the list again.
+   *
+   * Only for a list whose membership is the same for everyone allowed to
+   * watch it. A change goes out on the list's topic once, to every watcher,
+   * carrying the record: a list named `connection.list` that holds a
+   * different person's connections for each reader would hand one person's
+   * record to everyone. Scope the name to whoever shares it —
+   * `connections:${orgId}:${userId}` — and have the resource's
+   * `collections.canWatch` admit only them. Anything else stays an
+   * invalidation, which each reader answers with a read of their own.
+   *
+   * Entries are appended, so a list kept in a particular order still needs a
+   * read to place them correctly.
+   */
+  mergeable?: (collection: string) => boolean
+}
+
+/**
+ * Bind a store to the resource type it serves, so its writes are tracked and
+ * published. The store must be total over the resource: its records may be
+ * wider than the schema, never narrower.
+ */
 export function resourceStore<
   S extends StandardSchemaV1,
   // Constrained rather than merely compared: a store that cannot produce every
@@ -50,64 +116,33 @@ export function resourceStore<
 >(
   resourceType: string,
   impl: ResourceStore<T, Query, Create, Patch>,
-  options: {
-    /**
-     * The resource schema this store must be total over.
-     *
-     * The relationship nothing used to enforce. Stores and resources were
-     * independent type parameters, so a store returning eight fields against a
-     * schema declaring ten compiled, shipped, and failed on the client at
-     * validation — naming a type rather than the store that produced it.
-     *
-     * The direction is the whole point, and only one way round is a bug. A row
-     * is *meant* to be wider than its resource: embeddings, provider ids, lock
-     * tokens, soft-delete flags, the column somebody added last week. The store
-     * narrows, always. What must hold is that it can always produce every field
-     * the schema promises a client.
-     */
-    serves: S
-    collection?: string
-    key?: string
-    /**
-     * Every collection this entity belongs to, including the base list.
-     *
-     * Return names a client would use with `useCollection`, so a create, delete
-     * or reparent invalidates exactly the lists that changed and nothing else.
-     */
-    collections?: (entity: T) => readonly string[]
-    /**
-     * Lists whose changes are sent as the entries that joined and left, so an
-     * open client updates without reading the list again.
-     *
-     * Only for a list whose membership is the same for everyone allowed to
-     * watch it. A change goes out on the list's topic once, to every watcher,
-     * carrying the record: a list named `connection.list` that holds a
-     * different person's connections for each reader would hand one person's
-     * record to everyone. Scope the name to whoever shares it —
-     * `connections:${orgId}:${userId}` — and have the resource's
-     * `collections.canWatch` admit only them. Anything else stays an
-     * invalidation, which each reader answers with a read of their own.
-     *
-     * Entries are appended, so a list kept in a particular order still needs a
-     * read to place them correctly.
-     */
-    mergeable?: (collection: string) => boolean
-  },
-): BoundResourceStore<T, Query, Create, Patch> {
+  options: ResourceStoreOptions<S, T>,
+): BoundResourceStore<T, Query, Create, Patch>
+/**
+ * A store that implements only some writes, such as a read-only view or an
+ * append-only log, keeps exactly the methods it has.
+ */
+export function resourceStore<S extends StandardSchemaV1, Impl extends ServedStore<InferOut<S>>>(
+  resourceType: string,
+  impl: Impl,
+  options: ResourceStoreOptions<S, NonNullable<Awaited<ReturnType<Impl['get']>>>>,
+): Impl & BoundMarker
+export function resourceStore(
+  resourceType: string,
+  impl: ServedStore<unknown>,
+  options: ResourceStoreOptions<StandardSchemaV1, unknown>,
+): ServedStore<unknown> & BoundMarker {
   const collection = options.collection ?? `${resourceType}.list`
   const bound: BoundStore = {
     resourceType,
     key: options.key ?? 'id',
     collection,
-    collectionsOf: options.collections
-      ? (entity) => options.collections!(entity as T)
-      : () => [collection],
+    collectionsOf: options.collections ?? (() => [collection]),
     mergeable: options.mergeable ?? (() => false),
     impl,
   }
-  return Object.assign(Object.create(impl) as ResourceStore<T, Query, Create, Patch>, {
-    [BOUND]: bound,
-  })
+  const store: ServedStore<unknown> = Object.create(impl)
+  return Object.assign(store, { [BOUND]: bound })
 }
 
 export const BOUND = Symbol.for('praxem.boundStore')
@@ -120,14 +155,13 @@ export const BOUND = Symbol.for('praxem.boundStore')
  * `export const app = defineApp(...)` cannot name a `unique symbol` key that
  * appears inline in another package's type (TS4023). It can name an interface.
  */
-export interface BoundResourceStore<
-  T,
-  Query = unknown,
-  Create = T,
-  Patch = Partial<T>,
-> extends ResourceStore<T, Query, Create, Patch> {
+export interface BoundMarker {
   readonly [BOUND]: BoundStore
 }
+
+/** A store with every write, bound. See `BoundMarker` for why it is named. */
+export interface BoundResourceStore<T, Query = unknown, Create = T, Patch = Partial<T>>
+  extends ResourceStore<T, Query, Create, Patch>, BoundMarker {}
 
 export function boundStoreOf(value: unknown): BoundStore | undefined {
   return (value as Record<symbol, BoundStore | undefined>)?.[BOUND]
@@ -315,68 +349,75 @@ export function trackStores(
   return tracked
 }
 
-function wrap(
-  bound: BoundStore,
-  changeSet: ChangeSet,
-  versionOf: VersionLookup,
-): ResourceStore<any, any, any, any> {
+function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup): ServedStore<any> {
   const { impl, resourceType, collection, collectionsOf, mergeable, key } = bound
   const keyOf = (entity: unknown): string => String((entity as Record<string, unknown>)[key])
+  const { create, update, delete: remove } = impl
 
+  // Only the writes the store implements: a read-only store wrapped with an
+  // `update` that throws would compile at the call site and fail at runtime.
   return {
     get: (id) => impl.get(id),
     list: (query) => impl.list(query),
-    async create(data) {
-      const entity = await impl.create(data)
-      changeSet.updated(
-        { type: resourceType, id: keyOf(entity) },
-        entity,
-        versionOf(resourceType, entity),
-      )
-      const ref = { type: resourceType, id: keyOf(entity) }
-      for (const name of collectionsOf(entity)) {
-        if (mergeable(name)) changeSet.joined(name, ref)
-        else changeSet.invalidated(name)
-      }
-      return entity
-    },
-    async update(id, patch) {
-      // Read first, so a move between groups invalidates the list it left as
-      // well as the one it joined. Without the before-state a reparented record
-      // silently lingers in its old parent until something else refetches.
-      const before = await impl.get(id)
-      // Taken before the write: a store that hands back the same object it
-      // then updates in place would otherwise report no move at all.
-      const left = before ? collectionsOf(before) : []
-      const entity = await impl.update(id, patch)
-      changeSet.updated(
-        { type: resourceType, id: keyOf(entity) },
-        entity,
-        versionOf(resourceType, entity),
-      )
+    ...(create && { create: (data: never) => trackedCreate(() => create.call(impl, data)) }),
+    ...(update && {
+      update: (id: string, patch: never) => trackedUpdate(id, () => update.call(impl, id, patch)),
+    }),
+    ...(remove && { delete: (id: string) => trackedDelete(id, () => remove.call(impl, id)) }),
+  }
 
-      const joined = collectionsOf(entity)
-      const ref = { type: resourceType, id: keyOf(entity) }
-      for (const name of new Set([...left, ...joined])) {
-        if (left.includes(name) === joined.includes(name)) continue
-        if (!mergeable(name)) changeSet.invalidated(name)
-        else if (joined.includes(name)) changeSet.joined(name, ref)
-        else changeSet.left(name, ref)
-      }
-      return entity
-    },
-    async delete(id) {
-      // Same reason: a delete has to invalidate the groups it was in, and only
-      // the entity knows which those are.
-      const before = await impl.get(id)
-      await impl.delete(id)
-      changeSet.deleted({ type: resourceType, id })
-      // Without the before-state nothing says which lists it was in, so the
-      // base list is read again rather than told something unverified.
-      for (const name of before ? collectionsOf(before) : [collection]) {
-        if (before && mergeable(name)) changeSet.left(name, { type: resourceType, id })
-        else changeSet.invalidated(name)
-      }
-    },
+  async function trackedCreate(write: () => Promise<unknown>) {
+    const entity = await write()
+    changeSet.updated(
+      { type: resourceType, id: keyOf(entity) },
+      entity,
+      versionOf(resourceType, entity),
+    )
+    const ref = { type: resourceType, id: keyOf(entity) }
+    for (const name of collectionsOf(entity)) {
+      if (mergeable(name)) changeSet.joined(name, ref)
+      else changeSet.invalidated(name)
+    }
+    return entity
+  }
+
+  async function trackedUpdate(id: string, write: () => Promise<unknown>) {
+    // Read first, so a move between groups invalidates the list it left as
+    // well as the one it joined. Without the before-state a reparented record
+    // silently lingers in its old parent until something else refetches.
+    const before = await impl.get(id)
+    // Taken before the write: a store that hands back the same object it
+    // then updates in place would otherwise report no move at all.
+    const left = before ? collectionsOf(before) : []
+    const entity = await write()
+    changeSet.updated(
+      { type: resourceType, id: keyOf(entity) },
+      entity,
+      versionOf(resourceType, entity),
+    )
+
+    const joined = collectionsOf(entity)
+    const ref = { type: resourceType, id: keyOf(entity) }
+    for (const name of new Set([...left, ...joined])) {
+      if (left.includes(name) === joined.includes(name)) continue
+      if (!mergeable(name)) changeSet.invalidated(name)
+      else if (joined.includes(name)) changeSet.joined(name, ref)
+      else changeSet.left(name, ref)
+    }
+    return entity
+  }
+
+  async function trackedDelete(id: string, write: () => Promise<void>) {
+    // Same reason: a delete has to invalidate the groups it was in, and only
+    // the entity knows which those are.
+    const before = await impl.get(id)
+    await write()
+    changeSet.deleted({ type: resourceType, id })
+    // Without the before-state nothing says which lists it was in, so the
+    // base list is read again rather than told something unverified.
+    for (const name of before ? collectionsOf(before) : [collection]) {
+      if (before && mergeable(name)) changeSet.left(name, { type: resourceType, id })
+      else changeSet.invalidated(name)
+    }
   }
 }

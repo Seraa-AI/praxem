@@ -94,6 +94,10 @@ export const praxem = createPraxem({ app, storage: redis(process.env.REDIS_URL ?
 `null` storage is in memory and says so at boot; a URL is Redis. There is no third state where half
 of it is durable.
 
+A store implements the writes it supports. `get` and `list` are required; `create`, `update` and
+`delete` are not. A record that never changes once written, like an upload or an audit entry, leaves
+out `update` and `delete`, and calling `ctx.store.entries.update` then doesn't compile.
+
 ## The client
 
 ```tsx title="client.tsx"

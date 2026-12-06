@@ -125,11 +125,14 @@ export type {
 // Stores and change tracking (brief §9)
 export { BOUND, ChangeSet, boundStoreOf, resourceStore, trackStores } from './store'
 export type {
+  BoundMarker,
   BoundResourceStore,
   BoundStore,
   Change,
   CollectionEntry,
   ResourceStore,
+  ResourceStoreOptions,
+  ServedStore,
   StoreRecord,
   StoreRegistry,
 } from './store'
