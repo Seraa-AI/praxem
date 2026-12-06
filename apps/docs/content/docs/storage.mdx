@@ -25,3 +25,24 @@ app graph does not change.
 Work queued for later is claimed under a lease that renews while the action runs. A process that
 dies mid-run leaves a claim that expires, and the work is delivered again rather than lost. The
 reference app runs five crash scenarios against this with real processes ended by `SIGKILL`.
+
+## SQLite and other single-writer databases
+
+SQLite takes one writer at a time. Under libSQL each transaction opens on its own connection with
+`BEGIN IMMEDIATE`, so the reads a page fires together fail with `SQLITE_BUSY`. Raising the busy
+timeout makes it worse: libSQL waits synchronously, which blocks the event loop the lock's holder
+needs to commit. Wrap your runner so transactions take turns:
+
+```ts
+import { serialTransactions } from '@praxem/core'
+
+createPraxem({
+  app,
+  storage: { ...redis(process.env.REDIS_URL ?? null), transactions: serialTransactions(runner) },
+})
+```
+
+Past 256 waiting transactions (`maxQueued`), a request is refused with `overloaded`, retryable,
+rather than queued until it times out. A nested `ctx.invoke` joins its caller's transaction and
+never queues. An action that starts a new invocation through `createCaller` instead would wait
+behind its own transaction for good: inside an action, call other actions with `ctx.invoke`.

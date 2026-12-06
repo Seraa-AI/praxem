@@ -234,6 +234,8 @@ export type { AllowedOrigins, OriginHeaders } from './origin'
 export type { HttpHandlerOptions, RouteHandlers, RouteInput, WireChange } from './http'
 
 export { createMemoryTransactionRunner, noTransactions } from './transaction'
+export { DEFAULT_MAX_QUEUED_TRANSACTIONS, serialTransactions } from './serial-transactions'
+export type { SerialTransactionsOptions } from './serial-transactions'
 export type { TransactionHandle, TransactionRunner } from './transaction'
 
 export { defineRunner, inlineRunner } from './jobs'
