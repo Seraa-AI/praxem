@@ -84,8 +84,8 @@ export function memoryStorage(): Storage {
   }
 }
 
-export interface PraxemOptions {
-  app: App<any>
+export interface PraxemOptions<A extends App<any> = App<any>> {
+  app: A
   /** Defaults to `memoryStorage()`, said out loud rather than discovered. */
   storage?: Storage
   /**
@@ -165,8 +165,8 @@ export interface PraxemOptions {
  * here because an upgrade is negotiated on a server object rather than a
  * request — `@praxem/node-ws` takes this object and does that part.
  */
-export interface Praxem {
-  readonly runtime: Runtime
+export interface Praxem<A extends App<any> = App<any>> {
+  readonly runtime: Runtime<A>
   readonly threads: ThreadRuntime
   readonly routes: RouteHandlers
   readonly handler: (request: Request) => Promise<Response>
@@ -342,7 +342,7 @@ export interface MountOptions extends ConsumerOptions {
 
 const REGISTRY = '__praxem_runtimes__'
 
-export function createPraxem(options: PraxemOptions): Praxem {
+export function createPraxem<A extends App<any>>(options: PraxemOptions<A>): Praxem<A> {
   const key = options.singleton ?? 'default'
   const cache = cacheFor()
 
@@ -737,7 +737,7 @@ export function createPraxem(options: PraxemOptions): Praxem {
     }
   }
 
-  const praxem: Praxem = {
+  const praxem: Praxem<A> = {
     runtime,
     threads: createThreadRuntime(runtime, {
       ...spreadIf('maxQueuedTurns', options.maxQueuedTurns),
@@ -879,8 +879,9 @@ function warnIfStale(existing: Praxem, app: App<any>): void {
   )
 }
 
-function cacheFor(): Map<string, Praxem> {
-  const host = globalThis as typeof globalThis & { [REGISTRY]?: Map<string, Praxem> }
+// Holds runtimes built from different apps, so its values can't name one.
+function cacheFor(): Map<string, Praxem<any>> {
+  const host = globalThis as typeof globalThis & { [REGISTRY]?: Map<string, Praxem<any>> }
   return (host[REGISTRY] ??= new Map())
 }
 

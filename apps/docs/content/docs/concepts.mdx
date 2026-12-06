@@ -189,11 +189,13 @@ agent's tools. It's typed by the app the way a client is:
 
 ```ts
 import { createCaller } from '@praxem/core'
-import type { App } from './app'
 
-const caller = createCaller<App>(praxem.runtime, principal)
+const caller = createCaller(praxem.runtime, principal)
 const note = await caller.actions.notes.create({ title: 'Brief' })
 ```
+
+The app's type comes from the runtime, which keeps the type of the app it was built from. A runtime
+typed only as `Runtime` takes it explicitly: `createCaller<App>(runtime, principal)`.
 
 `caller.actions['notes.create']` works too, for an id held in a variable.
 
@@ -202,7 +204,7 @@ service that used to reach into another domain's tables now meets that domain's 
 as `surface: 'agent'`, so a guard that keeps an action from models refuses it there too:
 
 ```ts
-const tools = createCaller<App>(praxem.runtime, principal, { surface: 'agent' })
+const tools = createCaller(praxem.runtime, principal, { surface: 'agent' })
 await tools.can('notes.archive') // false where a guard allows only people
 ```
 
