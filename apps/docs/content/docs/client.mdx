@@ -20,6 +20,11 @@ orders correctly as a string.
   stale — still shown, not trusted — and the next read repairs them, even at the version they
   already had.
 
+A version is optional. A record with none is replaced by whatever arrives last, which is only a risk
+for a record that changes: two updates delivered out of order could leave the older one showing. A
+record that never changes once written, such as an uploaded file, an import or an audit entry, has
+nothing to order and needs no `version` column. Give one to records that are updated.
+
 ## Completeness
 
 Pass resource schemas to `createClient({ resources })` and every projection is validated: a
