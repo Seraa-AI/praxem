@@ -2336,6 +2336,7 @@ describe('context composition', () => {
           'tools',
           'trace',
           'transcript',
+          'tx',
         ])
         return true
       },

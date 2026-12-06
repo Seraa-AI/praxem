@@ -5,6 +5,7 @@ import type { PartRecord } from './part'
 import type { StoreRegistry } from './store'
 import type { ThreadWriter, TranscriptMessage } from './thread'
 import type { ToolDescriptor, ToolsOptions } from './tools'
+import type { TransactionHandle } from './transaction'
 
 /**
  * Who the work is being done for.
@@ -126,6 +127,8 @@ export interface RuntimeEnv {
   stores: StoreRegistry
   thread: ThreadWriter<PartRecord>
   log: Logger
+  /** See `BaseContext.tx`. */
+  tx: TransactionHandle
 }
 
 /** Always present, whatever the action composed. */
@@ -154,6 +157,18 @@ export interface BaseContext {
    * `if` at every call site.
    */
   log: Logger
+  /**
+   * The transaction this invocation runs in: the handle the app's
+   * `TransactionRunner` produced, the same one its store factories receive.
+   * Opaque to Praxem, so narrow it the way those factories do. A nested
+   * `ctx.invoke` shares it. `undefined` with no runner.
+   *
+   * For work a resource store doesn't fit: a batched insert, a join across
+   * tables, a ledger row. Writes made through it aren't tracked, so nothing is
+   * published for them; a resource clients watch still changes through its
+   * store.
+   */
+  tx: TransactionHandle
 }
 
 export interface ContextProvider<T extends object> {
@@ -258,5 +273,6 @@ export function baseContext(env: RuntimeEnv): BaseContext {
     tools: env.tools,
     transcript: env.transcript,
     log: env.log,
+    tx: env.tx,
   }
 }
