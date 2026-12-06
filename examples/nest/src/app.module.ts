@@ -11,11 +11,11 @@ import { PRAXEM, PraxemModule } from '@praxem/nest'
 /** One of your own services, calling a Praxem action through the same rules as any caller. */
 @Injectable()
 export class NoteStats {
-  constructor(@Inject(PRAXEM) private readonly praxem: Praxem) {}
+  // Typed by the app it runs, so a caller knows every action's id, input and output.
+  constructor(@Inject(PRAXEM) private readonly praxem: Praxem<NotesApp>) {}
 
   async summary() {
-    // Typed by the app, as a client is: the id, the input and the output.
-    const caller = createCaller<NotesApp>(this.praxem.runtime, { orgId: 'demo', userId: 'demo' })
+    const caller = createCaller(this.praxem.runtime, { orgId: 'demo', userId: 'demo' })
     const all = await caller.actions.notes.list(undefined)
     return { total: all.length, open: all.filter((note) => !note.done).length }
   }

@@ -1,23 +1,20 @@
-import type { Praxem, Principal } from '@praxem/core'
-import type { Incident } from '../domain/schema'
+import { createCaller, type Praxem } from '@praxem/core'
+import type { DeskApp } from './app'
 
 /**
  * Something to look at on first load. Written through the actions, as the
  * people who would have written it, so the seed obeys the same rules as use.
  */
-export async function seed(praxem: Praxem): Promise<void> {
-  const as = (principal: Principal) => ({
-    call: async <T>(action: string, input: unknown) =>
-      (await praxem.runtime.invoke<T>(action, input, { principal })).output,
-  })
-  const ben = as({ orgId: 'acme', userId: 'ben' })
-  const dev = as({ orgId: 'globex', userId: 'dev' })
+export async function seed(praxem: Praxem<DeskApp>): Promise<void> {
+  // Typed by the app: each action's input is checked and its output known.
+  const ben = createCaller(praxem.runtime, { orgId: 'acme', userId: 'ben' }).actions
+  const dev = createCaller(praxem.runtime, { orgId: 'globex', userId: 'dev' }).actions
 
-  const { incident } = await ben.call<{ incident: Incident }>('incidents.open', {
+  const { incident } = await ben.incidents.open({
     title: 'Checkout database connections saturated',
     severity: 'sev1',
   })
-  await ben.call('remediation.propose', {
+  await ben.remediation.propose({
     incidentId: incident.id,
     rationale: 'The connection pool is saturated. Shed load before raising the limit.',
     steps: [
@@ -26,10 +23,10 @@ export async function seed(praxem: Praxem): Promise<void> {
       'Restart the two replicas with the highest wait time',
     ],
   })
-  await ben.call('remediation.requestApproval', { incidentId: incident.id })
+  await ben.remediation.requestApproval({ incidentId: incident.id })
 
-  await ben.call('incidents.open', { title: 'Errors after the 14:02 deploy', severity: 'sev2' })
+  await ben.incidents.open({ title: 'Errors after the 14:02 deploy', severity: 'sev2' })
 
   // Another tenant's incident, which nobody in acme should ever see.
-  await dev.call('incidents.open', { title: 'Globex billing exports delayed', severity: 'sev3' })
+  await dev.incidents.open({ title: 'Globex billing exports delayed', severity: 'sev3' })
 }
