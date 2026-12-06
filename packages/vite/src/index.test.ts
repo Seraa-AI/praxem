@@ -125,3 +125,58 @@ describe('the vite plugin', () => {
     expect(built).toBe(false)
   })
 })
+
+describe('a dev server restart', () => {
+  // How a restart reaches the plugin: the config loads again, so a new plugin
+  // instance starts the next dev server, and only then does Vite close the
+  // previous one. A shared singleton key stands in for the config and the
+  // server routes evaluating the same module separately.
+  function shared(key: string) {
+    return createPraxem({
+      app: defineApp({ plugins: [], principal: () => ({ orgId: 'org', userId: 'u' }) }),
+      storage: memoryStorage(),
+      singleton: key,
+      log: silentSink,
+    })
+  }
+
+  it('closes the previous runtime before building the next, so HTTP and sockets share one', async () => {
+    const first = shared('restart')
+    const { server: previous } = await serve(praxem({ praxem: () => first }))
+
+    let previousRunningWhenBuilt: boolean | undefined
+    let next: ReturnType<typeof shared> | undefined
+    const { origin } = await serve(
+      praxem({
+        praxem: () => {
+          previousRunningWhenBuilt = first.running
+          next = shared('restart')
+          return next
+        },
+      }),
+    )
+    await previous.close()
+
+    expect(previousRunningWhenBuilt).toBe(false)
+    expect(next).not.toBe(first)
+    expect(next?.running).toBe(true)
+    // What a server route evaluating the module again now gets.
+    expect(shared('restart')).toBe(next)
+
+    const socket = new WebSocket(`${origin.replace('http', 'ws')}/_ai`)
+    const welcome = await new Promise<unknown>((resolve, reject) => {
+      socket.once('open', () => socket.send(JSON.stringify({ t: 'hello', v: 1 })))
+      socket.once('message', (data: Buffer) => resolve(JSON.parse(data.toString())))
+      socket.once('error', reject)
+    })
+    expect(welcome).toMatchObject({ t: 'welcome' })
+    socket.close()
+  })
+
+  it('refuses a restart with a runtime passed directly, saying to pass a function', async () => {
+    await serve(praxem({ praxem: () => shared('restart-object') }))
+    await expect(serve(praxem({ praxem: shared('restart-object') }))).rejects.toThrow(
+      /Pass a function/,
+    )
+  })
+})

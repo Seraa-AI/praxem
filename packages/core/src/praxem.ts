@@ -348,7 +348,10 @@ export function createPraxem(options: PraxemOptions): Praxem {
 
   if (key !== false) {
     const existing = cache.get(key)
-    if (existing) return existing
+    if (existing) {
+      warnIfStale(existing, options.app)
+      return existing
+    }
   }
 
   // The deployment's, then the application's, then a console — the same
@@ -857,6 +860,25 @@ export function createPraxem(options: PraxemOptions): Praxem {
  * module and a module-level map would be reloaded with it — which is the exact
  * failure this exists to prevent.
  */
+/**
+ * Say so when the cached runtime predates the app now asking for it.
+ *
+ * In development the module creating the runtime is evaluated again after an
+ * edit, and the singleton hands back the runtime built from the code before
+ * it. An action added since then is unknown to that runtime, which otherwise
+ * surfaces as a bare 500 from whichever route called it.
+ */
+function warnIfStale(existing: Praxem, app: App<any>): void {
+  const missing = Object.keys(app.actions).filter((id) => !(id in existing.runtime.app.actions))
+  if (missing.length === 0) return
+  existing.log.warn(
+    'runtime.stale-app',
+    `The running runtime was built from an earlier version of the app and has no ${missing.join(', ')}. ` +
+      'Restart the dev server to serve the current code.',
+    { missing },
+  )
+}
+
 function cacheFor(): Map<string, Praxem> {
   const host = globalThis as typeof globalThis & { [REGISTRY]?: Map<string, Praxem> }
   return (host[REGISTRY] ??= new Map())
