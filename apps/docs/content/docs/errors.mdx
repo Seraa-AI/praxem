@@ -44,8 +44,15 @@ A process past its capacity says so, rather than slowing down for everyone:
 
 | Where                          | Ceiling                                                  | Past it                                                        |
 | ------------------------------ | -------------------------------------------------------- | -------------------------------------------------------------- |
-| HTTP requests in flight        | `createPraxem({ maxInFlight })`, default 1,024             | 503 `overloaded`, `retryable`, `Retry-After: 1`                |
+| HTTP requests in flight        | `createPraxem({ maxInFlight })`, default 1,024           | 503 `overloaded`, `retryable`, `Retry-After: 1`                |
 | Frames in flight on one socket | `attachNodeSockets({ maxFramesInFlight })`, default 256  | an `overloaded` error naming the frame                         |
 | A slow socket's unsent backlog | `attachNodeSockets({ maxBufferedBytes })`, default 8 MiB | the socket closes with 1013; the client reconnects and resumes |
 
 `overloaded` is retryable. A refused mutation did not run, so retrying it with the same request key is safe.
+
+## Size
+
+An HTTP request body over `createPraxem({ maxBodyBytes })`, 1 MiB by default, is refused with 413
+`too_large` before it is buffered. That is the same ceiling as a socket frame, so an input is
+accepted or refused the same way on either transport. `too_large` is not retryable: the same body
+is refused the same way.

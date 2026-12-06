@@ -109,6 +109,8 @@ export interface PraxemOptions {
    * app domain or a dev server on another port. See `originAllowed`.
    */
   allowedOrigins?: AllowedOrigins
+  /** The largest HTTP request body read. See `HttpHandlerOptions.maxBodyBytes`. */
+  maxBodyBytes?: number
   /**
    * Where log records go, for this deployment only.
    *
@@ -437,6 +439,7 @@ export function createPraxem(options: PraxemOptions): Praxem {
     ...spreadIf('onError', options.onError),
     ...spreadIf('maxInFlight', options.maxInFlight),
     ...spreadIf('allowedOrigins', options.allowedOrigins),
+    ...spreadIf('maxBodyBytes', options.maxBodyBytes),
   })
 
   const lifecycle = new Lifecycle()
