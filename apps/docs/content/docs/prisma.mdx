@@ -95,6 +95,19 @@ store: () => ({ principal, tx }) => ({
 }),
 ```
 
+An action reaches the same handle as `ctx.tx`, for work a resource store doesn't fit: a batched
+insert, a join across tables, a ledger row. A nested `ctx.invoke` shares it. Writes made through it
+aren't tracked, so nothing is published for them; a resource clients watch still changes through its
+store.
+
+```ts
+execute: async ({ rows }, ctx) => {
+  const db = isTransaction(ctx.tx) ? ctx.tx : prisma
+  await db.ledgerRow.createMany({ data: rows, skipDuplicates: true })
+  return ctx.store.imports.create({ count: rows.length })
+}
+```
+
 After the commit the dispatcher publishes each projection, hands each job to its runner under the
 key it was scheduled with, and deletes the row. A crash before that is picked up by the next process
 to drain; a crash between the enqueue and the delete enqueues again under the same key, which the

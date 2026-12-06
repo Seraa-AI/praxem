@@ -2225,6 +2225,7 @@ export class Runtime {
       trace: call.trace,
       execution: call.execution ?? {},
       log,
+      tx: call.tx,
       stores: { forCurrentPlugin: stores },
       thread: call.thread
         ? this.threadWriter(call.thread.threadId, call.thread.messageId, call.thread.lease)
