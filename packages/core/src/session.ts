@@ -10,6 +10,8 @@ import type { ThreadRuntime } from './thread-runtime'
 
 /**
  * One socket per client, many logical topics multiplexed over it (brief §12).
+ * Not a signed-in user: login sessions are the app's, and reach Praxem only as
+ * the principal its resolver returns (see the "Signing in" docs).
  * This class holds all of that logic transport-free: `@praxem/node-ws` supplies a
  * `send` function and feeds it raw frames, and any other host can do the same.
  */

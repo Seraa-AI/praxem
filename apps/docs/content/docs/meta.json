@@ -6,6 +6,7 @@
     "client",
     "extensions",
     "errors",
+    "auth",
     "storage",
     "hosts",
     "jobs",
