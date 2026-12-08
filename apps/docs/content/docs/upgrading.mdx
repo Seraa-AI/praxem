@@ -26,12 +26,14 @@ pnpm add @praxem/core@^0.2.0 @praxem/client@^0.2.0 @praxem/react@^0.2.0  # and t
 | `nodaStart`, `nodaSockets`          | `praxemStart`, `praxemSockets`            |
 | `nodaExpress`, `NodaModule`         | `praxemExpress`, `PraxemModule`           |
 | `nodaOutbox`, `NODA_OUTBOX_MODEL`   | `praxemOutbox`, `PRAXEM_OUTBOX_MODEL`     |
-| `praxem({ noda })` (Vite, Nest)     | `praxem({ praxem })`                      |
+| `noda()` from `@praxem/vite`        | `praxem()`                                |
+| the `noda` option (Vite, Nest)      | `praxem`                                  |
 | `NODA_LOG_LEVEL`                    | `PRAXEM_LOG_LEVEL`                        |
 | `ThreadView` classes `noda-*`       | `praxem-*`                                |
 
 The type names that went with them (`NodaStartOptions`, `NodaViteOptions` and so on) follow the same
-pattern. A file named `noda.ts` can keep its name; nothing depends on it.
+pattern. Your own names can stay: a file named `noda.ts` or a variable called `noda` depends on
+nothing in Praxem.
 
 ## 3. Move stored data
 
@@ -43,9 +45,12 @@ under the old names while you move them.
 
 ```sh
 redis-cli --scan --pattern 'noda:*' | while read -r key; do
-  redis-cli rename "$key" "praxem:${key#noda:}"
+  redis-cli rename "$key" "praxem:${key#noda:}" < /dev/null
 done
 ```
+
+The `< /dev/null` matters: without it, a client that reads standard input swallows the rest of the
+key list and the loop renames only the first key.
 
 On Redis Cluster a rename can't cross slots; copy with `DUMP`/`RESTORE` instead, or start empty if
 the old data doesn't matter. Idempotency keys also change prefix, so a request retried across the
