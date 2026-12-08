@@ -5,6 +5,7 @@ import type {
   ActionInputOf,
   ActionOutputOf,
   ActionRef,
+  NoInput,
   RefInputOf,
   RefOutputOf,
 } from './action'
@@ -101,8 +102,10 @@ export interface Invoke {
   /** By contract, typed by its schemas: for actions in plugins this one can't import. */
   <R extends ActionRef<any, any>>(
     ref: R,
-    input: RefInputOf<R>,
-    options?: InvokeFromActionOptions,
+    // Optional only when the contract takes no input.
+    ...args: RefInputOf<R> extends NoInput
+      ? [input?: RefInputOf<R>, options?: InvokeFromActionOptions]
+      : [input: RefInputOf<R>, options?: InvokeFromActionOptions]
   ): Promise<RefOutputOf<R>>
 
   (actionId: string, input?: unknown, options?: InvokeFromActionOptions): Promise<unknown>
