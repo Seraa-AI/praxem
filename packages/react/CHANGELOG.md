@@ -1,5 +1,32 @@
 # @praxem/react
 
+## 0.2.0
+
+### Minor Changes
+
+- 33174ba: Noda is now Praxem, in code as well as on npm. Every `Noda` name in the public API becomes `Praxem`: `createNoda` → `createPraxem`, `Noda` → `Praxem`, `NodaProvider` → `PraxemProvider`, `useNodaClient` → `usePraxemClient`, `createNodaHooks` → `createPraxemHooks`, `nodaStart` → `praxemStart`, `nodaSockets` → `praxemSockets`, `nodaExpress` → `praxemExpress`, `NodaModule` → `PraxemModule`, `nodaOutbox` → `praxemOutbox`, `NODA_OUTBOX_MODEL` → `PRAXEM_OUTBOX_MODEL`, and the matching option and type names. The `noda` option on `@praxem/vite` and `@praxem/nest` is now `praxem`.
+
+  What 0.1.0 stored or emitted changes too: Redis keys move from `noda:{namespace}:` to `praxem:{namespace}:`, idempotency keys from `noda_…` to `praxem_…`, the Prisma model from `NodaOutbox` to `PraxemOutbox`, `ThreadView`'s CSS classes from `noda-*` to `praxem-*`, and the environment variable from `NODA_LOG_LEVEL` to `PRAXEM_LOG_LEVEL`.
+
+### Patch Changes
+
+- Updated dependencies [cd04d82]
+- Updated dependencies [78457a3]
+- Updated dependencies [7eeda89]
+- Updated dependencies [f9d07b0]
+- Updated dependencies [5886f4b]
+- Updated dependencies [f9bab1b]
+- Updated dependencies [b2b39a2]
+- Updated dependencies [fe7ffda]
+- Updated dependencies [33174ba]
+- Updated dependencies [c9278c2]
+- Updated dependencies [3597788]
+- Updated dependencies [357f455]
+- Updated dependencies [0600d45]
+  - @praxem/core@0.2.0
+  - @praxem/protocol@0.2.0
+  - @praxem/client@0.2.0
+
 ## 0.1.0
 
 ### Minor Changes

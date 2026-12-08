@@ -1,5 +1,16 @@
 # @praxem/protocol
 
+## 0.2.0
+
+### Minor Changes
+
+- 5886f4b: HTTP request bodies over `maxBodyBytes`, 1 MiB by default, are refused with 413 and the new `too_large` error code before they are buffered. Bodies used to be read whole with no ceiling, so one request could hold as much memory as it sent. The default matches the socket frame limit. Raise it with `createPraxem({ maxBodyBytes })`.
+- 33174ba: Noda is now Praxem, in code as well as on npm. Every `Noda` name in the public API becomes `Praxem`: `createNoda` → `createPraxem`, `Noda` → `Praxem`, `NodaProvider` → `PraxemProvider`, `useNodaClient` → `usePraxemClient`, `createNodaHooks` → `createPraxemHooks`, `nodaStart` → `praxemStart`, `nodaSockets` → `praxemSockets`, `nodaExpress` → `praxemExpress`, `NodaModule` → `PraxemModule`, `nodaOutbox` → `praxemOutbox`, `NODA_OUTBOX_MODEL` → `PRAXEM_OUTBOX_MODEL`, and the matching option and type names. The `noda` option on `@praxem/vite` and `@praxem/nest` is now `praxem`.
+
+  What 0.1.0 stored or emitted changes too: Redis keys move from `noda:{namespace}:` to `praxem:{namespace}:`, idempotency keys from `noda_…` to `praxem_…`, the Prisma model from `NodaOutbox` to `PraxemOutbox`, `ThreadView`'s CSS classes from `noda-*` to `praxem-*`, and the environment variable from `NODA_LOG_LEVEL` to `PRAXEM_LOG_LEVEL`.
+
+- 357f455: Calling an action before Praxem has started, for example from the top of the module that creates the runtime, is refused with a new `unavailable` code. The message says to run boot work in `onStart`, which runs once storage is open. Against Redis, the call used to fail inside ioredis ("Stream isn't writeable") and take the dev server down. HTTP requests that arrive during startup get a retryable 503. Storage with nothing to connect, such as memory storage, is open from the start, so tests are unaffected.
+
 ## 0.1.0
 
 ### Minor Changes
