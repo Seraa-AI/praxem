@@ -11,6 +11,7 @@
     "hosts",
     "jobs",
     "prisma",
-    "guarantees"
+    "guarantees",
+    "upgrading"
   ]
 }
