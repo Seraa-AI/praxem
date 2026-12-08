@@ -109,4 +109,6 @@ None of these are required, but each replaces a workaround 0.1 needed.
   [action contracts](/docs/concepts#plugins-that-call-each-other), typed by one declaration.
 - **A separate `const app` to type a caller.** `createCaller(praxem.runtime, principal)` infers the
   app from the runtime.
+- **An Origin check of your own.** Praxem refuses cross-site actions, reads and sockets itself
+  (step 4); a check written in front of its routes can go.
 - **Your own transaction queue for SQLite.** Use [`serialTransactions`](/docs/storage#sqlite-and-other-single-writer-databases).
