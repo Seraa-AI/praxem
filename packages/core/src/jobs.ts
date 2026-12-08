@@ -1,4 +1,4 @@
-import type { Action, ActionInputOf, ActionRef, RefInputOf } from './action'
+import type { Action, ActionInputOf, ActionRef, NoInput, RefInputOf } from './action'
 import type { Principal, TraceMeta } from './context'
 import type { Surface } from './guard'
 import { unrefIfPossible } from './timers'
@@ -330,8 +330,9 @@ export interface Schedule {
 
   <R extends ActionRef<any, any>>(
     ref: R,
-    input: RefInputOf<R>,
-    options?: EnqueueOptions,
+    ...args: RefInputOf<R> extends NoInput
+      ? [input?: RefInputOf<R>, options?: EnqueueOptions]
+      : [input: RefInputOf<R>, options?: EnqueueOptions]
   ): Promise<string>
 
   (actionId: string, input?: unknown, options?: EnqueueOptions): Promise<string>

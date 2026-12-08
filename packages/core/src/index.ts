@@ -16,6 +16,7 @@ export type {
   BoundContractImplementation,
   ContractImplementation,
   ContractResult,
+  NoInput,
   RefInputOf,
   RefOutputOf,
 } from './action'

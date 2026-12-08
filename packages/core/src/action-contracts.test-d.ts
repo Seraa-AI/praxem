@@ -131,3 +131,23 @@ definePlugin({
     }),
   }),
 })
+
+// A contract with no input is called the way an action without one always was:
+// with nothing, undefined or `{}`, through ctx.invoke and through a caller.
+definePlugin({
+  id: 'imports',
+  actions: (action) => ({
+    rerun: action({
+      execute: async (_input, ctx) => {
+        await ctx.invoke(importsContracts.list)
+        await ctx.invoke(importsContracts.list, undefined)
+        await ctx.invoke(importsContracts.list, {})
+        // @ts-expect-error there is no input schema for properties to satisfy
+        await ctx.invoke(importsContracts.list, { page: 2 })
+        return null
+      },
+    }),
+  }),
+})
+void caller.actions.imports.list({})
+void caller.actions.imports.list()

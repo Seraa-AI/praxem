@@ -104,6 +104,13 @@ export type ReturnsDeclaration = string | Record<string, string>
 
 export type ActionInput<In> = In extends StandardSchemaV1 ? InferOut<In> : undefined
 
+/**
+ * What a caller passes an action that takes no input: nothing, `undefined`, or
+ * an empty object, which is what a call written as `run({})` sends. Anything
+ * with properties is refused, since there is no schema for them to satisfy.
+ */
+export type NoInput = void | Record<string, never>
+
 export interface Action<
   In extends StandardSchemaV1 | undefined = any,
   Out extends StandardSchemaV1 | undefined = any,
@@ -117,7 +124,7 @@ export interface Action<
   readonly id: string
   /** Phantom types used for end-to-end client inference; never populated. */
   readonly _types: {
-    input: In extends StandardSchemaV1 ? InferIn<In> : void
+    input: In extends StandardSchemaV1 ? InferIn<In> : NoInput
     output: Out extends StandardSchemaV1 ? InferOut<Out> : Awaited<Result>
   }
 }
@@ -183,7 +190,7 @@ export function actionRef<
 
 /** What a caller passes to the action behind a contract. */
 export type RefInputOf<R> =
-  R extends ActionRef<infer In, any> ? (In extends StandardSchemaV1 ? InferIn<In> : void) : never
+  R extends ActionRef<infer In, any> ? (In extends StandardSchemaV1 ? InferIn<In> : NoInput) : never
 
 /** What a caller gets back from the action behind a contract. */
 export type RefOutputOf<R> =
