@@ -1,5 +1,36 @@
 # @praxem/core
 
+## 0.2.0
+
+### Minor Changes
+
+- cd04d82: Action contracts: `actionRef(id, { input, output, effect, describe })` declares an action without implementing it. The owning plugin implements it with `action({ ref, execute })`, which takes every schema from the contract. Any plugin calls it with `ctx.invoke(ref, input)` or `ctx.schedule(ref, input)`, typed by the same schemas. Plugins that call each other no longer degrade to `any`, and nested results need no `z.parse`. `execute` must return what the output schema accepts. An implementation can't restate the contract's schemas, must be registered under the contract's id, and a second contract declared with the same id is refused at runtime. Calls through a contract go through the usual guards, validation and transaction.
+- 78457a3: An action whose contract takes no input is called the way an inline action without input always was: with nothing, `undefined` or `{}`, through `ctx.invoke`, `ctx.schedule`, a caller or the client. Before, its input was exactly `void`, so `run({})` stopped compiling the moment an action moved to a contract. An object with properties is still refused. Exported as `NoInput`.
+- 7eeda89: Actions can reach the invocation's transaction as `ctx.tx`: the handle the app's `TransactionRunner` produced, the same one its store factories receive, shared by nested `ctx.invoke` calls. Use it for work a resource store doesn't fit, such as batched inserts or reads across tables, instead of disguising it as a store's `create`. Writes made through it aren't tracked, so nothing is published for them. It's `undefined` with no runner.
+- 5886f4b: HTTP request bodies over `maxBodyBytes`, 1 MiB by default, are refused with 413 and the new `too_large` error code before they are buffered. Bodies used to be read whole with no ceiling, so one request could hold as much memory as it sent. The default matches the socket frame limit. Raise it with `createPraxem({ maxBodyBytes })`.
+- b2b39a2: Actions, reads and socket upgrades from another site are refused. Browsers send cookies with cross-site handshakes and POSTs, so with cookie auth another site's page could otherwise open a socket or run an action as the signed-in user. A request whose `Origin` isn't the page's own now gets `403` (`forbidden` for HTTP). Requests with no `Origin`, such as servers, scripts and tests, still pass. Serving the app from another origin than the API, or behind a proxy that rewrites `Host`? List the origins with `createPraxem({ allowedOrigins })`, or pass `'*'` to turn the check off. `originAllowed` is exported for hosts that check upgrades themselves.
+- fe7ffda: A store implements only the writes it supports. `get` and `list` are required; `create`, `update` and `delete` are optional. A read-only or append-only store no longer has to implement writes just to throw, and the bound store keeps exactly the methods it has, so calling a missing one doesn't compile. Stores with every write type as before, including calls that pass explicit type arguments to `resourceStore`. New exports: `ServedStore`, `ResourceStoreOptions` and `BoundMarker`. `StoreRecord` is now `Record<string, ServedStore<any>>`.
+- 33174ba: Noda is now Praxem, in code as well as on npm. Every `Noda` name in the public API becomes `Praxem`: `createNoda` → `createPraxem`, `Noda` → `Praxem`, `NodaProvider` → `PraxemProvider`, `useNodaClient` → `usePraxemClient`, `createNodaHooks` → `createPraxemHooks`, `nodaStart` → `praxemStart`, `nodaSockets` → `praxemSockets`, `nodaExpress` → `praxemExpress`, `NodaModule` → `PraxemModule`, `nodaOutbox` → `praxemOutbox`, `NODA_OUTBOX_MODEL` → `PRAXEM_OUTBOX_MODEL`, and the matching option and type names. The `noda` option on `@praxem/vite` and `@praxem/nest` is now `praxem`.
+
+  What 0.1.0 stored or emitted changes too: Redis keys move from `noda:{namespace}:` to `praxem:{namespace}:`, idempotency keys from `noda_…` to `praxem_…`, the Prisma model from `NodaOutbox` to `PraxemOutbox`, `ThreadView`'s CSS classes from `noda-*` to `praxem-*`, and the environment variable from `NODA_LOG_LEVEL` to `PRAXEM_LOG_LEVEL`.
+
+- c9278c2: `serialTransactions(runner)` runs a database's transactions one at a time, for single-writer databases like SQLite. Under libSQL, parallel transactions fail with `SQLITE_BUSY`, and a busy timeout blocks the event loop. Past `maxQueued` waiting transactions (256 by default), a request is refused with a retryable `overloaded`. Nested `ctx.invoke` calls join their caller's transaction and never queue.
+- 3597788: Actions can be server-only: `exposure: 'server'`. `createCaller`, `ctx.invoke`, jobs and lifecycle hooks can call them. A call over HTTP gets the same `404 not_found` as an action that doesn't exist, the client manifest leaves them out, a thread message can't name them in a command part, and `tools()` never offers them to a model. An action that takes input only the server can vouch for, such as a hash computed by an upload route, no longer has to re-check it. `InvokeOptions.remote` and `CanOptions.remote` mark a call as coming from the network; the transports set it.
+- 357f455: Calling an action before Praxem has started, for example from the top of the module that creates the runtime, is refused with a new `unavailable` code. The message says to run boot work in `onStart`, which runs once storage is open. Against Redis, the call used to fail inside ioredis ("Stream isn't writeable") and take the dev server down. HTTP requests that arrive during startup get a retryable 503. Storage with nothing to connect, such as memory storage, is open from the start, so tests are unaffected.
+- 0600d45: `runtime.app` keeps the type of the app it was built from. `Runtime`, `Praxem`, `RuntimeOptions` and `PraxemOptions` take the app as a type parameter, defaulting to `App<any>`, so existing annotations still compile. `createCaller(praxem.runtime, principal)` now infers the app's actions; before, `createCaller<typeof runtime.app>` gave `App<any>`, where every action was possibly undefined. A runtime typed only as `Runtime` still takes the app explicitly.
+
+### Patch Changes
+
+- f9d07b0: After a dev server restart, HTTP and sockets use the same, current runtime. Vite starts the new server before it closes the old one. The plugin used to attach sockets to the previous runtime, which the old server then closed: live updates stopped ("Connection is closed"), while HTTP moved to a fresh runtime. The plugin now closes the previous runtime before building the next. Pass `praxem` as a function so each restart builds from the edited code. A runtime passed directly is refused on restart with a message saying so.
+
+  `createPraxem` also warns (`runtime.stale-app`), naming the missing actions, when it hands back a cached runtime built from an earlier version of the app, instead of letting those actions fail as a bare 500.
+
+- f9bab1b: A `mount()` whose startup fails now rejects with the startup error, such as Redis refusing the connection, rather than `TypeError: detachMountedSignals is not a function`.
+- Updated dependencies [5886f4b]
+- Updated dependencies [33174ba]
+- Updated dependencies [357f455]
+  - @praxem/protocol@0.2.0
+
 ## 0.1.0
 
 ### Minor Changes

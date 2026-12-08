@@ -1,6 +1,6 @@
 {
   "name": "@praxem/prisma",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Prisma for Praxem: one transaction per invocation, and an outbox that commits projections and scheduled jobs with your data.",
   "keywords": [
     "praxem",
