@@ -1,0 +1,114 @@
+---
+title: Upgrading to 0.2
+description: What changes from 0.1, in the order to do it.
+---
+
+0.2 gathers every breaking change since 0.1 into one release, so there is one upgrade to make. Work
+through the sections in order; the first four are required, the last is what you can now remove.
+
+## 1. Update every package together
+
+All `@praxem/*` packages are released at one version. Move them together:
+
+```sh
+pnpm add @praxem/core@^0.2.0 @praxem/client@^0.2.0 @praxem/react@^0.2.0  # and the rest you use
+```
+
+## 2. Rename Noda to Praxem
+
+0.1 was published as `@praxem/*` with the old names inside. Every public `Noda` name is now `Praxem`:
+
+| 0.1                                 | 0.2                                       |
+| ----------------------------------- | ----------------------------------------- |
+| `createNoda`, `Noda`, `NodaOptions` | `createPraxem`, `Praxem`, `PraxemOptions` |
+| `NodaProvider`, `useNodaClient`     | `PraxemProvider`, `usePraxemClient`       |
+| `createNodaHooks`, `NodaHooks`      | `createPraxemHooks`, `PraxemHooks`        |
+| `nodaStart`, `nodaSockets`          | `praxemStart`, `praxemSockets`            |
+| `nodaExpress`, `NodaModule`         | `praxemExpress`, `PraxemModule`           |
+| `nodaOutbox`, `NODA_OUTBOX_MODEL`   | `praxemOutbox`, `PRAXEM_OUTBOX_MODEL`     |
+| `noda()` from `@praxem/vite`        | `praxem()`                                |
+| the `noda` option (Vite, Nest)      | `praxem`                                  |
+| `NODA_LOG_LEVEL`                    | `PRAXEM_LOG_LEVEL`                        |
+| `ThreadView` classes `noda-*`       | `praxem-*`                                |
+
+The type names that went with them (`NodaStartOptions`, `NodaViteOptions` and so on) follow the same
+pattern. Your own names can stay: a file named `noda.ts` or a variable called `noda` depends on
+nothing in Praxem.
+
+## 3. Move stored data
+
+Three things 0.1 wrote under the old name. Do this with every 0.1 process stopped, so nothing writes
+under the old names while you move them.
+
+**Redis.** Keys move from `noda:{namespace}:` to `praxem:{namespace}:` (`default` unless you passed
+`namespace`). Rename them to keep thread history and pending projections:
+
+```sh
+redis-cli --scan --pattern 'noda:*' | while read -r key; do
+  redis-cli rename "$key" "praxem:${key#noda:}" < /dev/null
+done
+```
+
+The `< /dev/null` matters: without it, a client that reads standard input swallows the rest of the
+key list and the loop renames only the first key.
+
+On Redis Cluster a rename can't cross slots; copy with `DUMP`/`RESTORE` instead, or start empty if
+the old data doesn't matter. Idempotency keys also change prefix, so a request retried across the
+upgrade with the same request key runs again rather than replaying its first answer.
+
+**Prisma outbox.** The model is now `PraxemOutbox`. Drain the outbox first (let the 0.1 process
+dispatch what it holds), then rename the model in your schema and the table with it:
+
+```sql
+ALTER TABLE "NodaOutbox" RENAME TO "PraxemOutbox";
+```
+
+Create that as a migration with `prisma migrate dev --create-only`, so Prisma doesn't drop and
+recreate the table, and regenerate the client: the delegate is now `praxemOutbox`.
+
+**Styles.** CSS that targets `ThreadView`'s `noda-*` classes needs the `praxem-*` names.
+
+## 4. Behaviour that changed
+
+**Cross-site requests are refused.** An action, read or socket whose `Origin` isn't the page's own
+gets 403. An app served from a different origin than its API, or behind a proxy that rewrites `Host`,
+lists its origins:
+
+```ts
+createPraxem({ app, allowedOrigins: ['https://app.example.com', 'http://localhost:5173'] })
+```
+
+**Request bodies over 1 MiB are refused** with 413 `too_large`. Raise it with
+`createPraxem({ maxBodyBytes })` if an action needs more, but files belong in uploads, not action
+input.
+
+**Calls before start are refused** with `unavailable`. An action called from the top of the module
+that creates the runtime used to crash inside the Redis driver. Move boot work into
+[`onStart`](/docs/hosts#work-at-boot).
+
+**The Vite plugin needs a function.** `praxem({ praxem: () => import('./server/praxem').then((m) =>
+m.praxem) })`. A runtime passed directly is refused on the first dev server restart, because it was
+built before the previous server closed it.
+
+**Two new error codes**, `too_large` (413) and `unavailable` (503, retryable). A `switch` over
+`ErrorCode` that checks it handles every case needs both.
+
+## 5. What you can remove
+
+None of these are required, but each replaces a workaround 0.1 needed.
+
+- **Stores that throw.** A store implements only the writes it supports; drop `update` and `delete`
+  that only throw. Calling a missing one no longer compiles. See
+  [Getting started](/docs/getting-started).
+- **`version` columns on records that never change.** A version was always optional; it matters
+  only for records that are updated. See [the client cache](/docs/client#versions).
+- **Re-checking input a route already vouched for.** Mark actions only server code may call
+  `exposure: 'server'`. See [Calling actions from server code](/docs/concepts#calling-actions-from-server-code).
+- **`isTx(tx) ? tx : db` inside actions.** The invocation's transaction is `ctx.tx`.
+- **`z.parse` on nested results.** Plugins that call each other share
+  [action contracts](/docs/concepts#plugins-that-call-each-other), typed by one declaration.
+- **A separate `const app` to type a caller.** `createCaller(praxem.runtime, principal)` infers the
+  app from the runtime.
+- **An Origin check of your own.** Praxem refuses cross-site actions, reads and sockets itself
+  (step 4); a check written in front of its routes can go.
+- **Your own transaction queue for SQLite.** Use [`serialTransactions`](/docs/storage#sqlite-and-other-single-writer-databases).
