@@ -1,0 +1,116 @@
+---
+title: Signing in
+description: Login, logout and who is asking, built from pieces Praxem already has.
+---
+
+Praxem has no login, logout or session store of its own, on purpose: who a person is belongs to
+your app and your identity provider. What Praxem needs is one answer per request, the principal,
+and it gives you the pieces to keep that answer honest when it changes.
+
+One name to keep apart: `Session` in `@praxem/core` is a live socket and the topics it watches. It
+is not a signed-in user, and nothing about it outlives the connection.
+
+## 1. Login and logout are routes
+
+Put them beside Praxem's routes, outside its `/api` prefix. They aren't actions: an app-wide rule
+that every caller must be signed in would refuse a login action too, and app guards take no
+exemptions.
+
+```ts
+// POST /auth/login
+const user = await verifyPassword(email, password)
+const sessionId = await sessions.create(user.id)
+return new Response(null, {
+  status: 204,
+  headers: { 'set-cookie': `sid=${sessionId}; HttpOnly; Secure; SameSite=Lax; Path=/` },
+})
+```
+
+## 2. Resolve the principal from the cookie
+
+The resolver runs on every HTTP request and once per socket connection. Widen `Principal` with what
+your rules need, such as the session id, so later checks can find the session again:
+
+```ts
+declare module '@praxem/core' {
+  interface Principal {
+    sessionId?: string
+  }
+}
+
+export const app = defineApp({
+  plugins,
+  principal: async (request) => {
+    const session = await sessions.find(cookie(request, 'sid'))
+    return session
+      ? { orgId: session.orgId, userId: session.userId, sessionId: session.id }
+      : { orgId: 'public' }
+  },
+})
+```
+
+Signed out is a principal without a `userId`, not an error: the resolver answers who is asking, and
+the guards decide what they may do.
+
+## 3. Refuse signed-out callers with a guard
+
+```ts
+import { errors } from '@praxem/core'
+
+const signedIn: Guard = ({ principal }) => {
+  if (!principal.userId) throw errors.unauthorized('Sign in first.')
+  return true
+}
+
+defineApp({ plugins, principal, guards: [signedIn] })
+```
+
+Throwing `unauthorized` answers 401, which a client can tell apart from "signed in, but not allowed"
+(403). Returning `false` would give the 403.
+
+## 4. Keep records private per person
+
+Guards decide who may call an action. Which records a caller may see is the resource's:
+
+```ts
+account: resource({
+  schema: AccountSchema,
+  canRead: (account, ctx) =>
+    account.visibility === 'shared' || account.ownerId === ctx.principal.userId,
+  // Changing the owner or visibility moves access for everyone in the org who
+  // could see it, so their open sockets are checked again.
+  grantsAccess: (account) => ({ orgId: account.orgId }),
+}),
+```
+
+`canRead` filters `list` and `resolve` results, and refuses a live subscription to a record it would
+hide, so a record can't be hidden over HTTP and still be watched over a socket. `grantsAccess` makes a
+write that changes who may see a record re-check the sockets it names; a viewer who lost access stops
+receiving it. Name everyone who might lose access, not only the owner.
+
+## 5. Logout ends open sockets too
+
+Deleting the session stops the next request. Sockets opened before it are already authorized, so ask
+them to check again:
+
+```ts
+// POST /auth/logout
+await sessions.delete(sessionId)
+await praxem.runtime.revalidateSessions({ userId })
+```
+
+and tell the socket host how to check:
+
+```ts
+attachNodeSockets(praxem, {
+  validateSession: async (principal) =>
+    principal.sessionId !== undefined && (await sessions.exists(principal.sessionId)),
+})
+```
+
+A socket whose session is gone is closed with 4401 after the client is told; the client reconnects
+and is resolved as whoever its cookie now says. `validateSession` also runs every minute
+(`revalidateEveryMs`), so a session that expires on its own is noticed without a logout.
+
+With cookies, keep the [Origin check](/docs/concepts#connecting-a-socket) at its default so another
+site's page can't act as the signed-in user.
