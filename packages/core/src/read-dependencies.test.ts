@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { announcements } from './announce'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
+import { createMemoryTransactionalOutbox } from './outbox'
 import type { Principal } from './context'
 import type { Guard } from './guard'
 import { createHttpHandler } from './http'
@@ -26,8 +27,21 @@ const projectEntries = (projectId: string) => `project:${projectId}:entries`
 const listers: Guard = ({ principal }) => principal.userId !== 'blocked'
 
 function build(
-  options: { dependsOn?: DependsOnDeclaration<undefined>; projection?: 'on-commit' } = {},
+  options: {
+    dependsOn?: DependsOnDeclaration<undefined>
+    projection?: 'on-commit'
+    transactional?: boolean
+  } = {},
 ) {
+  /** Released by the test, to hold `repriceInSteps` between its two writes. */
+  let paused = () => {}
+  const pause = new Promise<void>((resolve) => {
+    paused = resolve
+  })
+  let reachedPause = () => {}
+  const atPause = new Promise<void>((resolve) => {
+    reachedPause = resolve
+  })
   const rows: Entry[] = [{ id: 'e1', cents: 100, projectId: 'p1' }]
   const entries = resourceStore<typeof EntrySchema, Entry, void, Omit<Entry, 'id'>>(
     'entry',
@@ -94,6 +108,14 @@ function build(
           await ctx.store.entries.create({ cents, projectId: 'p1' })
         },
       }),
+      repriceInSteps: action({
+        execute: async (_input, ctx) => {
+          await ctx.store.entries.update('e1', { cents: 1 })
+          reachedPause()
+          await pause
+          await ctx.store.entries.create({ cents: 50, projectId: 'p1' })
+        },
+      }),
       repriceThenFail: action({
         execute: async (_input, ctx) => {
           await ctx.store.entries.update('e1', { cents: 1 })
@@ -110,11 +132,17 @@ function build(
     threads: createMemoryThreadStore(),
     log: silentSink,
     ...(options.projection ? { projection: options.projection } : {}),
+    ...(options.transactional
+      ? (() => {
+          const memory = createMemoryTransactionalOutbox()
+          return { outbox: memory.outbox, transactions: memory.transactions }
+        })()
+      : {}),
   })
   const heard: Array<{ topic: string; t: string }> = []
   const watch = (topic: string) =>
     backplane.subscribe(topic, (frame) => void heard.push({ topic, t: frame.t }))
-  return { runtime, heard, watch, ledger }
+  return { runtime, heard, watch, ledger, atPause, release: () => paused() }
 }
 
 describe('a read that declares what it depends on', () => {
@@ -221,13 +249,30 @@ describe('type changes', () => {
     expect(heard).toEqual([{ topic: 'changes/entry/org_a', t: 'type.changed' }])
   })
 
-  it('go out once per type also when each change is published as it lands', async () => {
-    const { runtime, heard, watch } = build({ projection: 'on-commit' })
+  it('go out once per type when changes land as they are made, into a transactional outbox', async () => {
+    const { runtime, heard, watch } = build({ projection: 'on-commit', transactional: true })
     await watch('changes/entry/org_a')
     await runtime.invoke('ledger.reprice', { cents: 5 }, { principal: alice })
     await runtime.drainProjections()
 
     expect(heard).toEqual([{ topic: 'changes/entry/org_a', t: 'type.changed' }])
+  })
+
+  it('go out again for a later write when an earlier one may already have been delivered', async () => {
+    const { runtime, heard, watch, atPause, release } = build({ projection: 'on-commit' })
+    await watch('changes/entry/org_a')
+    const running = runtime.invoke('ledger.repriceInSteps', undefined, { principal: alice })
+    await atPause
+    // Another request's drain, while this action is between its writes.
+    await runtime.drainProjections()
+    release()
+    await running
+    await runtime.drainProjections()
+
+    expect(heard).toEqual([
+      { topic: 'changes/entry/org_a', t: 'type.changed' },
+      { topic: 'changes/entry/org_a', t: 'type.changed' },
+    ])
   })
 
   it('go out when a write fails after changing records', async () => {

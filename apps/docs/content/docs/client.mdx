@@ -133,12 +133,14 @@ cause one more read after it, not one each.
 The client learns what a read depends on from its result, so it joins those topics after the first
 read, and a change in between would go unheard. When a join is acknowledged it reads once more. The
 same happens after a reconnect and after `client.reset()`, which rejoin. A read that fails keeps
-its last result and the error; one that has never succeeded joins nothing until it does, so call
-`refetch` to try again. Without a socket, the read runs again after this client's own writes.
+its last result and the error. One that has never succeeded joins nothing until it does: it reads
+again on reconnect, or call `refetch`. While the socket isn't open, the read runs again after this
+client's own writes, failed ones included.
 
 It is for read actions only. It calls again on every change, so a mutation passed to it is refused
 by the server before it runs. A custom `HttpTransport` must forward the `readOnly` call option as
-the `praxem-read-only: 1` header for that to hold. Outside React, `client.read(action, input)` returns a handle with
+the `praxem-read-only: 1` header for that to hold, and an API served cross-origin with an explicit
+`Access-Control-Allow-Headers` list must allow it. Outside React, `client.read(action, input)` returns a handle with
 `get`, `subscribe` and `refetch`; `refetch` does nothing while nothing is subscribed.
 
 ## Changing principal

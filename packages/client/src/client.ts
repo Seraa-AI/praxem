@@ -258,6 +258,7 @@ export class Client<A extends App<any>> {
         // Anything published while the socket was down never arrived. The first
         // open has nothing to have missed; every later one might.
         if (opened && options.refetchOnReconnect !== false) this.cache.invalidateAll()
+        if (opened) this.reads.reopened()
         opened = true
         // A fresh socket has no memberships; restore them from the last cursors.
         this.topicManager?.rejoinAll()
@@ -334,6 +335,7 @@ export class Client<A extends App<any>> {
       // than guessing, and reads again.
       if (error instanceof ActionCallError && error.invalidate && this.cache.epoch === epoch) {
         this.repair(error.invalidate)
+        this.rerunReadsAfterFailure(error.invalidate)
       }
       throw error
     }
@@ -893,11 +895,12 @@ export class Client<A extends App<any>> {
   }
 
   /**
-   * Without a socket, nothing announces this client's own writes to its live
-   * reads, so the response does. With one, the topics do, for every tab.
+   * Without an open socket, nothing announces this client's own writes to
+   * its live reads, so the response does. With one, the topics do, for every
+   * tab.
    */
   private rerunReadsAfter(changes: WireChange[] | undefined): void {
-    if (this.topicManager) return
+    if (this.options.realtime?.status === 'open') return
     for (const change of changes ?? []) {
       this.reads.changed(
         change.kind === 'collection'
@@ -905,6 +908,17 @@ export class Client<A extends App<any>> {
           : typeRoute(change.resource.type),
       )
     }
+  }
+
+  /** `rerunReadsAfter`, for a failed mutation's refs: its writes may have stayed. */
+  private rerunReadsAfterFailure(invalidate: NonNullable<WireError['invalidate']>): void {
+    this.rerunReadsAfter([
+      ...invalidate.resources.map((resource): WireChange => ({ kind: 'invalidated', resource })),
+      ...invalidate.collections.map((collection): WireChange => ({
+        kind: 'collection',
+        collection,
+      })),
+    ])
   }
 
   /** Route one server frame into the cache or a thread view. */

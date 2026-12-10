@@ -84,6 +84,17 @@ export class LiveReads {
     }
   }
 
+  /**
+   * The socket came back. A read that holds no topics, because its first read
+   * failed or it depends on nothing yet, gets no acknowledgement to re-read
+   * on, so it is read again here.
+   */
+  reopened(): void {
+    for (const entry of this.entries.values()) {
+      if (entry.joined.size === 0) void this.run(entry)
+    }
+  }
+
   /** Something a read may depend on changed: run each read that does. */
   changed(route: string): void {
     for (const entry of this.routes.get(route) ?? []) void this.run(entry)
@@ -147,6 +158,8 @@ export class LiveReads {
       // response's changes or a reset, become one read. Frames from the socket
       // arrive one task each; those merge only while a read is in flight.
       await Promise.resolve()
+      // Closed in that microtask, as React's StrictMode does: nobody to read for.
+      if (!this.isOpen(entry)) return
       do {
         entry.again = false
         await this.readOnce(entry)
@@ -193,6 +206,10 @@ export class LiveReads {
     }
     for (const [topic, route] of wanted) {
       if (entry.joined.has(topic)) continue
+      // Already joined by a list or another read: no acknowledgement will come
+      // for this read, and a change during its read may already have been
+      // delivered before it was routed here. Read once more.
+      if (topics?.topics.includes(topic)) entry.again = true
       // Routed even without a socket: this client's own writes still reach it.
       entry.joined.set(topic, { route, leave: topics?.join(topic) ?? (() => {}) })
       const routed = this.routes.get(route) ?? new Set()

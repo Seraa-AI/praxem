@@ -1497,8 +1497,11 @@ export class Runtime<A extends App<any> = App<any>> {
         // work, but cannot publish a stale attempt after another took over.
         // A nested call's writes reach the caller's hook: the change set is shared.
         if (projection === 'on-commit' && !claim && !joined) {
-          // Each change goes out as it lands, but a type's readers are told once.
-          const announced = new Set<string>()
+          // A type's readers are told once per invocation only when nothing is
+          // delivered before the commit. Otherwise a drain mid-action can send
+          // the first type change, a read re-runs on a half-done state, and a
+          // later write of that type must announce again or it is never heard.
+          const announced = this.options.outbox?.transactional ? new Set<string>() : undefined
           changeSet.onCommit((change) => {
             recorded.push(
               this.record([change], trace.invocationId, options.principal, tx, announced),

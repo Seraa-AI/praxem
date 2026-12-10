@@ -3,7 +3,7 @@ import type { ReadDependency } from '@praxem/core'
 import type { ClientFrame, ServerFrame } from '@praxem/protocol'
 import { createClient } from './client'
 import type { ReadHandle, ReadState } from './index'
-import { httpTransport } from './transport'
+import { ActionCallError, httpTransport } from './transport'
 import type { ActionResponse, HttpTransport, RealtimeStatus, RealtimeTransport } from './transport'
 
 const entryType: ReadDependency = { topic: 'changes/entry/org_a', type: 'entry' }
@@ -74,7 +74,7 @@ function setup(
     status = next
     for (const handler of statusHandlers) handler(next)
   }
-  return { client, http, sent, push, ready, hold, setStatus, calls: () => calls }
+  return { client, http, realtime, sent, push, ready, hold, setStatus, calls: () => calls }
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -311,6 +311,106 @@ describe('client.read', () => {
 
     expect(live.get()).toMatchObject({ data: 7, loading: false })
     expect(live.get().error).toBeInstanceOf(Error)
+  })
+
+  it('recovers on reconnect when its first read failed', async () => {
+    let fail = true
+    const harness = setup()
+    const http: HttpTransport = {
+      call: async () => {
+        if (fail) throw new Error('offline')
+        return { data: 9, depends: [entryType] }
+      },
+      discover: async () => ({ items: [] }),
+    }
+    const client = createClient({ http, realtime: harness.realtime })
+    // The first open is the connection itself; the one after the drop is a reconnect.
+    harness.setStatus('open')
+    const live = client.read('ledger.total', undefined)
+    live.subscribe(() => {})
+    await settle()
+    expect(live.get().error).toBeInstanceOf(Error)
+
+    fail = false
+    harness.setStatus('closed')
+    harness.setStatus('open')
+    await settle()
+
+    expect(live.get()).toMatchObject({ data: 9, error: undefined })
+  })
+
+  it('reads once more when a topic it needs was already joined by another read', async () => {
+    const harness = setup()
+    await mounted(harness)
+    const before = harness.calls()
+    const other = harness.client.read('ledger.total', { projectId: 'p2' })
+    other.subscribe(() => {})
+    await settle()
+
+    // No join is sent for a topic already held, so no acknowledgement will
+    // come: a change during its first read is caught by reading once more.
+    expect(harness.sent.filter((frame) => frame.t === 'topic.join')).toHaveLength(2)
+    expect(harness.calls() - before).toBe(2)
+  })
+
+  it('sends nothing for a read closed before it started, as StrictMode does', async () => {
+    const harness = setup()
+    const total = harness.client.read('ledger.total', { projectId: 'p1' })
+    total.subscribe(() => {})()
+    total.subscribe(() => {})
+    await settle()
+
+    expect(harness.calls()).toBe(1)
+  })
+
+  it('reads again after its own failed write when there is no socket', async () => {
+    let reads = 0
+    const http: HttpTransport = {
+      call: async (action) => {
+        if (action === 'ledger.add') {
+          // It wrote, then failed: the server says what may have stayed.
+          throw new ActionCallError('conflict', 'changed underneath', {
+            resources: [{ type: 'entry', id: 'e1' }],
+            collections: [],
+          })
+        }
+        reads += 1
+        return { data: reads, depends: [entryType] }
+      },
+      discover: async () => ({ items: [] }),
+    }
+    const client = createClient({ http })
+    const live = client.read('ledger.total', undefined)
+    live.subscribe(() => {})
+    await settle()
+    await expect(client.actions['ledger.add']?.({})).rejects.toThrow('changed underneath')
+    await settle()
+
+    expect(reads).toBe(2)
+  })
+
+  it('reads again after its own write while its socket is not open', async () => {
+    const harness = setup({ status: 'connecting' })
+    let total = 0
+    const http: HttpTransport = {
+      call: async (action) => {
+        if (action !== 'ledger.add') return { data: total, depends: [entryType] }
+        total += 5
+        return {
+          data: null,
+          changes: [{ kind: 'updated', resource: { type: 'entry', id: 'e1' }, data: {} }],
+        }
+      },
+      discover: async () => ({ items: [] }),
+    }
+    const client = createClient({ http, realtime: harness.realtime })
+    const live = client.read('ledger.total', undefined)
+    live.subscribe(() => {})
+    await settle()
+    await client.actions['ledger.add']?.({})
+    await settle()
+
+    expect(live.get().data).toBe(5)
   })
 })
 
