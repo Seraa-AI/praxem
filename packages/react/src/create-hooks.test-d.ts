@@ -5,6 +5,7 @@
 import { defineAction, defineApp, definePlugin, defineResource } from '@praxem/core'
 import { z } from 'zod'
 import { createPraxemHooks } from './create-hooks'
+import { useAction as useAppAction } from './hooks'
 
 const Note = z.object({ id: z.string(), title: z.string() })
 
@@ -20,11 +21,12 @@ const notes = definePlugin({
       execute: () => ({ items: [] }),
     }),
     get: defineAction({ effect: 'read', output: Note, execute: () => ({ id: '1', title: '' }) }),
+    import: defineAction({ exposure: 'server', execute: () => undefined }),
   },
 })
 const app = defineApp({ plugins: [notes] })
 
-const { useCollection, useResourceState } = createPraxemHooks<typeof app>()
+const { useAction, useCan, useCollection, useResourceState } = createPraxemHooks<typeof app>()
 
 export function Probe() {
   const list = useCollection('notes', { action: 'notes.list' })
@@ -55,4 +57,14 @@ export function ResourceStates() {
   // @ts-expect-error not a resource this app declares
   useResourceState({ type: 'nope', id: '1' })
   return [title, flags, failure]
+}
+
+export function ServerOnly() {
+  // @ts-expect-error a server-only action isn't offered to a client
+  useAction('notes.import')
+  // @ts-expect-error nor can a client ask whether it may call it
+  useCan('notes.import')
+  // @ts-expect-error nor does the hook exported on its own
+  useAppAction<typeof app, 'notes.import'>('notes.import')
+  return useAction('notes.list')
 }

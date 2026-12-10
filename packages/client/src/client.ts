@@ -6,6 +6,7 @@ import type {
   ActionInputOf,
   ActionOutputOf,
   App,
+  ClientActionsOf,
   PartRecord,
   ResourceEntity,
   StandardSchemaV1,
@@ -40,7 +41,7 @@ import {
 } from './transport'
 
 type AppTypes<A> = A extends App<any> ? A['_types'] : never
-type ActionsOf<A> = AppTypes<A>['actions']
+type ActionsOf<A> = ClientActionsOf<A>
 type ResourcesOf<A> = AppTypes<A>['resources']
 
 /**
