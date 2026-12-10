@@ -81,7 +81,7 @@ function setup() {
     }
   }
 
-  return { records, viaHandler, viaHostRoute }
+  return { records, handle, viaHandler, viaHostRoute }
 }
 
 async function snapshot(response: Response) {
@@ -144,5 +144,32 @@ describe('errorResponse', () => {
     expect(response.status).toBe(500)
     expect(await response.text()).not.toContain('secret')
     expect(records).toMatchObject([{ level: 'error', event: 'http.unhandled' }])
+  })
+})
+
+describe("the handler's own refusals", () => {
+  it('say whether to retry, as a thrown error does', async () => {
+    const { handle } = setup()
+    const crossSite = await handle(
+      new Request('http://app.test/api/actions/files.register', {
+        method: 'POST',
+        headers: { origin: 'https://evil.test', host: 'app.test' },
+        body: '{}',
+      }),
+    )
+    const unknown = await handle(new Request('http://app.test/api/nowhere', { method: 'POST' }))
+
+    expect(crossSite.status).toBe(403)
+    expect(await crossSite.json()).toEqual({
+      error: {
+        code: 'forbidden',
+        message: 'Requests from this origin are not allowed.',
+        retryable: false,
+      },
+    })
+    expect(unknown.status).toBe(404)
+    expect(await unknown.json()).toEqual({
+      error: { code: 'not_found', message: 'No route for /nowhere', retryable: false },
+    })
   })
 })

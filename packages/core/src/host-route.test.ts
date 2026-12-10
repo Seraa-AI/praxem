@@ -21,19 +21,22 @@ afterEach(async () => {
   await Promise.all(running.splice(0).map((praxem) => praxem.close()))
 })
 
-async function setup() {
+async function setup(deployment: { allowedOrigins?: string[] } = {}) {
   const records: LogRecord[] = []
   const reported: unknown[] = []
   const praxem = createPraxem({
     app: defineApp({ plugins: [statements] }),
     singleton: false,
     log: (record) => records.push(record),
-    principal: (request) => {
+    principal: async (request) => {
+      // Reads the body, as a resolver checking a webhook's signature does.
+      if (request.headers.has('x-signed-body')) await request.clone().text()
       const userId = request.headers.get('x-user')
       if (!userId) throw errors.unauthorized('Sign in first.')
       return { orgId: 'org_1', userId }
     },
     onError: (error) => reported.push(error),
+    ...deployment,
   })
   running.push(praxem)
   await praxem.start()
@@ -137,6 +140,45 @@ describe('praxem.route', () => {
     expect(ran()).toBe(0)
   })
 
+  it('leaves a cross-site write out of onError, as the handler does', async () => {
+    const { upload, reported } = await setup()
+    await upload(
+      new Request('http://app.test/upload', {
+        method: 'POST',
+        headers: { ...signedIn, origin: 'https://evil.test', host: 'app.test' },
+        body: form(10),
+      }),
+    )
+
+    expect(reported).toEqual([])
+  })
+
+  it('accepts a write from an origin the deployment allows', async () => {
+    const { upload } = await setup({ allowedOrigins: ['https://app.example'] })
+    const response = await upload(
+      new Request('http://api.example/upload', {
+        method: 'POST',
+        headers: { ...signedIn, origin: 'https://app.example', host: 'api.example' },
+        body: form(10),
+      }),
+    )
+
+    expect(response.status).toBe(201)
+  })
+
+  it('lets the principal resolver read the body', async () => {
+    const { upload } = await setup()
+    const response = await upload(
+      new Request('http://app.test/upload', {
+        method: 'POST',
+        headers: { ...signedIn, 'x-signed-body': '1' },
+        body: form(10),
+      }),
+    )
+
+    expect(response.status).toBe(201)
+  })
+
   it('accepts a same-origin write from a Request with no Host header, as the handler does', async () => {
     const { upload } = await setup()
     const response = await upload(
@@ -162,6 +204,26 @@ describe('praxem.route', () => {
 
     expect(response.status).toBe(413)
     expect(ran()).toBe(0)
+  })
+
+  it('reads no limit into a GET, which has no body', async () => {
+    const { praxem } = await setup()
+    const download = praxem.route(() => new Response('ok'), { maxBodyBytes: 10 })
+    const response = await download(
+      new Request('http://app.test/download', {
+        headers: { ...signedIn, 'content-length': '999' },
+      }),
+    )
+
+    expect(response.status).toBe(200)
+  })
+
+  it('refuses a limit that is not a number, which would turn it off', async () => {
+    const { praxem } = await setup()
+
+    expect(() => praxem.route(() => new Response(), { maxBodyBytes: Number(undefined) })).toThrow(
+      'maxBodyBytes must be zero or more.',
+    )
   })
 
   it('cuts off a chunked body past the limit while the handler reads it', async () => {
@@ -210,34 +272,5 @@ describe('praxem.route', () => {
     expect(await response.text()).not.toContain('hunter2')
     expect(reported).toHaveLength(1)
     expect(records.map((record) => record.event)).toContain('http.unhandled')
-  })
-})
-
-describe("the handler's own refusals", () => {
-  it('say whether to retry, as a thrown error does', async () => {
-    const { praxem } = await setup()
-    const crossSite = await praxem.handler(
-      new Request('http://app.test/api/actions/statements.register', {
-        method: 'POST',
-        headers: { origin: 'https://evil.test', host: 'app.test' },
-        body: '{}',
-      }),
-    )
-    const unknown = await praxem.handler(
-      new Request('http://app.test/api/nowhere', { method: 'POST', headers: signedIn }),
-    )
-
-    expect(crossSite.status).toBe(403)
-    expect(await crossSite.json()).toEqual({
-      error: {
-        code: 'forbidden',
-        message: 'Requests from this origin are not allowed.',
-        retryable: false,
-      },
-    })
-    expect(unknown.status).toBe(404)
-    expect(await unknown.json()).toEqual({
-      error: { code: 'not_found', message: 'No route for /nowhere', retryable: false },
-    })
   })
 })

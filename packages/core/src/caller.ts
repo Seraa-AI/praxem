@@ -93,19 +93,25 @@ export function createCaller<A>(
   principal: Principal,
   options: CallerOptions = {},
 ): Caller<A> {
-  return callerOf<A>(runtime, principal, options)
+  return buildCaller<A>(runtime, principal, options)
 }
 
 /**
- * `createCaller` for code generic over the app, such as `praxem.route`, where
- * TypeScript can't yet resolve the app from the runtime's type. Not exported
- * from the package: everywhere else the runtime says what the app is.
+ * `createCaller` for code generic over the app, such as `praxem.route`. There
+ * `A` is still a type parameter, so the conditional in `createCaller`'s runtime
+ * type can't resolve; this takes the app straight from `Runtime<A>`. Not
+ * exported from the package: everywhere else the runtime's type is concrete.
  */
-export function callerOf<A>(
-  runtime: Runtime,
+export function callerFor<A extends App<any>>(
+  runtime: Runtime<A>,
   principal: Principal,
   options: CallerOptions = {},
 ): Caller<A> {
+  return buildCaller<A>(runtime, principal, options)
+}
+
+/** Both of the above. Its `runtime` says nothing about `A`, so it stays private. */
+function buildCaller<A>(runtime: Runtime, principal: Principal, options: CallerOptions): Caller<A> {
   const surface = options.surface ?? 'ui'
   const call = async (actionId: string, input: unknown, callOptions: CallOptions = {}) => {
     const { output } = await runtime.invoke(actionId, input, {

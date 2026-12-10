@@ -80,7 +80,7 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
   const prefix = options.prefix ?? '/api'
   const resolvePrincipal = options.principal ?? (() => ({ orgId: 'default' }))
   const maxInFlight = options.maxInFlight ?? DEFAULT_MAX_IN_FLIGHT
-  const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
+  const maxBodyBytes = bodyLimitOf(options)
   let inFlight = 0
 
   return async function handle(request: Request): Promise<Response> {
@@ -107,8 +107,7 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
     const url = new URL(request.url)
     const path = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : url.pathname
 
-    // GETs read only the manifest.
-    if (!sentFromAllowedOrigin(request, options.allowedOrigins)) {
+    if (crossSiteWrite(request, options.allowedOrigins)) {
       return errorResponse(crossOrigin(), runtime.log)
     }
 
@@ -218,12 +217,12 @@ export function errorResponse(error: unknown, log: Logger): Response {
 }
 
 /**
- * Whether a request that writes may run as whoever its cookies name. A page on
- * another site must not be able to send one; a GET or HEAD only reads.
+ * Whether a request would run, as whoever its cookies name, on behalf of a page
+ * on another site. Only a write can: a GET or HEAD reads, so it never is one.
  */
-function sentFromAllowedOrigin(request: Request, allowed: AllowedOrigins | undefined): boolean {
-  if (request.method === 'GET' || request.method === 'HEAD') return true
-  return originAllowed(
+function crossSiteWrite(request: Request, allowed: AllowedOrigins | undefined): boolean {
+  if (request.method === 'GET' || request.method === 'HEAD') return false
+  return !originAllowed(
     {
       origin: request.headers.get('origin'),
       // A Request built in code, as a test builds one, has no Host header.
@@ -239,58 +238,73 @@ const crossOrigin = () =>
 const bodyTooLarge = (maxBytes: number) =>
   new RuntimeError('too_large', `Request body exceeds ${maxBytes} bytes`)
 
-/** What a host route gets besides the request: who is calling. */
-export interface HostRouteOptions {
-  principal: (request: Request) => Principal | Promise<Principal>
-  onError?: HttpHandlerOptions['onError']
-  allowedOrigins?: AllowedOrigins
-  /** The largest body the route may read. */
-  maxBodyBytes: number
+/**
+ * `maxBodyBytes`, defaulted and checked. A limit read from an unset variable
+ * is NaN, and every comparison with NaN is false, so it would turn the limit off.
+ */
+function bodyLimitOf(options: { maxBodyBytes?: number }): number {
+  const limit = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
+  if (!(limit >= 0)) throw new Error('maxBodyBytes must be zero or more.')
+  return limit
 }
 
 /**
- * A route the host writes, held to the rules Praxem's own routes keep: the
- * origin check, a body ceiling counted while the body is read, the principal
- * resolved before the handler runs, and failures reported to `onError` and
- * answered by `errorResponse`. `praxem.route` is this with the deployment's
- * options filled in.
+ * A route the host writes, kept to four of the rules Praxem's own routes keep:
+ * a write from another site is refused, the principal is resolved before the
+ * handler runs, the body is cut off past `maxBodyBytes`, and a failure is
+ * reported to `onError` and answered by `errorResponse`. It is not counted
+ * toward `maxInFlight`. `praxem.route` is this with the deployment's options.
  */
 export function hostRoute(
   runtime: Runtime,
-  options: HostRouteOptions,
+  options: HttpHandlerOptions,
   handler: (request: Request, principal: Principal) => Response | Promise<Response>,
 ): (input: RouteInput) => Promise<Response> {
+  const resolvePrincipal = options.principal ?? (() => ({ orgId: 'default' }))
+  const maxBodyBytes = bodyLimitOf(options)
+
   return async (input) => {
-    const request = input instanceof Request ? input : input.request
-    const limited = limitBody(request, options.maxBodyBytes)
+    const request = requestOf(input)
+    // Answered before anything is reported, as the handler answers it.
+    if (crossSiteWrite(request, options.allowedOrigins)) {
+      return errorResponse(crossOrigin(), runtime.log)
+    }
+    let body: CountedBody | undefined
     try {
-      if (!sentFromAllowedOrigin(request, options.allowedOrigins)) throw crossOrigin()
-      if (limited.declaredTooLarge) throw bodyTooLarge(options.maxBodyBytes)
-      return await handler(limited.request, await options.principal(request))
+      if (declaresTooMany(request, maxBodyBytes)) throw bodyTooLarge(maxBodyBytes)
+      // Before the body is wrapped, so a resolver that reads it still can.
+      const principal = await resolvePrincipal(request)
+      body = countBody(request, maxBodyBytes)
+      return await handler(body.request, principal)
     } catch (thrown) {
-      // Whatever read the body failed in its own words, `formData()` with a
-      // TypeError; the reason it failed is that the body was cut off here.
-      const error = limited.exceeded() ? bodyTooLarge(options.maxBodyBytes) : thrown
+      // A reader of a cut-off body fails in its own words: `formData()` with a
+      // TypeError, or the handler with its own error. The reason is the limit.
+      const error = body?.exceeded() ? bodyTooLarge(maxBodyBytes) : thrown
       options.onError?.(error, {})
       return errorResponse(error, runtime.log)
     }
   }
 }
 
+/** Whether `Content-Length` declares more than `maxBytes`: an honest oversized request, refused unread. */
+function declaresTooMany(request: Request, maxBytes: number): boolean {
+  return request.body !== null && Number(request.headers.get('content-length')) > maxBytes
+}
+
+interface CountedBody {
+  request: Request
+  /** Whether more than the limit arrived, which errored the body. */
+  exceeded: () => boolean
+}
+
 /**
- * The request with its body cut off past `maxBytes`. `Content-Length` refuses
- * an honest oversized request before anything is read; counting refuses a
- * chunked one, or one whose header lied, once it passes the limit.
+ * The request with a body that errors once more than `maxBytes` arrive. For a
+ * chunked request, or one whose `Content-Length` lied, which `declaresTooMany`
+ * can't catch.
  */
-function limitBody(
-  request: Request,
-  maxBytes: number,
-): { request: Request; declaredTooLarge: boolean; exceeded: () => boolean } {
-  const declaredTooLarge = Number(request.headers.get('content-length')) > maxBytes
+function countBody(request: Request, maxBytes: number): CountedBody {
   let exceeded = false
-  if (!request.body || declaredTooLarge) {
-    return { request, declaredTooLarge, exceeded: () => exceeded }
-  }
+  if (!request.body) return { request, exceeded: () => exceeded }
   let size = 0
   const counted = request.body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
@@ -305,9 +319,17 @@ function limitBody(
       },
     }),
   )
-  // `duplex` is required by Node for a streamed body, and missing from the DOM types.
-  const init: RequestInit & { duplex: 'half' } = { body: counted, duplex: 'half' }
-  return { request: new Request(request, init), declaredTooLarge, exceeded: () => exceeded }
+  // Built from its parts, not `new Request(request, …)`: a host's own request
+  // class, such as srvx's, isn't one undici can copy. `duplex` is required by
+  // Node for a streamed body, and missing from the DOM types.
+  const init: RequestInit & { duplex: 'half' } = {
+    method: request.method,
+    headers: request.headers,
+    signal: request.signal,
+    body: counted,
+    duplex: 'half',
+  }
+  return { request: new Request(request.url, init), exceeded: () => exceeded }
 }
 
 /** Resource changes in wire form; collection invalidations keep their name. */
@@ -350,37 +372,15 @@ async function readJson(request: Request, maxBytes: number): Promise<unknown> {
   }
 }
 
-/**
- * The body as text, refusing past `maxBytes`. `Content-Length` refuses an
- * honest oversized request without reading it; counting while reading refuses
- * a chunked one, or one whose header lied, as soon as it passes the limit.
- */
+/** The body as text, refusing past `maxBytes`. */
 async function readText(request: Request, maxBytes: number): Promise<string> {
-  const tooLarge = () => bodyTooLarge(maxBytes)
-  const declared = Number(request.headers.get('content-length'))
-  if (declared > maxBytes) throw tooLarge()
-  if (!request.body) return ''
-
-  const reader = request.body.getReader()
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > maxBytes) {
-      await reader.cancel()
-      throw tooLarge()
-    }
-    chunks.push(value)
+  if (declaresTooMany(request, maxBytes)) throw bodyTooLarge(maxBytes)
+  const body = countBody(request, maxBytes)
+  try {
+    return await body.request.text()
+  } catch (error) {
+    throw body.exceeded() ? bodyTooLarge(maxBytes) : error
   }
-  const body = new Uint8Array(size)
-  let offset = 0
-  for (const chunk of chunks) {
-    body.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return new TextDecoder().decode(body)
 }
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -427,7 +427,11 @@ export function createRouteHandlers(
   options: HttpHandlerOptions = {},
 ): RouteHandlers {
   const handler = createHttpHandler(runtime, options)
-  const dispatch = (input: RouteInput) => handler(input instanceof Request ? input : input.request)
+  const dispatch = (input: RouteInput) => handler(requestOf(input))
 
   return { GET: dispatch, POST: dispatch, handler }
+}
+
+function requestOf(input: RouteInput): Request {
+  return input instanceof Request ? input : input.request
 }
