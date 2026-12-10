@@ -9,8 +9,10 @@ import {
   pendingExtensionValidation,
 } from './extension'
 import type { ExtensionHost } from './extension'
-import { createRouteHandlers } from './http'
-import type { HttpHandlerOptions, RouteHandlers } from './http'
+import { callerFor } from './caller'
+import type { Caller } from './caller'
+import { createRouteHandlers, hostRoute } from './http'
+import type { HttpHandlerOptions, RouteHandlers, RouteInput } from './http'
 import { createMemoryIdempotencyStore } from './idempotency'
 import type { IdempotencyStore } from './idempotency'
 import type { JobConsumer, Runner } from './jobs'
@@ -175,6 +177,27 @@ export interface Praxem<A extends App<any> = App<any>> {
   principal(request: Request): Promise<Principal>
   /** The deployment's `allowedOrigins`, for hosts that check a socket upgrade themselves. */
   readonly allowedOrigins: AllowedOrigins | undefined
+  /**
+   * A route of the host's own, such as one that takes an upload. A write from
+   * another site is refused, the body is cut off past `maxBodyBytes` (counted
+   * as it's read), the handler gets a `caller` acting as the request's
+   * principal, and anything it throws reaches `onError` and is answered the
+   * way Praxem answers it (see `errorResponse`).
+   *
+   * ```ts
+   * export const POST = praxem.route(async (request, caller) => {
+   *   const stored = await storeUpload(request) // the bytes go to your storage
+   *   const record = await caller.actions.files.register({ key: stored.key, size: stored.size })
+   *   return Response.json(record, { status: 201 })
+   * }, { maxBodyBytes: 10 * 1024 * 1024 })
+   * ```
+   *
+   * `maxBodyBytes` defaults to the deployment's, which is sized for JSON input.
+   */
+  route(
+    handler: (request: Request, caller: Caller<A>) => Response | Promise<Response>,
+    options?: { maxBodyBytes?: number },
+  ): (input: RouteInput) => Promise<Response>
   /**
    * This runtime's logger, for the entry point that opened it.
    *
@@ -441,14 +464,15 @@ export function createPraxem<A extends App<any>>(options: PraxemOptions<A>): Pra
 
   const principal = resolvePrincipal ?? (() => ({ orgId: 'default' }))
 
-  const routes = createRouteHandlers(runtime, {
+  const http: HttpHandlerOptions = {
     principal,
     prefix: options.prefix ?? '/api',
     ...spreadIf('onError', options.onError),
     ...spreadIf('maxInFlight', options.maxInFlight),
     ...spreadIf('allowedOrigins', options.allowedOrigins),
     ...spreadIf('maxBodyBytes', options.maxBodyBytes),
-  })
+  }
+  const routes = createRouteHandlers(runtime, http)
 
   const lifecycle = new Lifecycle()
 
@@ -751,6 +775,12 @@ export function createPraxem<A extends App<any>>(options: PraxemOptions<A>): Pra
     handler: routes.handler,
     principal: async (request) => principal(request),
     allowedOrigins: options.allowedOrigins,
+    route: (handler, routeOptions = {}) =>
+      hostRoute(
+        runtime,
+        { ...http, ...spreadIf('maxBodyBytes', routeOptions.maxBodyBytes) },
+        (request, principal) => handler(request, callerFor(runtime, principal)),
+      ),
     log,
     async mount(host, mountOptions = {}) {
       const processHost = globalThis as {

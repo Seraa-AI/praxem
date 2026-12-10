@@ -173,3 +173,67 @@ server.listen(3000)
 `praxem.handler` is `(request: Request) => Promise<Response>`, and `praxem.routes` has `GET` and `POST`
 of the same shape, so Hono, Next.js route handlers, Bun and Deno serve HTTP with no adapter. The
 socket needs a host that can hand over an upgrade; on Node, use `attachNodeSockets`.
+
+## Uploads and other routes of your own
+
+Action input is JSON, so a file doesn't go to an action. The bytes go wherever your app keeps files,
+through a route of yours or an uploader such as Uppy, and the action gets what describes them: a
+key, a name, a size, a hash. Jobs, threads and agents then see the same input a person's call sent,
+and an agent never has to produce bytes.
+
+`praxem.route` turns a handler into a route that keeps the rules Praxem's own routes keep. It
+refuses a request from another site (anything but a GET or HEAD), resolves who is calling before your
+handler runs, cuts the body off past `maxBodyBytes` (counted as it's read, so a chunked upload can't
+get around it), and hands your handler a `caller` acting as whoever is calling:
+
+```ts
+// src/routes/upload.ts
+import { errors } from '@praxem/core'
+import { praxem } from '../server/praxem'
+
+export const POST = praxem.route(
+  async (request, caller) => {
+    const form = await request.formData().catch(() => {
+      throw errors.badRequest('Send the statement as multipart/form-data.')
+    })
+    const file = form.get('file')
+    if (!(file instanceof File)) throw errors.badRequest('Send a "file" field.')
+
+    const stored = await files.put(file) // your storage: a disk, S3, R2
+    const record = await caller.actions.statements.register({
+      key: stored.key,
+      name: file.name,
+      size: file.size,
+    })
+    return Response.json(record, { status: 201 })
+  },
+  { maxBodyBytes: 10 * 1024 * 1024 },
+)
+```
+
+The default `maxBodyBytes` is the deployment's, which is sized for JSON input, so an upload route
+names its own. The route takes a `Request` or the `{ request }` TanStack Start passes, like
+`praxem.routes`. It isn't counted toward `maxInFlight`.
+
+If the action refuses, the bytes stay in storage. Don't delete them in a `catch`: a refusal can come
+after the record was saved (with no transaction runner, or when a commit's answer is lost), and the
+record would point at nothing. Sweep instead, deleting stored objects that no record names once
+they're old enough that no upload can still be registering them.
+
+To test the limit, send the oversized body as a stream. Node's `FormData` body throws an uncaught
+error when a reader stops early, which a body arriving over the network doesn't.
+
+Whatever the handler throws is answered the way Praxem's own routes answer it: the status for the
+error's code, the same `{ error }` body, and `Retry-After` when the refusal says how long to wait.
+It reaches `onError` too. An error that isn't a `RuntimeError` is logged and answered with a generic
+500, so a storage driver's message never reaches the browser. A host that serves routes without
+`createPraxem` builds the same response with `errorResponse(error, log)`.
+
+The call goes through the same guards, validation and transaction as one from the browser. Mark an
+action only this route calls `exposure: 'server'`, and it can trust the key and size, since no
+browser can send them. See [Calling actions from server code](/docs/concepts#calling-actions-from-server-code).
+
+When the browser uploads straight to storage, for example Uppy to S3 with a presigned URL, there's
+no route of yours in between: the client calls an ordinary action with the key once the upload
+finishes. That action can't trust what it's sent, so it checks that the key exists and belongs to
+the caller before recording it.
