@@ -264,6 +264,11 @@ at `definePlugin`. A contract no plugin implements answers `not_found`, and a se
 declared with the same id is refused. A contract is not permission: the call goes through the same
 guards, validation, middleware and transaction as any other.
 
+Plugins that call each other can loop by mistake: A calls B, which calls A again. Nested calls stop
+at 32 deep (`createPraxem({ maxInvokeDepth })` to change it) with an error naming the actions in the
+loop, rather than running until memory runs out. An action can see which actions led to it in
+`ctx.trace.callers`.
+
 ## Connecting a socket
 
 A socket's first frame is `hello`, carrying the protocol version and, optionally, a credential. The

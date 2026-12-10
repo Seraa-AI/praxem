@@ -52,6 +52,11 @@ export interface TraceMeta {
   traceId: string
   invocationId: string
   parentInvocationId?: string
+  /**
+   * The actions that led here through `ctx.invoke`, outermost first. Absent for
+   * a call from outside. Bounded by `RuntimeOptions.maxInvokeDepth`.
+   */
+  callers?: readonly string[]
   threadId?: string
   messageId?: string
   callId?: string

@@ -200,6 +200,7 @@ export type { Backplane, BackplaneMessage, ControlMessage, Subscription } from '
 // Runtime and hosts (brief §11, §12, §15)
 export {
   DEFAULT_INVOCATION_LEASE_MS,
+  DEFAULT_MAX_INVOKE_DEPTH,
   Runtime,
   RuntimeError,
   createRuntime,

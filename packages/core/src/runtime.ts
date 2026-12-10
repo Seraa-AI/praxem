@@ -189,6 +189,16 @@ export const errors = {
  */
 export const DEFAULT_INVOCATION_LEASE_MS = 10_000
 
+/**
+ * How many `ctx.invoke` calls may be nested inside one another.
+ *
+ * Plugins that call each other through contracts form cycles by design, so a
+ * mistake (A calls B calls A) would otherwise recurse until the stack or the
+ * transaction gave out. Real chains are a handful deep; 32 leaves room for
+ * recursion over a tree while still failing within milliseconds.
+ */
+export const DEFAULT_MAX_INVOKE_DEPTH = 32
+
 export interface RuntimeOptions<A extends App<any> = App<any>> {
   /** How long a thread's turn lease survives without a heartbeat. Defaults to 15 s. */
   turnLeaseMs?: number
@@ -262,6 +272,8 @@ export interface RuntimeOptions<A extends App<any> = App<any>> {
    * `DEFAULT_INVOCATION_LEASE_MS`, which explains the number.
    */
   invocationLeaseMs?: number
+  /** How deep `ctx.invoke` calls may nest. Defaults to `DEFAULT_MAX_INVOKE_DEPTH`. */
+  maxInvokeDepth?: number
   /**
    * Where scheduled work goes. Without one, `ctx.schedule` throws rather than
    * dropping the job — a queue that silently discards is worse than no queue.
@@ -2241,6 +2253,20 @@ export class Runtime<A extends App<any> = App<any>> {
       ) => {
         const actionId = this.resolveActionId(actionOrId, 'invoke')
 
+        const callers = [
+          ...(call.trace.callers ?? []),
+          ...(call.actionId === undefined ? [] : [call.actionId]),
+        ]
+        const maxDepth = this.options.maxInvokeDepth ?? DEFAULT_MAX_INVOKE_DEPTH
+        if (callers.length >= maxDepth) {
+          throw new RuntimeError(
+            'internal',
+            `Cannot invoke "${actionId}": calls are nested ${callers.length} deep, past the limit ` +
+              `of ${maxDepth}, which usually means actions calling each other in a loop. ` +
+              `The most recent callers: ${[...callers.slice(-8), actionId].join(' → ')}.`,
+          )
+        }
+
         const nested = {
           principal: call.principal,
           surface: call.surface,
@@ -2248,6 +2274,7 @@ export class Runtime<A extends App<any> = App<any>> {
           trace: {
             traceId: call.trace.traceId,
             parentInvocationId: call.trace.invocationId,
+            callers,
           },
         }
 

@@ -125,6 +125,7 @@ export interface PraxemOptions<A extends App<any> = App<any>> {
   newId?: RuntimeOptions['newId']
   newTraceId?: RuntimeOptions['newTraceId']
   invocationLeaseMs?: RuntimeOptions['invocationLeaseMs']
+  maxInvokeDepth?: RuntimeOptions['maxInvokeDepth']
   maxQueuedTurns?: ThreadRuntimeOptions['maxQueuedTurns']
   /** Durable cancellation reconciliation interval. Defaults to one second. */
   cancellationPollMs?: ThreadRuntimeOptions['cancellationPollMs']
@@ -435,6 +436,7 @@ export function createPraxem<A extends App<any>>(options: PraxemOptions<A>): Pra
     ...spreadIf('newId', options.newId),
     ...spreadIf('newTraceId', options.newTraceId),
     ...spreadIf('invocationLeaseMs', options.invocationLeaseMs),
+    ...spreadIf('maxInvokeDepth', options.maxInvokeDepth),
   })
 
   const principal = resolvePrincipal ?? (() => ({ orgId: 'default' }))
