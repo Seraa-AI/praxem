@@ -33,6 +33,7 @@ import {
   emptyThreadState,
   type ThreadState,
 } from './thread-state'
+import { collectionRoute, LiveReads, typeRoute, type ReadHandle } from './reads'
 import {
   TopicManager,
   type HttpTransport,
@@ -234,6 +235,7 @@ export class Client<A extends App<any>> {
   >()
 
   private readonly collectionReads = new Map<string, Promise<void>>()
+  private readonly reads: LiveReads
 
   constructor(private readonly options: ClientOptions) {
     this.topics = options.topics ?? defaultTopicScheme
@@ -254,12 +256,24 @@ export class Client<A extends App<any>> {
         if (status !== 'open') return
         // Anything published while the socket was down never arrived. The first
         // open has nothing to have missed; every later one might.
-        if (opened && options.refetchOnReconnect !== false) this.cache.invalidateAll()
+        if (opened && options.refetchOnReconnect !== false) {
+          this.cache.invalidateAll()
+          this.reads.rerunAll()
+        }
         opened = true
         // A fresh socket has no memberships; restore them from the last cursors.
         this.topicManager?.rejoinAll()
       })
     }
+    this.reads = new LiveReads({
+      call: (actionId, input) => this.options.http.call(actionId, input),
+      apply: (response) => {
+        this.applyChanges(response.changes)
+        this.applyResources(response.resources)
+      },
+      epoch: () => this.cache.epoch,
+      topics: this.topicManager,
+    })
   }
 
   /**
@@ -643,6 +657,27 @@ export class Client<A extends App<any>> {
   }
 
   /**
+   * A read action's result, read again whenever something it declared in
+   * `dependsOn` changes, for as long as anyone is subscribed: a total, a
+   * balance, a list of alerts, which no record's topic would reach.
+   *
+   * ```ts
+   * const totals = client.read('ledger.projectTotal', { projectId })
+   * const stop = totals.subscribe(({ data }) => render(data))
+   * ```
+   *
+   * Subscribers to the same action and input share one read. A burst of
+   * changes costs at most two reads: the one in flight, and one after it.
+   */
+  read<Id extends keyof ActionsOf<A> & string>(
+    actionId: Id,
+    input: ActionInputOf<ActionsOf<A>[Id]>,
+  ): ReadHandle<ActionOutputOf<ActionsOf<A>[Id]>>
+  read(actionId: string, input: unknown): ReadHandle<unknown> {
+    return this.reads.handle(actionId, input)
+  }
+
+  /**
    * Forget everything this client knows, for a change of principal.
    *
    * Signing out or switching organization must not leave the previous
@@ -663,6 +698,7 @@ export class Client<A extends App<any>> {
     for (const listener of [...this.manifestListeners]) listener()
     this.cache.reset()
     this.collectionReads.clear()
+    this.reads.reset()
     this.topicManager?.forgetCursors()
     const threadIds = [...this.threads.keys()]
     this.threads.clear()
@@ -870,9 +906,14 @@ export class Client<A extends App<any>> {
         break
       case 'collection.invalidated':
         this.cache.invalidateCollection(frame.collection)
+        if (frame.key === undefined) this.reads.changed(collectionRoute(frame.collection))
         break
       case 'collection.changed':
         this.cache.mergeCollection(frame.collection, frame.added ?? [], frame.removed ?? [])
+        if (frame.key === undefined) this.reads.changed(collectionRoute(frame.collection))
+        break
+      case 'type.changed':
+        this.reads.changed(typeRoute(frame.type))
         break
       case 'thread.event': {
         this.inOrder(frame.threadId, () =>

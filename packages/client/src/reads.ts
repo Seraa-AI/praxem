@@ -62,19 +62,17 @@ export class LiveReads {
 
   constructor(private readonly options: LiveReadsOptions) {}
 
-  handle<T>(actionId: string, input: unknown): ReadHandle<T> {
+  /** Untyped: `Client.read` types it by the app, as `caller.actions` is typed. */
+  handle(actionId: string, input: unknown): ReadHandle<unknown> {
     const key = `${actionId}\u0000${JSON.stringify(input ?? null)}`
-    // Typed by the caller, which knows the action's output; held untyped here.
-    const typed = (state: ReadState<unknown>): ReadState<T> => state as ReadState<T>
     return {
-      get: () => typed(this.entries.get(key)?.state ?? LOADING),
+      get: () => this.entries.get(key)?.state ?? LOADING,
       subscribe: (listener) => {
         const entry = this.entries.get(key) ?? this.open(key, actionId, input)
-        const each = (state: ReadState<unknown>) => listener(typed(state))
-        entry.listeners.add(each)
+        entry.listeners.add(listener)
         if (entry.listeners.size === 1) void this.run(entry)
         return () => {
-          entry.listeners.delete(each)
+          entry.listeners.delete(listener)
           if (entry.listeners.size === 0) this.close(entry)
         }
       },
