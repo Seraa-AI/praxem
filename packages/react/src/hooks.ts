@@ -8,14 +8,20 @@ import type {
   ThreadHandle,
 } from '@praxem/client'
 import { ClientResetError, emptyThreadState } from '@praxem/client'
-import type { ActionInputOf, ActionOutputOf, App, ResourceEntity } from '@praxem/core'
+import type {
+  ActionInputOf,
+  ActionOutputOf,
+  App,
+  ClientActionsOf,
+  ResourceEntity,
+} from '@praxem/core'
 import type { OutboundMessage } from '@praxem/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { usePraxemClient } from './provider'
 import { shallowEqual, useSelected, type Equality } from './select'
 
 type AppTypes<A> = A extends App<any> ? A['_types'] : never
-type ActionsOf<A> = AppTypes<A>['actions']
+type ActionsOf<A> = ClientActionsOf<A>
 type ResourcesOf<A> = AppTypes<A>['resources']
 
 export interface UseResourceInput<A extends App<any>, Type extends keyof ResourcesOf<A> & string> {

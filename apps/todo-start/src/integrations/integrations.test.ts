@@ -222,8 +222,10 @@ describe('Seraa integrations on Praxem', () => {
         surface: 'agent',
       }),
     ).rejects.toMatchObject({ code: 'forbidden' })
+    // A client's types leave server-only actions out; the call stays to prove
+    // the server refuses it too.
     await expect(
-      // @ts-expect-error A client's types leave server-only actions out; this is the untyped call.
+      // @ts-expect-error not offered to a client
       client.actions['google-calendar.sync']({ account: 'alice@firm.test', items: [] }),
     ).rejects.toMatchObject({ code: 'not_found' })
   })

@@ -128,7 +128,10 @@ export interface Action<
   readonly _types: {
     input: In extends StandardSchemaV1 ? InferIn<In> : NoInput
     output: Out extends StandardSchemaV1 ? InferOut<Out> : Awaited<Result>
-    /** Literal when declared, so a client's types can leave server-only actions out. */
+    /**
+     * `'server'` when declared so, and both values otherwise: a client's types
+     * leave out only what is certainly server-only.
+     */
     exposure: Exposure
   }
 }
@@ -239,7 +242,7 @@ export function defineAction<
   In extends StandardSchemaV1 | undefined,
   Out extends StandardSchemaV1 | undefined,
   Facilities extends object = Record<never, never>,
-  Exposure extends ActionExposure = 'public',
+  Exposure extends ActionExposure = ActionExposure,
 >(
   definition: ContractImplementation<In, Out, Facilities, Exposure>,
 ): Action<In, Out, Facilities, ContractResult<Out>, Exposure>
@@ -248,7 +251,7 @@ export function defineAction<
   Out extends StandardSchemaV1 | undefined = undefined,
   Facilities extends object = Record<never, never>,
   Result = unknown,
-  Exposure extends ActionExposure = 'public',
+  Exposure extends ActionExposure = ActionExposure,
 >(
   definition: ActionDefinition<In, Out, Facilities, Result, Exposure>,
 ): Action<In, Out, Facilities, Result, Exposure>
@@ -316,7 +319,7 @@ export interface ActionFactory<Facilities extends object> {
   <
     In extends StandardSchemaV1 | undefined,
     Out extends StandardSchemaV1 | undefined,
-    Exposure extends ActionExposure = 'public',
+    Exposure extends ActionExposure = ActionExposure,
   >(
     definition: BoundContractImplementation<In, Out, Facilities, Exposure>,
   ): Action<In, Out, Facilities, ContractResult<Out>, Exposure>
@@ -324,7 +327,7 @@ export interface ActionFactory<Facilities extends object> {
     In extends StandardSchemaV1 | undefined = undefined,
     Out extends StandardSchemaV1 | undefined = undefined,
     Result = unknown,
-    Exposure extends ActionExposure = 'public',
+    Exposure extends ActionExposure = ActionExposure,
   >(
     definition: BoundActionDefinition<In, Out, Facilities, Result, Exposure>,
   ): Action<In, Out, Facilities, Result, Exposure>
@@ -367,13 +370,24 @@ export type ActionRecord = Record<string, Action<any, any, any, any>>
 /**
  * The actions a client may call: every one but those declared
  * `exposure: 'server'`, which the network can't reach. Server code
- * (`createCaller`, `ctx.invoke`) keeps the full set.
+ * (`createCaller`, `ctx.invoke`) keeps the full set. For code that types its
+ * own client; `ClientActionsOf` takes the app itself.
  */
 export type ClientActions<Actions> = {
-  [
-    K in keyof Actions as Actions[K] extends { _types: { exposure: 'server' } } ? never : K
-  ]: Actions[K]
+  [K in keyof Actions as ServerOnly<Actions[K]> extends true ? never : K]: Actions[K]
 }
+
+/**
+ * Whether an action is certainly server-only. An exposure typed `any` says
+ * nothing, so it isn't taken for `'server'`, which `any` would otherwise match.
+ */
+type ServerOnly<A> = A extends { _types: { exposure: infer E } }
+  ? 0 extends 1 & E
+    ? false
+    : [E] extends ['server']
+      ? true
+      : false
+  : false
 
 export type ActionInputOf<A> = A extends Action<any, any, any, any> ? A['_types']['input'] : never
 export type ActionOutputOf<A> = A extends Action<any, any, any, any> ? A['_types']['output'] : never

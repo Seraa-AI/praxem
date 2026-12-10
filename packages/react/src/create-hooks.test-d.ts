@@ -5,6 +5,7 @@
 import { defineAction, defineApp, definePlugin, defineResource } from '@praxem/core'
 import { z } from 'zod'
 import { createPraxemHooks } from './create-hooks'
+import { useAction as useAppAction } from './hooks'
 
 const Note = z.object({ id: z.string(), title: z.string() })
 
@@ -63,5 +64,7 @@ export function ServerOnly() {
   useAction('notes.import')
   // @ts-expect-error nor can a client ask whether it may call it
   useCan('notes.import')
+  // @ts-expect-error nor does the hook exported on its own
+  useAppAction<typeof app, 'notes.import'>('notes.import')
   return useAction('notes.list')
 }

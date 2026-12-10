@@ -1,4 +1,4 @@
-import type { Action, ActionFactory, ActionRecord } from './action'
+import type { Action, ActionFactory, ActionRecord, ClientActions } from './action'
 import { createActionFactory } from './action'
 import type { Part, PartRecord } from './part'
 import { setPartName } from './part'
@@ -489,6 +489,9 @@ export type ServicesRequiredBy<Plugins extends readonly AnyPlugin[]> = UnionToIn
       : never
   }[number]
 >
+
+/** What a client of this app may call, keyed like `AppActions`. See `ClientActions`. */
+export type ClientActionsOf<A> = A extends App<any> ? ClientActions<A['_types']['actions']> : never
 
 /** `${pluginId}.${actionKey}` -> action, flattened across every plugin. */
 export type AppActions<Plugins extends readonly AnyPlugin[]> = UnionToIntersection<

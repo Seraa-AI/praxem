@@ -5,7 +5,7 @@ import type {
   ActionInputOf,
   ActionOutputOf,
   App,
-  ClientActions,
+  ClientActionsOf,
   ResourceEntity,
 } from '@praxem/core'
 import {
@@ -27,8 +27,7 @@ import {
 import { usePraxemClient, type PraxemProviderProps } from './provider'
 
 type AppTypes<A> = A extends App<any> ? A['_types'] : never
-// Server-only actions answer `not_found` to a client, so they aren't offered.
-type ActionsOf<A> = ClientActions<AppTypes<A>['actions']>
+type ActionsOf<A> = ClientActionsOf<A>
 type ResourcesOf<A> = AppTypes<A>['resources']
 
 /** What one entry of a collection is, read off the action that resolves it. */

@@ -61,6 +61,7 @@ export type {
   AnyPlugin,
   App,
   AppActions,
+  ClientActionsOf,
   AppDefinition,
   AppParts,
   AppResources,
