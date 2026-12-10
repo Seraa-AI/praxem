@@ -239,6 +239,13 @@ export type BoundContractImplementation<
   Exposure extends ActionExposure = ActionExposure,
 > = Omit<ContractImplementation<In, Out, Facilities, Exposure>, 'context'>
 
+/**
+ * `NoInfer` on the return types here and on `ActionFactory` is load-bearing.
+ * Inside `definePlugin`, the action record's `Action<any, …>` is the expected
+ * return type, and without `NoInfer` TypeScript takes it as a candidate: an
+ * action with no `input` or `output` was typed `any` there, its context too.
+ * `plugin-const.test-d.ts` fails if it goes. Needs TypeScript 5.4.
+ */
 export function defineAction<
   In extends StandardSchemaV1 | undefined,
   Out extends StandardSchemaV1 | undefined,
@@ -317,6 +324,7 @@ export type BoundActionDefinition<
  * without a `context` property ever appearing next to `execute`.
  */
 export interface ActionFactory<Facilities extends object> {
+  // `NoInfer` on the returns: see `defineAction`.
   <
     In extends StandardSchemaV1 | undefined,
     Out extends StandardSchemaV1 | undefined,

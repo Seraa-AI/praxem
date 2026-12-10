@@ -6,6 +6,7 @@
  */
 import { z } from 'zod'
 import { createCaller } from './caller'
+import { defineAction } from './action'
 import { defineApp, definePlugin } from './plugin'
 import type { Runtime } from './runtime'
 
@@ -17,6 +18,15 @@ const notes = definePlugin({
   }),
 })
 
+// The object form: here the context was `any` too.
+export const objectForm = definePlugin({
+  id: 'objects',
+  actions: {
+    // @ts-expect-error the context holds what the action composed, and this composed nothing
+    peek: defineAction({ execute: (_input, ctx) => ctx.notAFacility }),
+  },
+})
+
 const app = defineApp({ plugins: [notes] })
 declare const runtime: Runtime<typeof app>
 
@@ -25,8 +35,9 @@ export async function constPlugin() {
 
   // No input: called with nothing.
   const count: number = await caller.actions.notes.count()
+  // `undefined` keeps the next check about the output: the empty call failed too.
   // @ts-expect-error the output is the execute's own, not any
-  const wrong: string = await caller.actions.notes.count()
+  const wrong: string = await caller.actions.notes.count(undefined)
   // @ts-expect-error and there is no input to pass
   await caller.actions.notes.count({ title: 'x' })
 
