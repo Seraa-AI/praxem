@@ -264,10 +264,12 @@ at `definePlugin`. A contract no plugin implements answers `not_found`, and a se
 declared with the same id is refused. A contract is not permission: the call goes through the same
 guards, validation, middleware and transaction as any other.
 
-Plugins that call each other can loop by mistake: A calls B, which calls A again. Nested calls stop
-at 32 deep (`createPraxem({ maxInvokeDepth })` to change it) with an error naming the actions in the
-loop, rather than running until memory runs out. An action can see which actions led to it in
-`ctx.trace.callers`.
+Plugins that call each other can loop by mistake: A calls B, which calls A again. Calls may nest 32
+deep; one deeper is refused rather than running until memory runs out, and
+`createPraxem({ maxInvokeDepth })` changes the limit. The caller gets an `internal` error that isn't
+retried, and the server log gets `invoke.depth-exceeded` with the whole chain. An action can see what led to it in
+`ctx.trace.callers`. A tool a model calls through `ctx.tools()` starts a chain of its own, so a loop
+through a model is bounded by the model's turn limit, not this one.
 
 ## Connecting a socket
 

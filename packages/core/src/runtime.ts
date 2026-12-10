@@ -2272,12 +2272,21 @@ export class Runtime<A extends App<any> = App<any>> {
         const callers = [...(call.trace.callers ?? []), call.caller]
         const maxDepth = this.options.maxInvokeDepth ?? DEFAULT_MAX_INVOKE_DEPTH
         if (callers.length > maxDepth) {
-          throw new RuntimeError(
-            'internal',
+          // The chain is for the operator: it can name server-only actions, and
+          // depth depends on data, so this may first happen in production.
+          log.error(
+            'invoke.depth-exceeded',
             `Cannot invoke "${actionId}": it would be nested ${callers.length} deep, past the ` +
               `limit of ${maxDepth}, which usually means actions calling each other in a loop. ` +
-              `The chain ends: ${[...callers.slice(-8), actionId].join(' → ')}. If it is meant ` +
-              'to be this deep, raise maxInvokeDepth on createPraxem.',
+              `If it is meant to be this deep, raise maxInvokeDepth on createPraxem.`,
+            { actionId, callers: [...callers, actionId] },
+          )
+          throw new RuntimeError(
+            'internal',
+            `Calls nested past the limit of ${maxDepth}. The server log has the chain ` +
+              '(invoke.depth-exceeded).',
+            // The same input loops the same way, so a retry only spends the budget.
+            { retryable: false },
           )
         }
 

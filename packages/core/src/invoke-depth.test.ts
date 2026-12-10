@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { actionRef } from './action'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
+import type { LogRecord } from './logger'
 import { silentSink } from './logger'
 import { defineApp, definePlugin } from './plugin'
 import type { AnyPlugin } from './plugin'
 import { createPraxem } from './praxem'
 import { defineResource } from './resource'
-import { DEFAULT_MAX_INVOKE_DEPTH, createRuntime } from './runtime'
+import { DEFAULT_MAX_INVOKE_DEPTH } from './index'
+import { createRuntime } from './runtime'
 
 const principal = { orgId: 'o', userId: 'u' }
 
@@ -42,54 +44,74 @@ const b = definePlugin({
 })
 
 function runtimeWith(options: { maxInvokeDepth?: number; plugins?: AnyPlugin[] } = {}) {
-  return createRuntime({
+  const logged: LogRecord[] = []
+  const runtime = createRuntime({
     app: defineApp({ plugins: options.plugins ?? [a, b] }),
     backplane: createMemoryBackplane(),
     threads: createMemoryThreadStore(),
-    log: silentSink,
+    log: (record) => void logged.push(record),
     ...(options.maxInvokeDepth === undefined ? {} : { maxInvokeDepth: options.maxInvokeDepth }),
   })
+  /** The operator's record of each refusal. */
+  const refusals = () => logged.filter((record) => record.event === 'invoke.depth-exceeded')
+  return { runtime, refusals }
 }
 
 describe('nested invocation depth', () => {
   it('lets ordinary nesting through', async () => {
-    const { output } = await runtimeWith().invoke('a.ping', { left: 10 }, { principal })
+    const { output } = await runtimeWith().runtime.invoke('a.ping', { left: 10 }, { principal })
     expect(output).toBe(0)
   })
 
-  it('stops a loop at the limit, naming the actions in it and what to do', async () => {
-    await expect(
-      runtimeWith({ maxInvokeDepth: 6 }).invoke('a.ping', endless, { principal }),
-    ).rejects.toThrow(
-      /nested 7 deep, past the limit of 6.*a\.ping → b\.pong → a\.ping.*raise maxInvokeDepth/,
-    )
+  it('stops a loop at the limit: the chain to the log, a short refusal to the caller', async () => {
+    const { runtime, refusals } = runtimeWith({ maxInvokeDepth: 6 })
+    const refusal = runtime.invoke('a.ping', endless, { principal })
+
+    // Not the chain, which can name server-only actions, and not worth retrying.
+    await expect(refusal).rejects.toMatchObject({
+      code: 'internal',
+      message:
+        'Calls nested past the limit of 6. The server log has the chain (invoke.depth-exceeded).',
+      retryable: false,
+    })
+    // Logged once, where the limit was hit, not once per frame it unwinds through.
+    expect(refusals()).toHaveLength(1)
+    expect(refusals()[0]).toMatchObject({
+      level: 'error',
+      message: expect.stringMatching(/nested 7 deep, past the limit of 6.*raise maxInvokeDepth/),
+      fields: {
+        callers: ['a.ping', 'b.pong', 'a.ping', 'b.pong', 'a.ping', 'b.pong', 'a.ping', 'b.pong'],
+      },
+    })
   })
 
   it('allows exactly the limit: maxInvokeDepth is how many calls may nest', async () => {
     // `left: 6` is a.ping and six nested calls.
     await expect(
-      runtimeWith({ maxInvokeDepth: 6 }).invoke('a.ping', { left: 6 }, { principal }),
+      runtimeWith({ maxInvokeDepth: 6 }).runtime.invoke('a.ping', { left: 6 }, { principal }),
     ).resolves.toMatchObject({ output: 0 })
-    await expect(
-      runtimeWith({ maxInvokeDepth: 5 }).invoke('a.ping', { left: 6 }, { principal }),
-    ).rejects.toThrow(/nested 6 deep, past the limit of 5,/)
+    const { runtime, refusals } = runtimeWith({ maxInvokeDepth: 5 })
+    await expect(runtime.invoke('a.ping', { left: 6 }, { principal })).rejects.toThrow(
+      'past the limit of 5.',
+    )
+    expect(refusals()[0]?.message).toMatch(/nested 6 deep/)
   })
 
   it('refuses every nested call at 0, and one past the first at 1', async () => {
     await expect(
-      runtimeWith({ maxInvokeDepth: 0 }).invoke('a.ping', { left: 1 }, { principal }),
-    ).rejects.toThrow(/past the limit of 0,/)
+      runtimeWith({ maxInvokeDepth: 0 }).runtime.invoke('a.ping', { left: 1 }, { principal }),
+    ).rejects.toThrow('past the limit of 0.')
     await expect(
-      runtimeWith({ maxInvokeDepth: 1 }).invoke('a.ping', { left: 1 }, { principal }),
+      runtimeWith({ maxInvokeDepth: 1 }).runtime.invoke('a.ping', { left: 1 }, { principal }),
     ).resolves.toMatchObject({ output: 0 })
     await expect(
-      runtimeWith({ maxInvokeDepth: 1 }).invoke('a.ping', { left: 2 }, { principal }),
-    ).rejects.toThrow(/past the limit of 1,/)
+      runtimeWith({ maxInvokeDepth: 1 }).runtime.invoke('a.ping', { left: 2 }, { principal }),
+    ).rejects.toThrow('past the limit of 1.')
   })
 
   it('defaults to a limit, so a loop fails rather than running out of memory', async () => {
-    await expect(runtimeWith().invoke('a.ping', endless, { principal })).rejects.toThrow(
-      `past the limit of ${DEFAULT_MAX_INVOKE_DEPTH},`,
+    await expect(runtimeWith().runtime.invoke('a.ping', endless, { principal })).rejects.toThrow(
+      `past the limit of ${DEFAULT_MAX_INVOKE_DEPTH}.`,
     )
   })
 
@@ -108,7 +130,7 @@ describe('nested invocation depth', () => {
       log: silentSink,
     })
     await expect(praxem.runtime.invoke('a.ping', endless, { principal })).rejects.toThrow(
-      /past the limit of 3,/,
+      'past the limit of 3.',
     )
   })
 
@@ -131,7 +153,7 @@ describe('nested invocation depth', () => {
         }),
       }),
     })
-    const runtime = runtimeWith({ plugins: [b, chain] })
+    const { runtime } = runtimeWith({ plugins: [b, chain] })
 
     const { output } = await runtime.invoke('chain.outer', undefined, { principal })
     expect(output).toEqual(['chain.outer', 'chain.inner'])
