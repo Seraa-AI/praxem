@@ -6,7 +6,7 @@ export type {
   ActionDefinition,
   ActionEffect,
   ActionExposure,
-  ReadDependencies,
+  DependsOnDeclaration,
   ReturnsDeclaration,
   ActionFactory,
   ActionInputOf,

@@ -134,6 +134,8 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
           // retried, gives the invocation an attempt to be fenced by. A job
           // gets this from its queue; this is where a browser gets it.
           ...spreadIf('requestKey', request.headers.get('idempotency-key')),
+          // Sent by a live read, which calls again on every change and reconnect.
+          ...(request.headers.get('praxem-read-only') === '1' ? { readOnly: true } : {}),
         })
         // The ChangeSet travels with the response, so a client with no socket
         // still updates its cache; `resources` does the same for reads, which

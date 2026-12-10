@@ -126,13 +126,18 @@ const { data: total, isLoading, error, refetch } = useRead('ledger.projectTotal'
 ```
 
 The input is compared by value, so an object literal doesn't read on every render. Components
-showing the same action and input share one read. A burst of changes costs at most two reads: the
-one in flight, and one after it for everything that arrived meanwhile.
+showing the same action and input share one read. Changes that arrive together cause one read, and
+changes that arrive while a read is in flight cause one more read after it, not one each.
 
-The first read happens before the client has joined what it depends on, so a change in between
-would go unheard. Once the joins are acknowledged it reads once more. After a reconnect, and after
-`client.reset()`, it reads again. Outside React, `client.read(action, input)` returns a handle with
-`get`, `subscribe` and `refetch`.
+The client learns what a read depends on from its result, so it joins those topics after the first
+read, and a change in between would go unheard. When a join is acknowledged it reads once more. The
+same happens after a reconnect and after `client.reset()`, which rejoin. A read that fails keeps
+its last result and the error; one that has never succeeded joins nothing until it does, so call
+`refetch` to try again. Without a socket, the read runs again after this client's own writes.
+
+It is for read actions only. It calls again on every change, so a mutation passed to it is refused
+by the server before it runs. Outside React, `client.read(action, input)` returns a handle with
+`get`, `subscribe` and `refetch`; `refetch` does nothing while nothing is subscribed.
 
 ## Changing principal
 

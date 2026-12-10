@@ -3,6 +3,7 @@ import type { ReadDependency } from '@praxem/core'
 import type { ClientFrame, ServerFrame } from '@praxem/protocol'
 import { createClient } from './client'
 import type { ReadState } from './reads'
+import { httpTransport } from './transport'
 import type { ActionResponse, HttpTransport, RealtimeStatus, RealtimeTransport } from './transport'
 
 const entryType: ReadDependency = { topic: 'changes/entry/org_a', type: 'entry' }
@@ -11,12 +12,17 @@ const payees: ReadDependency = {
   collection: 'project:p1:payees',
 }
 
-function setup(options: { depends?: (call: number) => ReadDependency[] } = {}) {
+function setup(
+  options: { depends?: (call: number) => ReadDependency[]; status?: RealtimeStatus } = {},
+) {
   const sent: ClientFrame[] = []
   const handlers = new Set<(frame: ServerFrame) => void>()
   const statusHandlers = new Set<(status: RealtimeStatus) => void>()
+  let status: RealtimeStatus = options.status ?? 'open'
   const realtime: RealtimeTransport = {
-    status: 'open',
+    get status() {
+      return status
+    },
     send: (frame) => void sent.push(frame),
     onFrame: (handler) => {
       handlers.add(handler)
@@ -46,9 +52,14 @@ function setup(options: { depends?: (call: number) => ReadDependency[] } = {}) {
     for (const handler of handlers) handler(frame)
   }
   /** Acknowledge every join sent so far. */
+  /** Acknowledge the joins sent since the last call. */
+  let acknowledged = 0
   const ready = () => {
-    for (const frame of sent)
+    const unanswered = sent.slice(acknowledged)
+    acknowledged = sent.length
+    for (const frame of unanswered) {
       if (frame.t === 'topic.join') push({ t: 'topic.ready', topic: frame.topic })
+    }
   }
   const hold = () => {
     let release = () => {}
@@ -61,9 +72,10 @@ function setup(options: { depends?: (call: number) => ReadDependency[] } = {}) {
     return release
   }
   const setStatus = (next: RealtimeStatus) => {
+    status = next
     for (const handler of statusHandlers) handler(next)
   }
-  return { client, sent, push, ready, hold, setStatus, calls: () => calls }
+  return { client, http, sent, push, ready, hold, setStatus, calls: () => calls }
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -124,16 +136,27 @@ describe('client.read', () => {
     expect(harness.calls()).toBe(2)
   })
 
-  it('reads at most twice for a burst of changes', async () => {
+  it('reads once for changes that arrive together', async () => {
+    const harness = setup()
+    await mounted(harness)
+    for (let i = 0; i < 5; i++) harness.push({ t: 'type.changed', type: 'entry' })
+    await settle()
+
+    expect(harness.calls()).toBe(3)
+  })
+
+  it('reads once more, not once each, for changes during a read', async () => {
     const harness = setup()
     await mounted(harness)
     const release = harness.hold()
+    harness.push({ t: 'type.changed', type: 'entry' })
+    await settle()
     for (let i = 0; i < 5; i++) harness.push({ t: 'type.changed', type: 'entry' })
     await settle()
     release()
     await settle()
 
-    // One in flight when the burst began, and one after it for the rest.
+    // The one in flight when they came, and one after it for all five.
     expect(harness.calls()).toBe(4)
   })
 
@@ -176,9 +199,26 @@ describe('client.read', () => {
     await mounted(harness)
     harness.setStatus('closed')
     harness.setStatus('open')
+    harness.ready()
     await settle()
 
+    // The rejoin is acknowledged: whatever changed while it was down is read.
     expect(harness.calls()).toBe(3)
+  })
+
+  it('reads once more when the socket opens after the first read', async () => {
+    const harness = setup({ status: 'connecting' })
+    const total = harness.client.read('ledger.total', { projectId: 'p1' })
+    total.subscribe(() => {})
+    await settle()
+    expect(harness.calls()).toBe(1)
+    expect(harness.sent).toEqual([])
+
+    harness.setStatus('open')
+    harness.ready()
+    await settle()
+
+    expect(harness.calls()).toBe(2)
   })
 
   it('drops its result and reads again as the next principal', async () => {
@@ -202,5 +242,102 @@ describe('client.read', () => {
     await settle()
 
     expect(total.get()).toMatchObject({ data: 200, loading: false })
+  })
+
+  it("reads again after this client's own write when there is no socket", async () => {
+    let total = 0
+    const http: HttpTransport = {
+      call: async (action) => {
+        if (action === 'ledger.add') {
+          total += 5
+          return {
+            data: null,
+            changes: [{ kind: 'updated', resource: { type: 'entry', id: 'e1' }, data: {} }],
+          }
+        }
+        return { data: total, depends: [entryType] }
+      },
+      discover: async () => ({ items: [] }),
+    }
+    const client = createClient({ http })
+    const live = client.read('ledger.total', undefined)
+    live.subscribe(() => {})
+    await settle()
+    await client.actions['ledger.add']?.({})
+    await settle()
+
+    expect(live.get().data).toBe(5)
+  })
+
+  it('never shows a result read as the previous principal', async () => {
+    const harness = setup()
+    const { states } = await mounted(harness)
+    const release = harness.hold()
+    harness.push({ t: 'type.changed', type: 'entry' })
+    await settle()
+    harness.client.reset()
+    release()
+    await settle()
+
+    // The third read left before the reset; its 300 belongs to the previous principal.
+    expect(states.map((state) => state.data)).not.toContain(300)
+    expect(states.at(-1)).toMatchObject({ data: 400, loading: false })
+  })
+
+  it('ignores a change to one key of a collection it depends on whole', async () => {
+    const harness = setup()
+    await mounted(harness)
+    harness.push({ t: 'collection.invalidated', collection: 'project:p1:payees', key: 'k' })
+    harness.push({ t: 'collection.changed', collection: 'project:p1:payees', key: 'k' })
+    await settle()
+
+    expect(harness.calls()).toBe(2)
+  })
+
+  it('keeps its last result when a read fails', async () => {
+    let fail = false
+    const http: HttpTransport = {
+      call: async () => {
+        if (fail) throw new Error('unavailable')
+        return { data: 7, depends: [entryType] }
+      },
+      discover: async () => ({ items: [] }),
+    }
+    const client = createClient({ http })
+    const live = client.read('ledger.total', undefined)
+    live.subscribe(() => {})
+    await settle()
+    fail = true
+    await live.refetch()
+
+    expect(live.get()).toMatchObject({ data: 7, loading: false })
+    expect(live.get().error).toBeInstanceOf(Error)
+  })
+})
+
+describe('the HTTP transport, for a live read', () => {
+  it('asks for a read only, and hands back what the read depends on', async () => {
+    const headers: Array<Record<string, string>> = []
+    const http = httpTransport('/api', {
+      fetch: async (_url, init) => {
+        headers.push(Object.fromEntries(new Headers(init?.headers).entries()))
+        return Response.json({
+          data: 1,
+          depends: [
+            entryType,
+            payees,
+            { topic: 'x' },
+            'nonsense',
+            { type: 'entry' },
+            { topic: 1, type: 'entry' },
+          ],
+        })
+      },
+    })
+    const response = await http.call('ledger.total', undefined, { readOnly: true })
+
+    expect(headers[0]).toMatchObject({ 'praxem-read-only': '1' })
+    // Only well-formed entries: each one is a topic the client will join.
+    expect(response.depends).toEqual([entryType, payees])
   })
 })

@@ -9,6 +9,7 @@ import { silentSink } from './logger'
 import { defineApp, definePlugin } from './plugin'
 import { createRuntime, errors } from './runtime'
 import { resourceStore } from './store'
+import { defineTopic } from './topics'
 
 const alice: Principal = { orgId: 'org_a', userId: 'alice' }
 const outsider: Principal = { orgId: 'org_b', userId: 'olga' }
@@ -23,7 +24,7 @@ const projectEntries = (projectId: string) => `project:${projectId}:entries`
 /** Who may list entries: anyone but `blocked`. */
 const listers: Guard = ({ principal }) => principal.userId !== 'blocked'
 
-function build(options: { dependsOn?: readonly string[] } = {}) {
+function build(options: { dependsOn?: readonly string[]; projection?: 'on-commit' } = {}) {
   const rows: Entry[] = [{ id: 'e1', cents: 100, projectId: 'p1' }]
   const entries = resourceStore<typeof EntrySchema, Entry, void, Omit<Entry, 'id'>>(
     'entry',
@@ -105,6 +106,7 @@ function build(options: { dependsOn?: readonly string[] } = {}) {
     backplane,
     threads: createMemoryThreadStore(),
     log: silentSink,
+    ...(options.projection ? { projection: options.projection } : {}),
   })
   const heard: Array<{ topic: string; t: string }> = []
   const watch = (topic: string) =>
@@ -145,6 +147,26 @@ describe('a read that declares what it depends on', () => {
       data: 100,
       depends: [{ topic: 'changes/entry/org_a', type: 'entry' }],
     })
+  })
+
+  it('refuses a mutation to a caller that repeats its calls, before it runs', async () => {
+    const { runtime } = build()
+    const handle = createHttpHandler(runtime, { principal: () => alice })
+    const post = (id: string, readOnly: boolean) =>
+      handle(
+        new Request(`http://app.test/api/actions/${id}`, {
+          method: 'POST',
+          headers: readOnly ? { 'praxem-read-only': '1' } : {},
+          body: JSON.stringify({ cents: 9 }),
+        }),
+      )
+
+    const refused = await post('ledger.reprice', true)
+    expect(refused.status).toBe(400)
+    const { output } = await runtime.invoke('ledger.total', undefined, { principal: alice })
+    expect(output).toBe(100)
+    expect((await post('ledger.total', true)).status).toBe(200)
+    expect((await post('ledger.reprice', false)).status).toBe(200)
   })
 
   it('refuses at creation a name nothing would announce', () => {
@@ -196,6 +218,15 @@ describe('type changes', () => {
     expect(heard).toEqual([{ topic: 'changes/entry/org_a', t: 'type.changed' }])
   })
 
+  it('go out once per type also when each change is published as it lands', async () => {
+    const { runtime, heard, watch } = build({ projection: 'on-commit' })
+    await watch('changes/entry/org_a')
+    await runtime.invoke('ledger.reprice', { cents: 5 }, { principal: alice })
+    await runtime.drainProjections()
+
+    expect(heard).toEqual([{ topic: 'changes/entry/org_a', t: 'type.changed' }])
+  })
+
   it('go out when a write fails after changing records', async () => {
     const { runtime, heard, watch } = build()
     await watch('changes/entry/org_a')
@@ -230,5 +261,26 @@ describe('type changes', () => {
     expect(await runtime.canObserve(outsider, 'changes/entry/org_a')).toBe(false)
     expect(await runtime.canObserve(blocked, 'changes/entry/org_a')).toBe(false)
     expect(await runtime.canObserve(alice, 'changes/nothing/org_a')).toBe(false)
+  })
+
+  it("leave an app's own topic of the same shape to the app", async () => {
+    const audit = definePlugin({
+      id: 'audit',
+      topics: {
+        log: defineTopic({
+          key: () => 'changes/audit/org_a',
+          parse: (topic) => topic === 'changes/audit/org_a',
+          access: () => true,
+        }),
+      },
+    })
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [audit] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      log: silentSink,
+    })
+
+    expect(await runtime.canObserve(alice, 'changes/audit/org_a')).toBe(true)
   })
 })

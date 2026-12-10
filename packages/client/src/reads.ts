@@ -15,15 +15,16 @@ export interface ReadHandle<T> {
   /** The same object until something changes, so a renderer can compare by identity. */
   get(): ReadState<T>
   /**
-   * Reads now, and again whenever something the read declared in `dependsOn`
-   * changes, for as long as anyone is subscribed.
+   * Reads now if nothing else is showing it, and again whenever something the
+   * read declared in `dependsOn` changes, for as long as anyone is subscribed.
    */
   subscribe(listener: (state: ReadState<T>) => void): () => void
-  /** Read again now: after a change this page made that the server can't announce. */
+  /** Read again now. Does nothing unless something is subscribed. */
   refetch(): Promise<void>
 }
 
 export interface LiveReadsOptions {
+  /** Must refuse anything but a read: a live read repeats its calls. */
   call(actionId: string, input: unknown): Promise<ActionResponse>
   /** Applies what a response carries besides its data: changes and resources. */
   apply(response: ActionResponse): void
@@ -88,9 +89,15 @@ export class LiveReads {
     for (const entry of this.routes.get(route) ?? []) void this.run(entry)
   }
 
-  /** The socket came back: whatever changed while it was down was never announced. */
-  rerunAll(): void {
-    for (const entry of this.entries.values()) void this.run(entry)
+  /**
+   * A join was acknowledged. Each read holding the topic was read before it
+   * was listening there: on its first read, after a reconnect, after `reset`.
+   * A change in that gap was announced to nobody here, so it reads once more.
+   */
+  joined(topic: Topic): void {
+    for (const entry of this.entries.values()) {
+      if (entry.joined.has(topic)) void this.run(entry)
+    }
   }
 
   /**
@@ -127,9 +134,8 @@ export class LiveReads {
   }
 
   /**
-   * At most one read in flight per entry. A change during it asks for one
-   * more after it, however many changes there were, so a burst of writes
-   * costs two reads at most rather than one each.
+   * At most one read in flight per entry. Changes during it ask for one more
+   * read after it, however many there were, rather than one read each.
    */
   private run(entry: Entry): Promise<void> {
     if (entry.running) {
@@ -137,6 +143,9 @@ export class LiveReads {
       return entry.running
     }
     const running = (async () => {
+      // Started a microtask late, so triggers that arrive together, such as
+      // the acknowledgements of one read's joins, become one read.
+      await Promise.resolve()
       do {
         entry.again = false
         await this.readOnce(entry)
@@ -160,26 +169,17 @@ export class LiveReads {
     if (!this.isCurrent(entry, epoch)) return
 
     this.options.apply(response)
-    const joining = this.follow(entry, response.depends ?? [])
+    this.follow(entry, response.depends ?? [])
     this.set(entry, { data: response.data, error: undefined, loading: false })
-
-    // Joined only now, after the server read: a change in between was
-    // announced to nobody this client was listening as. Once the join is
-    // acknowledged, one more read sees it.
-    if (joining.length > 0) {
-      await Promise.all(joining)
-      entry.again = true
-    }
   }
 
   /**
    * Join what the read now depends on and leave what it no longer does. A
    * dependency can change between reads when it is a function of the input.
-   * Returns the joins still being acknowledged.
+   * A new join's acknowledgement reads once more; see `joined`.
    */
-  private follow(entry: Entry, depends: readonly ReadDependency[]): Array<Promise<void>> {
+  private follow(entry: Entry, depends: readonly ReadDependency[]): void {
     const topics = this.options.topics
-    if (!topics) return []
     const wanted = new Map(
       depends.map((dependency) => [
         dependency.topic,
@@ -190,19 +190,14 @@ export class LiveReads {
       if (wanted.has(topic)) continue
       this.leave(entry, topic, joined)
     }
-    const joining: Array<Promise<void>> = []
     for (const [topic, route] of wanted) {
       if (entry.joined.has(topic)) continue
-      entry.joined.set(topic, { route, leave: topics.join(topic) })
+      // Routed even without a socket: this client's own writes still reach it.
+      entry.joined.set(topic, { route, leave: topics?.join(topic) ?? (() => {}) })
       const routed = this.routes.get(route) ?? new Set()
       routed.add(entry)
       this.routes.set(route, routed)
-      // Undefined when another read or list already holds the topic: then it
-      // was live before this read, and nothing was missed.
-      const acknowledged = topics.whenJoined(topic)
-      if (acknowledged) joining.push(acknowledged)
     }
-    return joining
   }
 
   private leaveAll(entry: Entry): void {

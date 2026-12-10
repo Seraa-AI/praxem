@@ -256,17 +256,14 @@ export class Client<A extends App<any>> {
         if (status !== 'open') return
         // Anything published while the socket was down never arrived. The first
         // open has nothing to have missed; every later one might.
-        if (opened && options.refetchOnReconnect !== false) {
-          this.cache.invalidateAll()
-          this.reads.rerunAll()
-        }
+        if (opened && options.refetchOnReconnect !== false) this.cache.invalidateAll()
         opened = true
         // A fresh socket has no memberships; restore them from the last cursors.
         this.topicManager?.rejoinAll()
       })
     }
     this.reads = new LiveReads({
-      call: (actionId, input) => this.options.http.call(actionId, input),
+      call: (actionId, input) => this.options.http.call(actionId, input, { readOnly: true }),
       apply: (response) => {
         this.applyChanges(response.changes)
         this.applyResources(response.resources)
@@ -323,6 +320,7 @@ export class Client<A extends App<any>> {
       }
       this.applyChanges(response.changes)
       this.applyResources(response.resources)
+      this.rerunReadsAfter(response.changes)
       // After the canonical changes, so the record goes straight from the
       // prediction to the server's value without showing the old one.
       if (operation) this.cache.removeOverlay(operation)
@@ -666,8 +664,9 @@ export class Client<A extends App<any>> {
    * const stop = totals.subscribe(({ data }) => render(data))
    * ```
    *
-   * Subscribers to the same action and input share one read. A burst of
-   * changes costs at most two reads: the one in flight, and one after it.
+   * For a read action: a mutation passed here runs again on every change.
+   * Subscribers to the same action and input share one read. Changes that
+   * arrive while a read is in flight cause one more read, not one each.
    */
   read<Id extends keyof ActionsOf<A> & string>(
     actionId: Id,
@@ -891,6 +890,21 @@ export class Client<A extends App<any>> {
     for (const listener of this.threadListeners.get(threadId) ?? []) listener(state)
   }
 
+  /**
+   * Without a socket, nothing announces this client's own writes to its live
+   * reads, so the response does. With one, the topics do, for every tab.
+   */
+  private rerunReadsAfter(changes: WireChange[] | undefined): void {
+    if (this.topicManager) return
+    for (const change of changes ?? []) {
+      this.reads.changed(
+        change.kind === 'collection'
+          ? collectionRoute(change.collection)
+          : typeRoute(change.resource.type),
+      )
+    }
+  }
+
   /** Route one server frame into the cache or a thread view. */
   private applyFrame(frame: ServerFrame): void {
     switch (frame.t) {
@@ -906,6 +920,7 @@ export class Client<A extends App<any>> {
         break
       case 'collection.invalidated':
         this.cache.invalidateCollection(frame.collection)
+        // A read depends on a whole collection, never one key of it.
         if (frame.key === undefined) this.reads.changed(collectionRoute(frame.collection))
         break
       case 'collection.changed':
@@ -932,6 +947,7 @@ export class Client<A extends App<any>> {
       }
       case 'topic.ready': {
         this.topicManager?.settle(frame.topic)
+        this.reads.joined(frame.topic)
         // `expired` means this client's position no longer exists in the log,
         // so whatever it holds is a fragment of unknown shape. Discarding and
         // rebuilding from the replay is the only honest response — appending

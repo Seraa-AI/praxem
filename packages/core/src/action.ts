@@ -90,7 +90,7 @@ export interface ActionDefinition<
    * organization. Any other name is a collection some type owns. A function
    * is given the validated input. Only for `effect: 'read'`.
    */
-  dependsOn?: ReadDependencies<ActionInput<In>>
+  dependsOn?: DependsOnDeclaration<ActionInput<In>>
   /**
    * Middleware for this action alone, running inside the app's and the
    * plugin's. Use it for a rule that genuinely belongs to one action —
@@ -120,7 +120,7 @@ export type ActionEffect = 'read' | 'mutate'
 export type ReturnsDeclaration = string | Record<string, string>
 
 /** See `ActionDefinition.dependsOn`. */
-export type ReadDependencies<Input> = readonly string[] | ((input: Input) => readonly string[])
+export type DependsOnDeclaration<Input> = readonly string[] | ((input: Input) => readonly string[])
 
 export type ActionInput<In> = In extends StandardSchemaV1 ? InferOut<In> : undefined
 

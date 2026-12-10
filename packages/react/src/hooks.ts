@@ -400,7 +400,7 @@ export interface UseReadResult<T> {
   error: Error | undefined
   /** No result yet, or the principal changed and it is being read again. */
   isLoading: boolean
-  /** Read again now: after a change this page made that the server can't announce. */
+  /** Read again now: after a change the server can't announce, such as one outside Praxem. */
   refetch: () => Promise<void>
 }
 
@@ -426,11 +426,7 @@ export function useRead<A extends App<any>, K extends keyof ActionsOf<A> & strin
   const key = JSON.stringify(input ?? null)
   // Keyed by the input's value, not its identity: a literal is a new object each render.
   const handle = useMemo(() => client.read(actionId, inputRef.current), [client, actionId, key])
-  const subscribe = useCallback(
-    (onChange: () => void) => handle.subscribe(() => onChange()),
-    [handle],
-  )
-  const state = useSyncExternalStore(subscribe, handle.get, handle.get)
+  const state = useSyncExternalStore(handle.subscribe, handle.get, handle.get)
   const { error } = state
   return {
     data: state.data,

@@ -76,23 +76,22 @@ export function announcements(
     }
     if ('resource' in change) {
       const { type } = change.resource
-      return [
+      const records: ProjectionRecord[] = [
         {
           ...base,
           topic: topics.resource(type, change.resource.id),
           frame: { t: 'resource.invalidated', resource: change.resource },
         },
-        ...(change.orgId === undefined
-          ? []
-          : [
-              {
-                ...base,
-                id: `ann_${crypto.randomUUID()}`,
-                topic: topics.type(change.orgId, type),
-                frame: { t: 'type.changed', type },
-              } satisfies ProjectionRecord,
-            ]),
       ]
+      if (change.orgId !== undefined) {
+        records.push({
+          ...base,
+          id: `ann_${crypto.randomUUID()}`,
+          topic: topics.type(change.orgId, type),
+          frame: { t: 'type.changed', type },
+        })
+      }
+      return records
     }
     return [
       {
