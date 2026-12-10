@@ -38,6 +38,31 @@ describe('the Express example', () => {
     expect(await (await fetch(`${origin}/health`)).json()).toEqual({ ok: true })
   })
 
+  it('serves an MCP server whose one tool runs the exposed actions', async () => {
+    const origin = await start()
+    const exec = (command: string, token = 'dev-token') =>
+      fetch(`${origin}/api/mcp`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'exec', arguments: { command } },
+        }),
+      })
+
+    expect((await exec('search', 'wrong')).status).toBe(401)
+    const created = await (await exec('call notes.create {"title": "From an agent"}')).text()
+    expect(created).toContain('From an agent')
+    expect(await call(origin, 'notes.list')).toMatchObject({ data: [{ title: 'From an agent' }] })
+    expect(await (await exec('search')).text()).not.toContain('notes.remove')
+  })
+
   it('takes the socket upgrade on the same server', async () => {
     const origin = await start()
     const socket = new WebSocket(`${origin.replace('http', 'ws')}/_ai`)

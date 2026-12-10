@@ -7,6 +7,7 @@ import {
   resourceStore,
   type ResourceStore,
 } from '@praxem/core'
+import { mcp } from '@praxem/mcp'
 import { z } from 'zod'
 import { NoteSchema, type Note } from './schema.ts'
 
@@ -51,13 +52,17 @@ export function createNotesApp() {
       }),
     }),
     actions: (action) => ({
+      // Offered to outside agents too, through the MCP server `notesMcp` sets up.
       list: action({
+        surfaces: ['ui', 'agent', 'mcp'],
+        describe: 'List the notes.',
         effect: 'read',
         output: z.array(NoteSchema),
         returns: 'note',
         execute: (_input, ctx) => ctx.store.notes.list(),
       }),
       create: action({
+        surfaces: ['ui', 'agent', 'mcp'],
         describe: 'Add a note.',
         input: z.object({ title: z.string().trim().min(1).max(200) }),
         output: NoteSchema,
@@ -89,7 +94,29 @@ export type NotesApp = ReturnType<typeof createNotesApp>
 
 /** In memory throughout. A deployed app passes `storage: redis(url)` from `@praxem/redis`. */
 export function createNotesPraxem() {
-  return createPraxem({ app: createNotesApp(), storage: memoryStorage(), singleton: false })
+  return createPraxem({
+    app: createNotesApp(),
+    storage: memoryStorage(),
+    singleton: false,
+    mcp: notesMcp(),
+  })
+}
+
+/**
+ * The MCP server, served at /api/mcp: one `exec` tool over the actions whose
+ * `surfaces` include 'mcp'. Demo auth only — whoever holds the token acts as
+ * the demo user. A real app verifies an OAuth token in `authenticate`, may
+ * answer `reauthorize` from `authorize`, and sets `resource` so clients can
+ * sign in.
+ */
+export function notesMcp(token = 'dev-token') {
+  return mcp({
+    name: 'notes',
+    authenticate: (request) =>
+      request.headers.get('authorization') === `Bearer ${token}`
+        ? { principal: { orgId: 'demo', userId: 'demo' }, token: null }
+        : null,
+  })
 }
 
 export { NoteSchema, type Note } from './schema.ts'
