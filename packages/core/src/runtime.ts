@@ -189,6 +189,16 @@ export const errors = {
  */
 export const DEFAULT_INVOCATION_LEASE_MS = 10_000
 
+/**
+ * How many `ctx.invoke` calls may be nested inside one another.
+ *
+ * Plugins that call each other through contracts form cycles by design, so a
+ * mistake (A calls B calls A) would otherwise recurse until the process ran out
+ * of memory. Real chains are a handful deep; 32 leaves room for recursion over
+ * a tree.
+ */
+export const DEFAULT_MAX_INVOKE_DEPTH = 32
+
 export interface RuntimeOptions<A extends App<any> = App<any>> {
   /** How long a thread's turn lease survives without a heartbeat. Defaults to 15 s. */
   turnLeaseMs?: number
@@ -262,6 +272,12 @@ export interface RuntimeOptions<A extends App<any> = App<any>> {
    * `DEFAULT_INVOCATION_LEASE_MS`, which explains the number.
    */
   invocationLeaseMs?: number
+  /**
+   * How many `ctx.invoke` calls may be nested inside one another: `1` lets an
+   * action invoke one that invokes nothing, `0` refuses every nested call.
+   * Defaults to `DEFAULT_MAX_INVOKE_DEPTH`.
+   */
+  maxInvokeDepth?: number
   /**
    * Where scheduled work goes. Without one, `ctx.schedule` throws rather than
    * dropping the job — a queue that silently discards is worse than no queue.
@@ -394,6 +410,10 @@ export class Runtime<A extends App<any> = App<any>> {
       (!Number.isFinite(options.invocationLeaseMs) || options.invocationLeaseMs <= 0)
     ) {
       throw new Error('invocationLeaseMs must be a positive finite number.')
+    }
+    // Written so NaN fails too: a limit that compares false to everything is no limit.
+    if (options.maxInvokeDepth !== undefined && !(options.maxInvokeDepth >= 0)) {
+      throw new Error('maxInvokeDepth must be zero or more.')
     }
     this.options = options
     this.app = options.app
@@ -1395,6 +1415,7 @@ export class Runtime<A extends App<any> = App<any>> {
           trace,
           thread: options.thread,
           actionId,
+          caller: actionId,
           execution: {
             ...spreadIf('idempotencyKey', idempotencyKey),
             ...spreadIf('attemptId', claim?.token),
@@ -1830,6 +1851,7 @@ export class Runtime<A extends App<any> = App<any>> {
       surface: options.surface ?? 'ui',
       signal: controller.signal,
       trace: { traceId: this.newTraceId(), invocationId: this.newId('read') },
+      caller: `resource:${type}`,
     })
 
     return {
@@ -2184,6 +2206,11 @@ export class Runtime<A extends App<any> = App<any>> {
         | undefined
       /** Names the invocation in warnings — e.g. a write discarded outside a thread. */
       actionId?: string
+      /**
+       * What this work is called in `ctx.trace.callers` of whatever it invokes:
+       * its action id, or `resource:<type>` for a resource's read, which has none.
+       */
+      caller: string
       /** Stable intent and claimed attempt, when this invocation is deduplicated. */
       requestKey?: string
       attemptId?: string
@@ -2241,6 +2268,28 @@ export class Runtime<A extends App<any> = App<any>> {
       ) => {
         const actionId = this.resolveActionId(actionOrId, 'invoke')
 
+        // Each nested call adds its caller, so the length is how deep this call would be.
+        const callers = [...(call.trace.callers ?? []), call.caller]
+        const maxDepth = this.options.maxInvokeDepth ?? DEFAULT_MAX_INVOKE_DEPTH
+        if (callers.length > maxDepth) {
+          // The chain is for the operator: it can name server-only actions, and
+          // depth depends on data, so this may first happen in production.
+          log.error(
+            'invoke.depth-exceeded',
+            `Cannot invoke "${actionId}": it would be nested ${callers.length} deep, past the ` +
+              `limit of ${maxDepth}, which usually means actions calling each other in a loop. ` +
+              `If it is meant to be this deep, raise maxInvokeDepth on createPraxem.`,
+            { actionId, callers: [...callers, actionId] },
+          )
+          throw new RuntimeError(
+            'internal',
+            `Calls nested past the limit of ${maxDepth}. The server log has the chain ` +
+              '(invoke.depth-exceeded).',
+            // The same input loops the same way, so a retry only spends the budget.
+            { retryable: false },
+          )
+        }
+
         const nested = {
           principal: call.principal,
           surface: call.surface,
@@ -2248,6 +2297,7 @@ export class Runtime<A extends App<any> = App<any>> {
           trace: {
             traceId: call.trace.traceId,
             parentInvocationId: call.trace.invocationId,
+            callers,
           },
         }
 
