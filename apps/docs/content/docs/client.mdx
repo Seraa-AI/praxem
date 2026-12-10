@@ -114,7 +114,8 @@ rejoins what is still wanted, resuming threads from their last cursor.
 
 After a reconnect, anything published while the socket was down never arrived. Every record and
 list is marked stale — kept on screen — and whatever is still watched reads again. Turn it off with
-`createClient({ refetchOnReconnect: false })`.
+`createClient({ refetchOnReconnect: false })`. [Live reads](#reads-computed-from-many-records) read
+again on reconnect either way.
 
 ## Reads computed from many records
 
@@ -126,8 +127,8 @@ const { data: total, isLoading, error, refetch } = useRead('ledger.projectTotal'
 ```
 
 The input is compared by value, so an object literal doesn't read on every render. Components
-showing the same action and input share one read. Changes that arrive together cause one read, and
-changes that arrive while a read is in flight cause one more read after it, not one each.
+showing the same action and input share one read. Changes that arrive while a read is in flight
+cause one more read after it, not one each.
 
 The client learns what a read depends on from its result, so it joins those topics after the first
 read, and a change in between would go unheard. When a join is acknowledged it reads once more. The
@@ -136,7 +137,8 @@ its last result and the error; one that has never succeeded joins nothing until 
 `refetch` to try again. Without a socket, the read runs again after this client's own writes.
 
 It is for read actions only. It calls again on every change, so a mutation passed to it is refused
-by the server before it runs. Outside React, `client.read(action, input)` returns a handle with
+by the server before it runs. A custom `HttpTransport` must forward the `readOnly` call option as
+the `praxem-read-only: 1` header for that to hold. Outside React, `client.read(action, input)` returns a handle with
 `get`, `subscribe` and `refetch`; `refetch` does nothing while nothing is subscribed.
 
 ## Changing principal

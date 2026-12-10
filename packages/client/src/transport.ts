@@ -16,7 +16,11 @@ export interface HttpTransport {
     options?: {
       signal?: AbortSignal
       requestKey?: string
-      /** Refuse anything but a read; see `InvokeOptions.readOnly`. */
+      /**
+       * Ask the server to refuse anything but a read, with the
+       * `praxem-read-only: 1` header; see `InvokeOptions.readOnly`. A transport
+       * of your own must send it, or a mutation passed to `useRead` runs.
+       */
       readOnly?: boolean
     },
   ): Promise<ActionResponse>

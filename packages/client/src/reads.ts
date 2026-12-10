@@ -30,7 +30,7 @@ export interface LiveReadsOptions {
   apply(response: ActionResponse): void
   /** Moves on `reset`; a response read under another principal is discarded. */
   epoch(): number
-  /** Absent without a socket: reads then happen once and on `refetch`. */
+  /** Absent without a socket: reads then run again on `refetch` and after this client's own writes. */
   topics: TopicManager | undefined
 }
 
@@ -143,8 +143,9 @@ export class LiveReads {
       return entry.running
     }
     const running = (async () => {
-      // Started a microtask late, so triggers that arrive together, such as
-      // the acknowledgements of one read's joins, become one read.
+      // Started a microtask late, so triggers raised in one turn, such as a
+      // response's changes or a reset, become one read. Frames from the socket
+      // arrive one task each; those merge only while a read is in flight.
       await Promise.resolve()
       do {
         entry.again = false

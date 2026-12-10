@@ -138,7 +138,8 @@ export interface ClientOptions {
    * Whether a reconnect marks everything stale, so what is still being watched
    * reads again. Defaults to `true`: projections published while the socket
    * was down never arrived, and without this a list stays behind until
-   * something else happens to touch it.
+   * something else happens to touch it. Live reads (`read`) re-read on every
+   * rejoin regardless: that is how they hear what they missed.
    */
   refetchOnReconnect?: boolean
 }
@@ -664,7 +665,8 @@ export class Client<A extends App<any>> {
    * const stop = totals.subscribe(({ data }) => render(data))
    * ```
    *
-   * For a read action: a mutation passed here runs again on every change.
+   * For read actions only: a mutation passed here is refused by the server
+   * before it runs.
    * Subscribers to the same action and input share one read. Changes that
    * arrive while a read is in flight cause one more read, not one each.
    */

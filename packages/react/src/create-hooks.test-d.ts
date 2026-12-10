@@ -5,6 +5,7 @@
 import { defineAction, defineApp, definePlugin, defineResource } from '@praxem/core'
 import { z } from 'zod'
 import { createPraxemHooks } from './create-hooks'
+import type { UseReadResult } from './index'
 import { useAction as useAppAction } from './hooks'
 
 const Note = z.object({ id: z.string(), title: z.string() })
@@ -71,7 +72,10 @@ export function ServerOnly() {
 }
 
 export function Reads() {
-  const page = useRead('notes.page', { query: 'q' })
+  const page: UseReadResult<{
+    items: Array<{ id: string; title: string }>
+    nextCursor?: string | undefined
+  }> = useRead('notes.page', { query: 'q' })
   // Output and input inferred from the action.
   const firstTitle: string | undefined = page.data?.items[0]?.title
   // @ts-expect-error the input is checked against the action's schema

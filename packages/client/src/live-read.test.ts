@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ReadDependency } from '@praxem/core'
 import type { ClientFrame, ServerFrame } from '@praxem/protocol'
 import { createClient } from './client'
-import type { ReadState } from './reads'
+import type { ReadHandle, ReadState } from './index'
 import { httpTransport } from './transport'
 import type { ActionResponse, HttpTransport, RealtimeStatus, RealtimeTransport } from './transport'
 
@@ -51,7 +51,6 @@ function setup(
   const push = (frame: ServerFrame) => {
     for (const handler of handlers) handler(frame)
   }
-  /** Acknowledge every join sent so far. */
   /** Acknowledge the joins sent since the last call. */
   let acknowledged = 0
   const ready = () => {
@@ -208,7 +207,7 @@ describe('client.read', () => {
 
   it('reads once more when the socket opens after the first read', async () => {
     const harness = setup({ status: 'connecting' })
-    const total = harness.client.read('ledger.total', { projectId: 'p1' })
+    const total: ReadHandle<unknown> = harness.client.read('ledger.total', { projectId: 'p1' })
     total.subscribe(() => {})
     await settle()
     expect(harness.calls()).toBe(1)

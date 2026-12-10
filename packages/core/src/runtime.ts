@@ -501,7 +501,7 @@ export class Runtime<A extends App<any> = App<any>> {
     )
   }
 
-  /** Where a dependency's changes are announced to this organization. */
+  /** The topic a dependency's changes are announced on, for a caller in `orgId`. */
   private dependencyOf(name: string, orgId: string, actionId: string): ReadDependency {
     const kind = this.dependencyKind(name, actionId)
     return 'type' in kind
@@ -695,9 +695,9 @@ export class Runtime<A extends App<any> = App<any>> {
     if (collection) return this.canWatchCollection(principal, collection)
 
     // Says only that some record changed, never which, so it is the list's to
-    // allow: whoever may list the type, in its own organization. A type no
-    // resource declares is not this, so an app's own topic of that shape
-    // still reaches its definition below.
+    // allow: whoever may list the type, in its own organization. A topic of
+    // this shape naming an undeclared type is not a type topic, so it falls
+    // through to the app's own topic definitions below.
     const typeTopic = this.topics.typeOf(topic)
     if (typeTopic && this.app.resources[typeTopic.type]) {
       if (typeTopic.orgId !== principal.orgId) return false
@@ -1328,7 +1328,8 @@ export class Runtime<A extends App<any> = App<any>> {
     if (options.readOnly && declared && effectOf(declared) !== 'read') {
       throw new RuntimeError(
         'bad_request',
-        `"${actionId}" is not a read, and this caller repeats its calls. Call it as an action.`,
+        `"${actionId}" is not a read. A live read (useRead, client.read) runs only read ` +
+          'actions, since it calls again on every change; call this one through client.actions.',
       )
     }
 

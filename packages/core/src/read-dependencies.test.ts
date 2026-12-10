@@ -8,6 +8,7 @@ import { createHttpHandler } from './http'
 import { silentSink } from './logger'
 import { defineApp, definePlugin } from './plugin'
 import { createRuntime, errors } from './runtime'
+import type { DependsOnDeclaration } from './index'
 import { resourceStore } from './store'
 import { defineTopic } from './topics'
 
@@ -24,7 +25,9 @@ const projectEntries = (projectId: string) => `project:${projectId}:entries`
 /** Who may list entries: anyone but `blocked`. */
 const listers: Guard = ({ principal }) => principal.userId !== 'blocked'
 
-function build(options: { dependsOn?: readonly string[]; projection?: 'on-commit' } = {}) {
+function build(
+  options: { dependsOn?: DependsOnDeclaration<undefined>; projection?: 'on-commit' } = {},
+) {
   const rows: Entry[] = [{ id: 'e1', cents: 100, projectId: 'p1' }]
   const entries = resourceStore<typeof EntrySchema, Entry, void, Omit<Entry, 'id'>>(
     'entry',
