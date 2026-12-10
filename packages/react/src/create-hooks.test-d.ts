@@ -20,11 +20,12 @@ const notes = definePlugin({
       execute: () => ({ items: [] }),
     }),
     get: defineAction({ effect: 'read', output: Note, execute: () => ({ id: '1', title: '' }) }),
+    import: defineAction({ exposure: 'server', execute: () => undefined }),
   },
 })
 const app = defineApp({ plugins: [notes] })
 
-const { useCollection, useResourceState } = createPraxemHooks<typeof app>()
+const { useAction, useCan, useCollection, useResourceState } = createPraxemHooks<typeof app>()
 
 export function Probe() {
   const list = useCollection('notes', { action: 'notes.list' })
@@ -55,4 +56,12 @@ export function ResourceStates() {
   // @ts-expect-error not a resource this app declares
   useResourceState({ type: 'nope', id: '1' })
   return [title, flags, failure]
+}
+
+export function ServerOnly() {
+  // @ts-expect-error a server-only action isn't offered to a client
+  useAction('notes.import')
+  // @ts-expect-error nor can a client ask whether it may call it
+  useCan('notes.import')
+  return useAction('notes.list')
 }

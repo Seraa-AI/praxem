@@ -225,7 +225,8 @@ registerFile: action({
 
 A caller, `ctx.invoke`, jobs and lifecycle hooks reach it. A call over HTTP is answered as if the
 action didn't exist (`404 not_found`), the manifest a client reads leaves it out, a thread message
-can't name it in a command, and it is never offered to a model as a tool. `ctx.invoke` from an
+can't name it in a command, and it is never offered to a model as a tool. The client's types leave it
+out too, so `client.actions` and `useAction` don't offer it and calling it doesn't compile. `ctx.invoke` from an
 action a browser called still reaches it: that call is the server's code, not the browser's.
 
 ### Plugins that call each other

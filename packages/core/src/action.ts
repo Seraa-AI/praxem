@@ -26,6 +26,7 @@ export interface ActionDefinition<
   Out extends StandardSchemaV1 | undefined,
   Facilities extends object,
   Result,
+  Exposure extends ActionExposure = ActionExposure,
 > {
   /** Natural-language description handed to models. */
   describe?: string
@@ -54,7 +55,7 @@ export interface ActionDefinition<
    * stored an upload and then registers it, so the action need not distrust
    * its own input.
    */
-  exposure?: ActionExposure
+  exposure?: Exposure
   /**
    * Which parts of this action's output are resources, so the client can
    * normalize them by identity instead of treating the result as an opaque blob.
@@ -116,7 +117,8 @@ export interface Action<
   Out extends StandardSchemaV1 | undefined = any,
   Facilities extends object = any,
   Result = unknown,
-> extends ActionDefinition<In, Out, Facilities, Result> {
+  Exposure extends ActionExposure = ActionExposure,
+> extends ActionDefinition<In, Out, Facilities, Result, Exposure> {
   readonly kind: 'action'
   /** The contract this action implements, when it was defined from one. */
   readonly ref?: ActionRef<any, any>
@@ -126,6 +128,8 @@ export interface Action<
   readonly _types: {
     input: In extends StandardSchemaV1 ? InferIn<In> : NoInput
     output: Out extends StandardSchemaV1 ? InferOut<Out> : Awaited<Result>
+    /** Literal when declared, so a client's types can leave server-only actions out. */
+    exposure: Exposure
   }
 }
 
@@ -211,8 +215,9 @@ export type ContractImplementation<
   In extends StandardSchemaV1 | undefined,
   Out extends StandardSchemaV1 | undefined,
   Facilities extends object,
+  Exposure extends ActionExposure = ActionExposure,
 > = Omit<
-  ActionDefinition<In, Out, Facilities, ContractResult<Out>>,
+  ActionDefinition<In, Out, Facilities, ContractResult<Out>, Exposure>,
   'input' | 'output' | 'effect' | 'describe'
 > & {
   ref: ActionRef<In, Out>
@@ -227,21 +232,26 @@ export type BoundContractImplementation<
   In extends StandardSchemaV1 | undefined,
   Out extends StandardSchemaV1 | undefined,
   Facilities extends object,
-> = Omit<ContractImplementation<In, Out, Facilities>, 'context'>
+  Exposure extends ActionExposure = ActionExposure,
+> = Omit<ContractImplementation<In, Out, Facilities, Exposure>, 'context'>
 
 export function defineAction<
   In extends StandardSchemaV1 | undefined,
   Out extends StandardSchemaV1 | undefined,
   Facilities extends object = Record<never, never>,
+  Exposure extends ActionExposure = 'public',
 >(
-  definition: ContractImplementation<In, Out, Facilities>,
-): Action<In, Out, Facilities, ContractResult<Out>>
+  definition: ContractImplementation<In, Out, Facilities, Exposure>,
+): Action<In, Out, Facilities, ContractResult<Out>, Exposure>
 export function defineAction<
   In extends StandardSchemaV1 | undefined = undefined,
   Out extends StandardSchemaV1 | undefined = undefined,
   Facilities extends object = Record<never, never>,
   Result = unknown,
->(definition: ActionDefinition<In, Out, Facilities, Result>): Action<In, Out, Facilities, Result>
+  Exposure extends ActionExposure = 'public',
+>(
+  definition: ActionDefinition<In, Out, Facilities, Result, Exposure>,
+): Action<In, Out, Facilities, Result, Exposure>
 export function defineAction(
   definition: ActionDefinition<any, any, any, unknown> | ContractImplementation<any, any, any>,
 ): Action {
@@ -288,7 +298,8 @@ export type BoundActionDefinition<
   Out extends StandardSchemaV1 | undefined,
   Facilities extends object,
   Result,
-> = Omit<ActionDefinition<In, Out, Facilities, Result>, 'context'>
+  Exposure extends ActionExposure = ActionExposure,
+> = Omit<ActionDefinition<In, Out, Facilities, Result, Exposure>, 'context'>
 
 /**
  * Creates actions that already know what they execute with.
@@ -302,16 +313,21 @@ export type BoundActionDefinition<
  * without a `context` property ever appearing next to `execute`.
  */
 export interface ActionFactory<Facilities extends object> {
-  <In extends StandardSchemaV1 | undefined, Out extends StandardSchemaV1 | undefined>(
-    definition: BoundContractImplementation<In, Out, Facilities>,
-  ): Action<In, Out, Facilities, ContractResult<Out>>
+  <
+    In extends StandardSchemaV1 | undefined,
+    Out extends StandardSchemaV1 | undefined,
+    Exposure extends ActionExposure = 'public',
+  >(
+    definition: BoundContractImplementation<In, Out, Facilities, Exposure>,
+  ): Action<In, Out, Facilities, ContractResult<Out>, Exposure>
   <
     In extends StandardSchemaV1 | undefined = undefined,
     Out extends StandardSchemaV1 | undefined = undefined,
     Result = unknown,
+    Exposure extends ActionExposure = 'public',
   >(
-    definition: BoundActionDefinition<In, Out, Facilities, Result>,
-  ): Action<In, Out, Facilities, Result>
+    definition: BoundActionDefinition<In, Out, Facilities, Result, Exposure>,
+  ): Action<In, Out, Facilities, Result, Exposure>
 
   with<Extra extends object>(provider: ContextProvider<Extra>): ActionFactory<Facilities & Extra>
 }
@@ -347,6 +363,17 @@ export function actionsWith<Facilities extends object>(
 }
 
 export type ActionRecord = Record<string, Action<any, any, any, any>>
+
+/**
+ * The actions a client may call: every one but those declared
+ * `exposure: 'server'`, which the network can't reach. Server code
+ * (`createCaller`, `ctx.invoke`) keeps the full set.
+ */
+export type ClientActions<Actions> = {
+  [
+    K in keyof Actions as Actions[K] extends { _types: { exposure: 'server' } } ? never : K
+  ]: Actions[K]
+}
 
 export type ActionInputOf<A> = A extends Action<any, any, any, any> ? A['_types']['input'] : never
 export type ActionOutputOf<A> = A extends Action<any, any, any, any> ? A['_types']['output'] : never

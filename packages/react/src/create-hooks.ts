@@ -1,7 +1,13 @@
 'use client'
 
 import type { CollectionSource, OptimisticView } from '@praxem/client'
-import type { ActionInputOf, ActionOutputOf, App, ResourceEntity } from '@praxem/core'
+import type {
+  ActionInputOf,
+  ActionOutputOf,
+  App,
+  ClientActions,
+  ResourceEntity,
+} from '@praxem/core'
 import {
   type Selection,
   type UseCollectionOptions,
@@ -21,7 +27,8 @@ import {
 import { usePraxemClient, type PraxemProviderProps } from './provider'
 
 type AppTypes<A> = A extends App<any> ? A['_types'] : never
-type ActionsOf<A> = AppTypes<A>['actions']
+// Server-only actions answer `not_found` to a client, so they aren't offered.
+type ActionsOf<A> = ClientActions<AppTypes<A>['actions']>
 type ResourcesOf<A> = AppTypes<A>['resources']
 
 /** What one entry of a collection is, read off the action that resolves it. */

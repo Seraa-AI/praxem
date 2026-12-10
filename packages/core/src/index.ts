@@ -14,6 +14,7 @@ export type {
   ActionRef,
   BoundActionDefinition,
   BoundContractImplementation,
+  ClientActions,
   ContractImplementation,
   ContractResult,
   NoInput,

@@ -6,6 +6,7 @@ import type {
   ActionInputOf,
   ActionOutputOf,
   App,
+  ClientActions,
   PartRecord,
   ResourceEntity,
   StandardSchemaV1,
@@ -40,7 +41,8 @@ import {
 } from './transport'
 
 type AppTypes<A> = A extends App<any> ? A['_types'] : never
-type ActionsOf<A> = AppTypes<A>['actions']
+// Server-only actions answer `not_found` to a client, so they aren't offered.
+type ActionsOf<A> = ClientActions<AppTypes<A>['actions']>
 type ResourcesOf<A> = AppTypes<A>['resources']
 
 /**
