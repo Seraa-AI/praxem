@@ -155,6 +155,32 @@ export interface PraxemOptions<A extends App<any> = App<any>> {
    * that extension carries silently absent.
    */
   extensionHosts?: readonly ExtensionHost[]
+  /**
+   * This process's MCP server, from `@praxem/mcp`'s `mcp()`, served at
+   * `<prefix>/mcp` by `handler` — so wherever Praxem is mounted, MCP is too.
+   *
+   * Required when an action lists `'mcp'` in its `surfaces`: construction fails
+   * without it, rather than serving an app whose MCP actions nothing can reach.
+   * A process that does not serve HTTP, such as a worker, says so with `false`.
+   */
+  mcp?: McpServerFactory | false
+}
+
+/** Builds the MCP server for a runtime. `@praxem/mcp`'s `mcp()` returns one. */
+export type McpServerFactory = (runtime: Runtime) => McpEndpoint
+
+/** An MCP server, as `handler` serves it. */
+export interface McpEndpoint {
+  /** Answers a request to `<prefix>/mcp`. */
+  fetch: (request: Request) => Promise<Response>
+  /**
+   * Where the server's RFC 9728 metadata is served, when it has any. Absolute,
+   * so `handler` answers it only when mounted at the root; a host mounted under
+   * the prefix routes this path to `metadata` itself.
+   */
+  metadataPath: string | undefined
+  metadata: () => Response
+  close: () => Promise<void>
 }
 
 /**
@@ -174,6 +200,8 @@ export interface Praxem<A extends App<any> = App<any>> {
   principal(request: Request): Promise<Principal>
   /** The deployment's `allowedOrigins`, for hosts that check a socket upgrade themselves. */
   readonly allowedOrigins: AllowedOrigins | undefined
+  /** The MCP server `handler` serves, when `mcp` was passed. */
+  readonly mcp: McpEndpoint | undefined
   /**
    * This runtime's logger, for the entry point that opened it.
    *
@@ -439,9 +467,17 @@ export function createPraxem<A extends App<any>>(options: PraxemOptions<A>): Pra
 
   const principal = resolvePrincipal ?? (() => ({ orgId: 'default' }))
 
+  const mcp = mcpEndpoint(runtime, options.mcp, log)
+  const endpoints = new Map<string, (request: Request) => Promise<Response>>()
+  if (mcp) {
+    endpoints.set('/mcp', mcp.fetch)
+    if (mcp.metadataPath) endpoints.set(mcp.metadataPath, async () => mcp.metadata())
+  }
+
   const routes = createRouteHandlers(runtime, {
     principal,
     prefix: options.prefix ?? '/api',
+    endpoints,
     ...spreadIf('onError', options.onError),
     ...spreadIf('maxInFlight', options.maxInFlight),
     ...spreadIf('allowedOrigins', options.allowedOrigins),
@@ -749,6 +785,7 @@ export function createPraxem<A extends App<any>>(options: PraxemOptions<A>): Pra
     handler: routes.handler,
     principal: async (request) => principal(request),
     allowedOrigins: options.allowedOrigins,
+    mcp,
     log,
     async mount(host, mountOptions = {}) {
       const processHost = globalThis as {
@@ -831,7 +868,11 @@ export function createPraxem<A extends App<any>>(options: PraxemOptions<A>): Pra
         // not strand storage connections, just as one failed plugin stop does
         // not prevent the remaining plugins from stopping.
         const errors: unknown[] = []
-        for (const release of [() => runtime.close(), async () => storage.close?.()]) {
+        for (const release of [
+          () => runtime.close(),
+          async () => storage.close?.(),
+          async () => mcp?.close(),
+        ]) {
           try {
             await release()
           } catch (error) {
@@ -909,4 +950,35 @@ function hooksOf(runner: Runner): LifecycleHooks {
     ...spreadIf('onStart', runner.onStart),
     ...spreadIf('onStop', runner.onStop),
   }
+}
+
+/**
+ * The MCP server this process serves, checked against the app: an action
+ * offered to `'mcp'` with no server to reach it through is a mistake to fail
+ * on at construction, not one to find when a client cannot see the tool.
+ */
+function mcpEndpoint(
+  runtime: Runtime,
+  factory: McpServerFactory | false | undefined,
+  log: Logger,
+): McpEndpoint | undefined {
+  const offered = Object.values(runtime.app.actions)
+    .filter((action) => action.surfaces?.includes('mcp'))
+    .map((action) => action.id)
+  if (factory === undefined && offered.length > 0) {
+    throw new Error(
+      `Offered to 'mcp' in surfaces: ${offered.join(', ')}. createPraxem has no \`mcp\`, so ` +
+        'no MCP client could reach them. Pass `mcp: mcp({ ... })` from @praxem/mcp, or ' +
+        '`mcp: false` in a process that serves no HTTP, such as a worker.',
+    )
+  }
+  if (!factory) return undefined
+  if (offered.length === 0) {
+    log.warn(
+      'mcp.empty',
+      "An MCP server is configured, but no action lists 'mcp' in its surfaces, so it offers " +
+        "nothing. Add 'mcp' to the surfaces of the actions outside agents may use.",
+    )
+  }
+  return factory(runtime)
 }

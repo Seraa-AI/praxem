@@ -64,6 +64,12 @@ export interface HttpHandlerOptions {
    * is accepted or refused the same way on either transport.
    */
   maxBodyBytes?: number
+  /**
+   * More endpoints served beside the actions, by path: under the prefix, such
+   * as `/mcp`, or absolute, such as `/.well-known/…`. Each answers its whole
+   * request, after the origin check and inside the in-flight ceiling.
+   */
+  endpoints?: ReadonlyMap<string, (request: Request) => Promise<Response>>
 }
 
 /** See `HttpHandlerOptions.maxInFlight`. */
@@ -128,6 +134,9 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
     }
 
     try {
+      const endpoint = options.endpoints?.get(path)
+      if (endpoint) return await endpoint(request)
+
       // GET /actions — the manifest a model or a client reads.
       // Filtered by the caller's guards, so it lists only what they may call.
       if (request.method === 'GET' && path === '/actions') {

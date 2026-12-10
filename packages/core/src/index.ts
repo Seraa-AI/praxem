@@ -221,6 +221,8 @@ export { createPraxem, memoryStorage } from './praxem'
 export type { LifecycleContext, LifecycleHooks } from './lifecycle'
 export type {
   ConsumerOptions,
+  McpEndpoint,
+  McpServerFactory,
   MountOptions,
   Praxem,
   PraxemOptions,

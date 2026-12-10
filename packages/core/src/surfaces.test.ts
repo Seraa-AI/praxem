@@ -3,8 +3,9 @@ import { z } from 'zod'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import type { Guard } from './guard'
 import { createMemoryIdempotencyStore } from './idempotency'
-import { silentSink } from './logger'
+import { silentSink, type LogRecord } from './logger'
 import { defineApp, definePlugin } from './plugin'
+import { createPraxem, memoryStorage, type McpEndpoint, type PraxemOptions } from './praxem'
 import { createRuntime } from './runtime'
 
 const principal = { orgId: 'org_1', userId: 'u1' }
@@ -121,5 +122,66 @@ describe('surfaces', () => {
         bad: action({ surfaces: ['email'], execute: () => true }),
       }),
     })
+  })
+})
+
+describe('createPraxem with MCP actions', () => {
+  const build = (options: Partial<PraxemOptions> = {}) =>
+    createPraxem({ app, storage: memoryStorage(), log: silentSink, singleton: false, ...options })
+
+  function stub(): McpEndpoint & { closed: boolean } {
+    return {
+      closed: false,
+      fetch: async () => new Response('mcp'),
+      metadataPath: '/.well-known/oauth-protected-resource/api/mcp',
+      metadata: () => Response.json({ resource: 'https://notes.example/api/mcp' }),
+      async close() {
+        this.closed = true
+      },
+    }
+  }
+
+  it('refuses to build without an MCP server, naming the actions it would strand', () => {
+    expect(() => build()).toThrow(/Offered to 'mcp' in surfaces: notes\.export, notes\.write\./)
+  })
+
+  it('builds without one in a process that says it serves none', () => {
+    expect(build({ mcp: false }).mcp).toBeUndefined()
+  })
+
+  it('serves the MCP server under the prefix and its metadata at its own path', async () => {
+    const endpoint = stub()
+    const praxem = build({ mcp: () => endpoint })
+    const response = await praxem.handler(
+      new Request('https://notes.example/api/mcp', { method: 'POST', body: '{}' }),
+    )
+    expect(await response.text()).toBe('mcp')
+    const metadata = await praxem.handler(
+      new Request('https://notes.example/.well-known/oauth-protected-resource/api/mcp'),
+    )
+    expect(await metadata.json()).toEqual({ resource: 'https://notes.example/api/mcp' })
+
+    await praxem.close()
+    expect(endpoint.closed).toBe(true)
+  })
+
+  it('warns when an MCP server is configured but no action is offered to it', () => {
+    const records: LogRecord[] = []
+    const plain = defineApp({
+      plugins: [
+        definePlugin({
+          id: 'plain',
+          actions: (action) => ({ ping: action({ execute: () => 1 }) }),
+        }),
+      ],
+    })
+    createPraxem({
+      app: plain,
+      storage: memoryStorage(),
+      singleton: false,
+      log: (record) => records.push(record),
+      mcp: () => stub(),
+    })
+    expect(records.map((record) => record.event)).toContain('mcp.empty')
   })
 })
