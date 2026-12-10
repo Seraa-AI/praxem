@@ -1,6 +1,6 @@
 import type { ActionContext, ContextProvider } from './context'
 import type { ExtensionAttachment } from './extension'
-import type { Guard } from './guard'
+import type { Guard, Surface } from './guard'
 import { spreadIf } from './optional'
 import type { Middleware } from './middleware'
 import type { InferIn, InferOut, StandardSchemaV1 } from './schema'
@@ -55,6 +55,19 @@ export interface ActionDefinition<
    * its own input.
    */
   exposure?: ActionExposure
+  /**
+   * Which surfaces a remote caller may reach this action from. Defaults to
+   * `['ui', 'agent']`, so an action is offered to an MCP client only when it
+   * lists `'mcp'`: exposing an app to outside agents is a decision made per
+   * action, not something every new action widens by default.
+   *
+   * Checked where `exposure` is — a remote call from an unlisted surface is
+   * answered as if the action did not exist, and it is left out of the
+   * manifest and of `tools()`. Not checked for server code: what an action
+   * calls through `ctx.invoke`, and the jobs it schedules, inherit the
+   * caller's surface for their guards but are not refused by this list.
+   */
+  surfaces?: readonly Surface[]
   /**
    * Which parts of this action's output are resources, so the client can
    * normalize them by identity instead of treating the result as an opaque blob.

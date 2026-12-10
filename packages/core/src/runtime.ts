@@ -48,7 +48,7 @@ import { noTransactions } from './transaction'
 import type { TransactionHandle, TransactionRunner } from './transaction'
 import { defaultTopicScheme } from './topics'
 import { nullThreadWriter } from './thread'
-import { toolNameOf, type ToolDescriptor, type ToolsOptions } from './tools'
+import { toolNameOf, type ToolCallOptions, type ToolDescriptor, type ToolsOptions } from './tools'
 import type { TranscriptMessage } from './thread'
 import { validate, ValidationError } from './schema'
 import type { StandardSchemaV1 } from './schema'
@@ -297,7 +297,7 @@ export interface InvokeOptions {
   /** Set when the invocation belongs to a thread's assistant message. */
   thread?: { threadId: string; messageId: string; answering?: string; lease?: TurnLease }
   trace?: Partial<TraceMeta>
-  /** Who is pressing the button. Defaults to `'ui'`; `tools()` passes `'agent'`. */
+  /** Who is pressing the button. Defaults to `'ui'`; `tools()` passes `'agent'` or the surface it was asked for. */
   surface?: Surface
   /**
    * The call came from a client over the network, not from server code. Set
@@ -485,7 +485,7 @@ export class Runtime<A extends App<any> = App<any>> {
   async can(principal: Principal, actionId: string, options: CanOptions = {}): Promise<boolean> {
     const action = this.app.actions[actionId]
     const plugin = this.app.pluginOf[actionId]
-    if (!action || !plugin || !reachable(action, options.remote)) return false
+    if (!action || !plugin || !reachable(action, options)) return false
     return this.answers(
       {
         principal,
@@ -545,14 +545,12 @@ export class Runtime<A extends App<any> = App<any>> {
    * AI becomes an actor" is a property rather than a slogan.
    */
   async tools(options: ToolsOptions): Promise<ToolDescriptor[]> {
-    // Asked as the agent, because that is who will call them: a tool the guards
-    // would refuse is a tool the model should never be offered. And as a remote
-    // caller: a model acts on what users type, so server-only actions are not
-    // its to call.
-    const visible = await this.admittedActions(options.principal, {
-      surface: 'agent',
-      remote: true,
-    })
+    // Asked as the surface that will call them — the agent, unless an MCP
+    // server asks for its own: a tool the guards would refuse is a tool the
+    // model should never be offered. And as a remote caller: a model acts on
+    // what users type, so server-only actions are not its to call.
+    const surface = options.surface ?? 'agent'
+    const visible = await this.admittedActions(options.principal, { surface, remote: true })
     return visible
       .map((action) => ({
         id: action.id,
@@ -565,12 +563,14 @@ export class Runtime<A extends App<any> = App<any>> {
       .filter((descriptor) => options.filter?.(descriptor) ?? true)
       .map((descriptor) => ({
         ...descriptor,
-        call: async (input: unknown) => {
+        call: async (input: unknown, callOptions: ToolCallOptions = {}) => {
           const { output } = await this.invoke(descriptor.id, input, {
             principal: options.principal,
-            surface: 'agent',
+            surface,
             remote: true,
             ...spreadIf('thread', options.thread),
+            ...spreadIf('requestKey', callOptions.requestKey),
+            ...spreadIf('signal', callOptions.signal),
           })
           return output
         },
@@ -1720,7 +1720,7 @@ export class Runtime<A extends App<any> = App<any>> {
     const plugin = this.app.pluginOf[actionId]
     // A server-only action answers a remote caller exactly as a missing one
     // does, so the network learns nothing about it.
-    if (!action || !plugin || !reachable(action, options.remote))
+    if (!action || !plugin || !reachable(action, options))
       throw new RuntimeError('not_found', `Unknown action: ${actionId}`)
     const invocation = invocationOf(action, plugin, options.surface ?? 'ui')
     await this.refuseUnless(
@@ -2596,9 +2596,18 @@ export function toWireError(error: unknown): WireError {
   return { code: 'internal', message: 'Internal error' }
 }
 
-/** Whether a caller, remote or not, may reach this action at all. See `ActionDefinition.exposure`. */
-function reachable(action: Action, remote: boolean | undefined): boolean {
-  return !(remote && action.exposure === 'server')
+const DEFAULT_SURFACES: readonly Surface[] = ['ui', 'agent']
+
+/**
+ * Whether a caller, remote or not, may reach this action at all. See
+ * `ActionDefinition.exposure` and `ActionDefinition.surfaces`.
+ */
+function reachable(
+  action: Action,
+  { remote, surface = 'ui' }: { remote?: boolean | undefined; surface?: Surface | undefined },
+): boolean {
+  if (!remote) return true
+  return action.exposure !== 'server' && (action.surfaces ?? DEFAULT_SURFACES).includes(surface)
 }
 
 function invocationOf(action: Action, plugin: AnyPlugin, surface: Surface): InvocationMeta {

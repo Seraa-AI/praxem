@@ -262,7 +262,7 @@ export type {
 } from './jobs'
 
 export { actionIdOf, toolNameOf } from './tools'
-export type { ToolDescriptor, ToolsOptions } from './tools'
+export type { ToolCallOptions, ToolDescriptor, ToolsOptions } from './tools'
 
 export { selectResume } from './resume'
 export type { ResumeMode, ResumeRequest, ResumeResolution } from './resume'

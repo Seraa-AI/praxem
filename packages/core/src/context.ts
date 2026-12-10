@@ -135,7 +135,9 @@ export interface RuntimeEnv {
    * already running inside is a cycle — one the reference app closed by
    * importing its own composition root from inside its agent.
    */
-  tools: (options?: Omit<ToolsOptions, 'principal' | 'thread'>) => Promise<ToolDescriptor[]>
+  tools: (
+    options?: Omit<ToolsOptions, 'principal' | 'thread' | 'surface'>,
+  ) => Promise<ToolDescriptor[]>
   /**
    * What was said in this thread before now, from the durable log. Empty
    * outside a thread, which is the honest answer rather than an error.
