@@ -246,7 +246,7 @@ export function defineAction<
   Exposure extends ActionExposure = ActionExposure,
 >(
   definition: ContractImplementation<In, Out, Facilities, Exposure>,
-): Action<In, Out, Facilities, ContractResult<Out>, Exposure>
+): NoInfer<Action<In, Out, Facilities, ContractResult<Out>, Exposure>>
 export function defineAction<
   In extends StandardSchemaV1 | undefined = undefined,
   Out extends StandardSchemaV1 | undefined = undefined,
@@ -255,7 +255,7 @@ export function defineAction<
   Exposure extends ActionExposure = ActionExposure,
 >(
   definition: ActionDefinition<In, Out, Facilities, Result, Exposure>,
-): Action<In, Out, Facilities, Result, Exposure>
+): NoInfer<Action<In, Out, Facilities, Result, Exposure>>
 export function defineAction(
   definition: ActionDefinition<any, any, any, unknown> | ContractImplementation<any, any, any>,
 ): Action {
@@ -323,7 +323,7 @@ export interface ActionFactory<Facilities extends object> {
     Exposure extends ActionExposure = ActionExposure,
   >(
     definition: BoundContractImplementation<In, Out, Facilities, Exposure>,
-  ): Action<In, Out, Facilities, ContractResult<Out>, Exposure>
+  ): NoInfer<Action<In, Out, Facilities, ContractResult<Out>, Exposure>>
   <
     In extends StandardSchemaV1 | undefined = undefined,
     Out extends StandardSchemaV1 | undefined = undefined,
@@ -331,7 +331,7 @@ export interface ActionFactory<Facilities extends object> {
     Exposure extends ActionExposure = ActionExposure,
   >(
     definition: BoundActionDefinition<In, Out, Facilities, Result, Exposure>,
-  ): Action<In, Out, Facilities, Result, Exposure>
+  ): NoInfer<Action<In, Out, Facilities, Result, Exposure>>
 
   with<Extra extends object>(provider: ContextProvider<Extra>): ActionFactory<Facilities & Extra>
 }
