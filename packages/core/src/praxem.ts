@@ -9,8 +9,10 @@ import {
   pendingExtensionValidation,
 } from './extension'
 import type { ExtensionHost } from './extension'
-import { createRouteHandlers } from './http'
-import type { HttpHandlerOptions, RouteHandlers } from './http'
+import { callerOf } from './caller'
+import type { Caller } from './caller'
+import { createRouteHandlers, DEFAULT_MAX_BODY_BYTES, hostRoute } from './http'
+import type { HttpHandlerOptions, RouteHandlers, RouteInput } from './http'
 import { createMemoryIdempotencyStore } from './idempotency'
 import type { IdempotencyStore } from './idempotency'
 import type { JobConsumer, Runner } from './jobs'
@@ -175,6 +177,26 @@ export interface Praxem<A extends App<any> = App<any>> {
   principal(request: Request): Promise<Principal>
   /** The deployment's `allowedOrigins`, for hosts that check a socket upgrade themselves. */
   readonly allowedOrigins: AllowedOrigins | undefined
+  /**
+   * A route of the host's own, such as one that takes an upload, kept to the
+   * rules Praxem's routes keep. A cross-site write is refused, the body is cut
+   * off past `maxBodyBytes`, the handler gets a `caller` acting as the
+   * request's principal, and anything it throws reaches `onError` and is
+   * answered the way Praxem answers it (see `errorResponse`).
+   *
+   * ```ts
+   * export const POST = praxem.route(async (request, caller) => {
+   *   const file = await readFile(request)
+   *   return Response.json(await caller.actions.files.register(file), { status: 201 })
+   * }, { maxBodyBytes: 10 * 1024 * 1024 })
+   * ```
+   *
+   * `maxBodyBytes` defaults to the deployment's, which is sized for JSON input.
+   */
+  route(
+    handler: (request: Request, caller: Caller<A>) => Response | Promise<Response>,
+    options?: { maxBodyBytes?: number },
+  ): (input: RouteInput) => Promise<Response>
   /**
    * This runtime's logger, for the entry point that opened it.
    *
@@ -751,6 +773,17 @@ export function createPraxem<A extends App<any>>(options: PraxemOptions<A>): Pra
     handler: routes.handler,
     principal: async (request) => principal(request),
     allowedOrigins: options.allowedOrigins,
+    route: (handler, routeOptions = {}) =>
+      hostRoute(
+        runtime,
+        {
+          principal,
+          maxBodyBytes: routeOptions.maxBodyBytes ?? options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
+          ...spreadIf('onError', options.onError),
+          ...spreadIf('allowedOrigins', options.allowedOrigins),
+        },
+        (request, principal) => handler(request, callerOf<A>(runtime, principal)),
+      ),
     log,
     async mount(host, mountOptions = {}) {
       const processHost = globalThis as {

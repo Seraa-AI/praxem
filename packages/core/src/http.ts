@@ -107,20 +107,9 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
     const url = new URL(request.url)
     const path = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : url.pathname
 
-    // Every POST runs as whoever the request's cookies name, so a page on
-    // another site must not be able to send one. GETs read only the manifest.
-    if (
-      request.method !== 'GET' &&
-      request.method !== 'HEAD' &&
-      !originAllowed(
-        { origin: request.headers.get('origin'), host: request.headers.get('host') ?? url.host },
-        options.allowedOrigins,
-      )
-    ) {
-      return errorResponse(
-        new RuntimeError('forbidden', 'Requests from this origin are not allowed.'),
-        runtime.log,
-      )
+    // GETs read only the manifest.
+    if (!sentFromAllowedOrigin(request, options.allowedOrigins)) {
+      return errorResponse(crossOrigin(), runtime.log)
     }
 
     try {
@@ -188,19 +177,10 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
 
 /**
  * The response Praxem's own routes send for a failure: the status for its code,
- * the same `{ error }` body, and `Retry-After` when the refusal has an expiry.
- *
- * For a route the host writes itself, such as one that takes an upload and
- * calls an action through `createCaller`, so a refusal reads the same to a
- * client whichever route it came from:
- *
- * ```ts
- * try {
- *   return Response.json(await caller.actions.files.register(input), { status: 201 })
- * } catch (error) {
- *   return errorResponse(error, praxem.log)
- * }
- * ```
+ * the same `{ error }` body, and `Retry-After` when the refusal says how long
+ * to wait. `praxem.route` answers through this; a host serving routes without
+ * `createPraxem` calls it itself, so a refusal reads the same to a client
+ * whichever route it came from.
  *
  * An error that is not a `RuntimeError` was not classified, so its text may be
  * a driver's: it is logged to `log` and answered with a generic 500.
@@ -235,6 +215,99 @@ export function errorResponse(error: unknown, log: Logger): Response {
       ? {}
       : { 'retry-after': String(Math.max(1, Math.ceil(error.retryAfterMs / 1000))) },
   )
+}
+
+/**
+ * Whether a request that writes may run as whoever its cookies name. A page on
+ * another site must not be able to send one; a GET or HEAD only reads.
+ */
+function sentFromAllowedOrigin(request: Request, allowed: AllowedOrigins | undefined): boolean {
+  if (request.method === 'GET' || request.method === 'HEAD') return true
+  return originAllowed(
+    {
+      origin: request.headers.get('origin'),
+      // A Request built in code, as a test builds one, has no Host header.
+      host: request.headers.get('host') ?? new URL(request.url).host,
+    },
+    allowed,
+  )
+}
+
+const crossOrigin = () =>
+  new RuntimeError('forbidden', 'Requests from this origin are not allowed.')
+
+const bodyTooLarge = (maxBytes: number) =>
+  new RuntimeError('too_large', `Request body exceeds ${maxBytes} bytes`)
+
+/** What a host route gets besides the request: who is calling. */
+export interface HostRouteOptions {
+  principal: (request: Request) => Principal | Promise<Principal>
+  onError?: HttpHandlerOptions['onError']
+  allowedOrigins?: AllowedOrigins
+  /** The largest body the route may read. */
+  maxBodyBytes: number
+}
+
+/**
+ * A route the host writes, held to the rules Praxem's own routes keep: the
+ * origin check, a body ceiling counted while the body is read, the principal
+ * resolved before the handler runs, and failures reported to `onError` and
+ * answered by `errorResponse`. `praxem.route` is this with the deployment's
+ * options filled in.
+ */
+export function hostRoute(
+  runtime: Runtime,
+  options: HostRouteOptions,
+  handler: (request: Request, principal: Principal) => Response | Promise<Response>,
+): (input: RouteInput) => Promise<Response> {
+  return async (input) => {
+    const request = input instanceof Request ? input : input.request
+    const limited = limitBody(request, options.maxBodyBytes)
+    try {
+      if (!sentFromAllowedOrigin(request, options.allowedOrigins)) throw crossOrigin()
+      if (limited.declaredTooLarge) throw bodyTooLarge(options.maxBodyBytes)
+      return await handler(limited.request, await options.principal(request))
+    } catch (thrown) {
+      // Whatever read the body failed in its own words, `formData()` with a
+      // TypeError; the reason it failed is that the body was cut off here.
+      const error = limited.exceeded() ? bodyTooLarge(options.maxBodyBytes) : thrown
+      options.onError?.(error, {})
+      return errorResponse(error, runtime.log)
+    }
+  }
+}
+
+/**
+ * The request with its body cut off past `maxBytes`. `Content-Length` refuses
+ * an honest oversized request before anything is read; counting refuses a
+ * chunked one, or one whose header lied, once it passes the limit.
+ */
+function limitBody(
+  request: Request,
+  maxBytes: number,
+): { request: Request; declaredTooLarge: boolean; exceeded: () => boolean } {
+  const declaredTooLarge = Number(request.headers.get('content-length')) > maxBytes
+  let exceeded = false
+  if (!request.body || declaredTooLarge) {
+    return { request, declaredTooLarge, exceeded: () => exceeded }
+  }
+  let size = 0
+  const counted = request.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        size += chunk.byteLength
+        if (size > maxBytes) {
+          exceeded = true
+          controller.error(bodyTooLarge(maxBytes))
+          return
+        }
+        controller.enqueue(chunk)
+      },
+    }),
+  )
+  // `duplex` is required by Node for a streamed body, and missing from the DOM types.
+  const init: RequestInit & { duplex: 'half' } = { body: counted, duplex: 'half' }
+  return { request: new Request(request, init), declaredTooLarge, exceeded: () => exceeded }
 }
 
 /** Resource changes in wire form; collection invalidations keep their name. */
@@ -283,7 +356,7 @@ async function readJson(request: Request, maxBytes: number): Promise<unknown> {
  * a chunked one, or one whose header lied, as soon as it passes the limit.
  */
 async function readText(request: Request, maxBytes: number): Promise<string> {
-  const tooLarge = () => new RuntimeError('too_large', `Request body exceeds ${maxBytes} bytes`)
+  const tooLarge = () => bodyTooLarge(maxBytes)
   const declared = Number(request.headers.get('content-length'))
   if (declared > maxBytes) throw tooLarge()
   if (!request.body) return ''
