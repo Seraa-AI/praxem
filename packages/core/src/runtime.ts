@@ -193,9 +193,9 @@ export const DEFAULT_INVOCATION_LEASE_MS = 10_000
  * How many `ctx.invoke` calls may be nested inside one another.
  *
  * Plugins that call each other through contracts form cycles by design, so a
- * mistake (A calls B calls A) would otherwise recurse until the stack or the
- * transaction gave out. Real chains are a handful deep; 32 leaves room for
- * recursion over a tree while still failing within milliseconds.
+ * mistake (A calls B calls A) would otherwise recurse until the process ran out
+ * of memory. Real chains are a handful deep; 32 leaves room for recursion over
+ * a tree.
  */
 export const DEFAULT_MAX_INVOKE_DEPTH = 32
 
@@ -272,7 +272,11 @@ export interface RuntimeOptions<A extends App<any> = App<any>> {
    * `DEFAULT_INVOCATION_LEASE_MS`, which explains the number.
    */
   invocationLeaseMs?: number
-  /** How deep `ctx.invoke` calls may nest. Defaults to `DEFAULT_MAX_INVOKE_DEPTH`. */
+  /**
+   * How many `ctx.invoke` calls may be nested inside one another: `1` lets an
+   * action invoke one that invokes nothing, `0` refuses every nested call.
+   * Defaults to `DEFAULT_MAX_INVOKE_DEPTH`.
+   */
   maxInvokeDepth?: number
   /**
    * Where scheduled work goes. Without one, `ctx.schedule` throws rather than
@@ -406,6 +410,10 @@ export class Runtime<A extends App<any> = App<any>> {
       (!Number.isFinite(options.invocationLeaseMs) || options.invocationLeaseMs <= 0)
     ) {
       throw new Error('invocationLeaseMs must be a positive finite number.')
+    }
+    // Written so NaN fails too: a limit that compares false to everything is no limit.
+    if (options.maxInvokeDepth !== undefined && !(options.maxInvokeDepth >= 0)) {
+      throw new Error('maxInvokeDepth must be zero or more.')
     }
     this.options = options
     this.app = options.app
@@ -1407,6 +1415,7 @@ export class Runtime<A extends App<any> = App<any>> {
           trace,
           thread: options.thread,
           actionId,
+          caller: actionId,
           execution: {
             ...spreadIf('idempotencyKey', idempotencyKey),
             ...spreadIf('attemptId', claim?.token),
@@ -1842,6 +1851,7 @@ export class Runtime<A extends App<any> = App<any>> {
       surface: options.surface ?? 'ui',
       signal: controller.signal,
       trace: { traceId: this.newTraceId(), invocationId: this.newId('read') },
+      caller: `resource:${type}`,
     })
 
     return {
@@ -2196,6 +2206,11 @@ export class Runtime<A extends App<any> = App<any>> {
         | undefined
       /** Names the invocation in warnings — e.g. a write discarded outside a thread. */
       actionId?: string
+      /**
+       * What this work is called in `ctx.trace.callers` of whatever it invokes:
+       * its action id, or `resource:<type>` for a resource's read, which has none.
+       */
+      caller: string
       /** Stable intent and claimed attempt, when this invocation is deduplicated. */
       requestKey?: string
       attemptId?: string
@@ -2253,17 +2268,16 @@ export class Runtime<A extends App<any> = App<any>> {
       ) => {
         const actionId = this.resolveActionId(actionOrId, 'invoke')
 
-        const callers = [
-          ...(call.trace.callers ?? []),
-          ...(call.actionId === undefined ? [] : [call.actionId]),
-        ]
+        // Each nested call adds its caller, so the length is how deep this call would be.
+        const callers = [...(call.trace.callers ?? []), call.caller]
         const maxDepth = this.options.maxInvokeDepth ?? DEFAULT_MAX_INVOKE_DEPTH
-        if (callers.length >= maxDepth) {
+        if (callers.length > maxDepth) {
           throw new RuntimeError(
             'internal',
-            `Cannot invoke "${actionId}": calls are nested ${callers.length} deep, past the limit ` +
-              `of ${maxDepth}, which usually means actions calling each other in a loop. ` +
-              `The most recent callers: ${[...callers.slice(-8), actionId].join(' → ')}.`,
+            `Cannot invoke "${actionId}": it would be nested ${callers.length} deep, past the ` +
+              `limit of ${maxDepth}, which usually means actions calling each other in a loop. ` +
+              `The chain ends: ${[...callers.slice(-8), actionId].join(' → ')}. If it is meant ` +
+              'to be this deep, raise maxInvokeDepth on createPraxem.',
           )
         }
 
