@@ -1,0 +1,125 @@
+---
+title: MCP
+description: Serve a Praxem app to outside agents — Claude, Cursor — as one exec tool over the actions you expose.
+---
+
+`@praxem/mcp` turns a Praxem app into a remote [MCP](https://modelcontextprotocol.io) server. An
+agent outside the app connects as a person, and calls the actions you exposed to it through the same
+`invoke` a button uses: validation, guards, middleware, transactions, request keys and projection
+all apply.
+
+```bash
+pnpm add @praxem/mcp
+```
+
+## Exposing actions
+
+Nothing is exposed until an action lists `'mcp'` in its [surfaces](/docs/concepts#surfaces):
+
+```ts
+actions: (action) => ({
+  list: action({ surfaces: ['ui', 'agent', 'mcp'], effect: 'read', describe: 'List the notes.', ... }),
+  create: action({ surfaces: ['ui', 'mcp'], describe: 'Add a note.', input, ... }),
+})
+```
+
+`describe` is what the agent reads, so write it for a model. Guards still apply: an action a guard
+refuses to this person is not shown to them.
+
+## Serving it
+
+Pass the server to `createPraxem`, beside the rest of the deployment:
+
+```ts
+import { createPraxem } from '@praxem/core'
+import { mcp } from '@praxem/mcp'
+
+export const praxem = createPraxem({
+  app,
+  storage,
+  mcp: mcp({
+    name: 'notes',
+
+    // Who is this? Verify the credential your own way; null answers 401.
+    authenticate: async (request) => {
+      const token = await verifyAccessToken(request.headers.get('authorization'))
+      return token ? { principal: { orgId: token.orgId, userId: token.sub }, token } : null
+    },
+
+    // Is this token enough for this action, now? Asked before every call.
+    authorize: ({ tool, token }) => {
+      const needed = tool.effect === 'read' ? 'notes:read' : 'notes:write'
+      return token.scopes.includes(needed)
+        ? 'allow'
+        : { reauthorize: [...token.scopes, needed], message: 'Approve editing notes' }
+    },
+
+    // Where a client that gets 401 signs in (RFC 9728).
+    resource: {
+      url: 'https://app.example/api/mcp',
+      authorizationServers: ['https://auth.example'],
+    },
+  }),
+})
+```
+
+`praxem.handler` serves it at `<prefix>/mcp` — `/api/mcp` by default — so wherever Praxem is already
+mounted, the MCP server is too, with no route of its own. `praxem.close()` closes it.
+
+With `resource` set, the sign-in metadata lives at a root path,
+`/.well-known/oauth-protected-resource/api/mcp`. `praxem.handler` answers it when mounted at the
+root; a host that mounts Praxem under `/api` routes that one path itself. In Express:
+
+```ts
+import { sendWebResponse } from '@praxem/node-ws'
+
+app.get(praxem.mcp!.metadataPath!, (_req, res) => sendWebResponse(res, praxem.mcp!.metadata()))
+```
+
+An action that lists `'mcp'` with no server to reach it through is a mistake, so `createPraxem`
+refuses to build without `mcp` and names the actions. A process that serves no HTTP, such as a
+worker, passes `mcp: false`. A server configured with no action to offer is logged as `mcp.empty`.
+
+`createMcpHandler(praxem, options)` builds the same server for a host that wants to mount it itself.
+
+Authentication and what a token was granted are the app's: Praxem reads nothing from the request
+but what `authenticate` returns, and never compares scopes itself.
+
+## One tool
+
+The server offers a single tool, `exec`, driven by commands. A model reasons about one tool more
+easily than about a hundred, and the list it searches is the one this person may use:
+
+| Command                       | Does                                                 |
+| ----------------------------- | ---------------------------------------------------- |
+| `help`                        | lists the commands, and the topics `learn` knows     |
+| `learn [topic…]`              | the app's own vocabulary, from the `learn` option    |
+| `search [words]`              | finds exposed actions by id and description          |
+| `info <action>`               | an action's description and its input as JSON Schema |
+| `call [--key k] <action> {…}` | runs it; repeating a key returns the first outcome   |
+
+Errors come back as tool errors with their code — `validation_failed: …`, `forbidden: …` — and
+never with a stack. An app that wants agents to know more ships skills or instructions that point at
+these commands; `instructions` appends text to the tool's description.
+
+## Asking for more access
+
+What a person may never do belongs in guards, which hide the action. What they may do but have not
+granted this client yet belongs in `authorize`. When it answers `reauthorize`, the request is
+answered `403 insufficient_scope` with those scopes, before the action runs; the client sends the
+person back to approve them and retries with the new token. List the complete set the token should
+carry, not only the missing scopes.
+
+## Schemas
+
+A model is shown each input as JSON Schema, read from the schema itself through
+[Standard JSON Schema](https://standardschema.dev), so Praxem depends on no schema library. zod ≥ 4.2
+implements it. An exposed action whose input cannot describe itself would leave the model guessing,
+so `createPraxem` refuses to start and names it. For another library, pass
+`toJsonSchema: (schema) => …`.
+
+## Not yet
+
+- Marking every action of a plugin as `'mcp'` at once.
+- Tying a call's output to a Praxem thread. An action that should converse can open one itself.
+- Progress for long calls: `exec` answers when the action does.
