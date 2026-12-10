@@ -676,6 +676,7 @@ describe('projection', () => {
     expect(frames.map(([topic, frame]) => `${frame.t} ${topic}`)).toEqual([
       'resource.updated resource/note/note_1',
       'collection.invalidated collection/note.list',
+      'type.changed changes/note/test',
     ])
   })
 
@@ -1715,10 +1716,11 @@ describe('commit-safe delivery', () => {
     // The intent was durable, so recovery is delivery — never re-execution.
     broken = false
     const count = await runtime.drainProjections()
-    expect(count).toBe(2)
+    expect(count).toBe(3)
     expect(delivered.map((frame) => frame.t)).toEqual([
       'resource.updated',
       'collection.invalidated',
+      'type.changed',
     ])
 
     // And nothing is delivered twice.

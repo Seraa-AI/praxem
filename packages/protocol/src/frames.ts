@@ -202,6 +202,13 @@ export type ServerFrame =
   | { t: 'resource.invalidated'; resource: ResourceRefWire }
   | { t: 'collection.invalidated'; collection: string; key?: string }
   /**
+   * Some record of this type changed, in the organization whose topic this is.
+   *
+   * No record and no data: it is for a read that computes something from many
+   * records, such as a total, and is told only that it should run again.
+   */
+  | { t: 'type.changed'; type: string }
+  /**
    * Who joined and left this list, with the records that joined.
    *
    * Sent instead of `collection.invalidated` only for a list its store declared

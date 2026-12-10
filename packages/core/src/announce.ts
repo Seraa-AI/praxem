@@ -10,7 +10,11 @@ import { defaultTopicScheme, type TopicScheme } from './topics'
  * socket), for a write that granted or revoked access.
  */
 export type ExternalChange =
-  | { resource: ResourceRefWire }
+  /**
+   * With `orgId`, reads computed from the record's type in that organization
+   * (`dependsOn`) are re-run too. Without it, only the record's watchers hear.
+   */
+  | { resource: ResourceRefWire; orgId?: string }
   | { collection: string; key?: string }
   | { revalidate: SessionMatch }
 
@@ -50,7 +54,7 @@ export function announcements(
   const topics = options.topics ?? defaultTopicScheme
   const invocationId = options.source ?? 'external'
   const createdAt = new Date().toISOString()
-  return changes.map((change): ProjectionRecord => {
+  return changes.flatMap((change): ProjectionRecord[] => {
     const base = {
       kind: 'projection',
       id: `ann_${crypto.randomUUID()}`,
@@ -58,31 +62,48 @@ export function announcements(
       createdAt,
     } as const
     if ('revalidate' in change) {
-      return {
-        ...base,
-        topic: topics.sessionControl(),
-        frame: {
-          t: 'sessions.revalidate',
-          ...spreadIf('orgId', change.revalidate.orgId),
-          ...spreadIf('userId', change.revalidate.userId),
+      return [
+        {
+          ...base,
+          topic: topics.sessionControl(),
+          frame: {
+            t: 'sessions.revalidate',
+            ...spreadIf('orgId', change.revalidate.orgId),
+            ...spreadIf('userId', change.revalidate.userId),
+          },
         },
-      }
+      ]
     }
     if ('resource' in change) {
-      return {
+      const { type } = change.resource
+      return [
+        {
+          ...base,
+          topic: topics.resource(type, change.resource.id),
+          frame: { t: 'resource.invalidated', resource: change.resource },
+        },
+        ...(change.orgId === undefined
+          ? []
+          : [
+              {
+                ...base,
+                id: `ann_${crypto.randomUUID()}`,
+                topic: topics.type(change.orgId, type),
+                frame: { t: 'type.changed', type },
+              } satisfies ProjectionRecord,
+            ]),
+      ]
+    }
+    return [
+      {
         ...base,
-        topic: topics.resource(change.resource.type, change.resource.id),
-        frame: { t: 'resource.invalidated', resource: change.resource },
-      }
-    }
-    return {
-      ...base,
-      topic: topics.collection(change.collection, change.key),
-      frame: {
-        t: 'collection.invalidated',
-        collection: change.collection,
-        ...spreadIf('key', change.key),
+        topic: topics.collection(change.collection, change.key),
+        frame: {
+          t: 'collection.invalidated',
+          collection: change.collection,
+          ...spreadIf('key', change.key),
+        },
       },
-    }
+    ]
   })
 }

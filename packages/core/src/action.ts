@@ -76,6 +76,22 @@ export interface ActionDefinition<
    */
   returns?: ReturnsDeclaration
   /**
+   * What a read is computed from, so a client showing its result reads it
+   * again when that changes: `useRead` and `client.read` re-run it. For a read
+   * that returns derived data, such as a total, which no record change would
+   * otherwise reach.
+   *
+   * ```ts
+   * dependsOn: ['transaction', 'counterparty']
+   * dependsOn: (input) => [`project:${input.projectId}:payees`, 'transaction']
+   * ```
+   *
+   * A declared resource type means any record of that type, in the caller's
+   * organization. Any other name is a collection some type owns. A function
+   * is given the validated input. Only for `effect: 'read'`.
+   */
+  dependsOn?: ReadDependencies<ActionInput<In>>
+  /**
    * Middleware for this action alone, running inside the app's and the
    * plugin's. Use it for a rule that genuinely belongs to one action —
    * anything broader belongs on the plugin, where it cannot be forgotten.
@@ -102,6 +118,9 @@ export type ActionEffect = 'read' | 'mutate'
  * to resource types. Arrays are handled in both forms.
  */
 export type ReturnsDeclaration = string | Record<string, string>
+
+/** See `ActionDefinition.dependsOn`. */
+export type ReadDependencies<Input> = readonly string[] | ((input: Input) => readonly string[])
 
 export type ActionInput<In> = In extends StandardSchemaV1 ? InferOut<In> : undefined
 

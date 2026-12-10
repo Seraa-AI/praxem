@@ -1,4 +1,9 @@
-import type { ActionManifestEntry, ResourceEnvelope, WireChange } from '@praxem/core'
+import type {
+  ActionManifestEntry,
+  ReadDependency,
+  ResourceEnvelope,
+  WireChange,
+} from '@praxem/core'
 import { spreadIf } from '@praxem/core'
 import type { ClientFrame, ServerFrame, Topic, WireError } from '@praxem/protocol'
 import { PROTOCOL_VERSION, SOCKET_CLOSE, decodeServerFrame, encodeFrame } from '@praxem/protocol'
@@ -36,6 +41,8 @@ export interface ActionResponse {
   data: unknown
   changes?: WireChange[]
   resources?: ResourceEnvelope[]
+  /** What a read with `dependsOn` is computed from, as topics to join. */
+  depends?: ReadDependency[]
 }
 
 export interface HttpTransportOptions {
@@ -71,6 +78,7 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
         data?: unknown
         changes?: WireChange[]
         resources?: ResourceEnvelope[]
+        depends?: ReadDependency[]
         error?: {
           code: string
           message: string
@@ -90,6 +98,7 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
         data: body.data,
         ...spreadIf('changes', body.changes),
         ...spreadIf('resources', body.resources),
+        ...spreadIf('depends', body.depends),
       }
     },
 

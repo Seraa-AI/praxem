@@ -6,6 +6,7 @@ export type {
   ActionDefinition,
   ActionEffect,
   ActionExposure,
+  ReadDependencies,
   ReturnsDeclaration,
   ActionFactory,
   ActionInputOf,
@@ -213,6 +214,7 @@ export {
 } from './runtime'
 export type {
   ActionManifestEntry,
+  ReadDependency,
   CanOptions,
   InvokeOptions,
   InvokeResult,
