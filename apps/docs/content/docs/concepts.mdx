@@ -350,6 +350,37 @@ would carry it becomes an invalidation of the list. Each client then reads the r
 That costs one read per watcher per change. Only declare it where the record really differs by
 reader.
 
+## Reads computed from many records
+
+A read that returns a total, a balance or a list of alerts returns no record, so no record's topic
+reaches it when what it was computed from changes. Say what it depends on, and a client showing it
+reads it again:
+
+```ts
+projectTotal: action({
+  effect: 'read',
+  input: z.object({ projectId: z.string() }),
+  dependsOn: ({ projectId }) => [`project:${projectId}:payees`, 'transaction'],
+  execute: ...,
+})
+```
+
+A resource type, `'transaction'` here, means any record of that type in the caller's organization:
+every write that touches one tells the type's readers it changed, without sending the record. Any
+other name is a collection a type owns. Use a type when the read depends on values that change in
+place. Updating a record doesn't change which lists it's in, so a collection wouldn't hear it. A
+name that is neither is refused when the runtime is created, or when the read runs if it comes
+from the input.
+
+A type change goes to the organization that wrote it. A job that runs as `system` and changes an
+organization's records is heard by nobody there, so it runs as that organization, or announces the
+change with `orgId` (below).
+
+Watching a type is allowed to whoever may list it, in its own organization. A dependency the caller
+may not watch is refused like any other join: the read still works, but doesn't update live.
+
+On the client, use [`useRead`](/docs/client#reads-computed-from-many-records).
+
 ## Changes made outside an action
 
 Some writes don't go through an action: a code path you haven't moved yet, a script, an import. Its
@@ -362,6 +393,9 @@ await praxem.runtime.announce([
   { collection: 'notes', key: orgId },
 ])
 ```
+
+Add `orgId` to a resource, `{ resource: { type: 'note', id }, orgId }`, and reads that depend on
+its type in that organization run again too.
 
 An announcement is always an invalidation, never data. The writer can't know what each reader may
 see or what version the record now has, and an invalidation is right either way. For a process that

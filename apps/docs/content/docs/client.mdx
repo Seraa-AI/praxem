@@ -116,6 +116,24 @@ After a reconnect, anything published while the socket was down never arrived. E
 list is marked stale — kept on screen — and whatever is still watched reads again. Turn it off with
 `createClient({ refetchOnReconnect: false })`.
 
+## Reads computed from many records
+
+`useRead` shows a read action's result, and reads it again whenever something the action declared
+in [`dependsOn`](/docs/concepts#reads-computed-from-many-records) changes, in this tab or another:
+
+```tsx
+const { data: total, isLoading, error, refetch } = useRead('ledger.projectTotal', { projectId })
+```
+
+The input is compared by value, so an object literal doesn't read on every render. Components
+showing the same action and input share one read. A burst of changes costs at most two reads: the
+one in flight, and one after it for everything that arrived meanwhile.
+
+The first read happens before the client has joined what it depends on, so a change in between
+would go unheard. Once the joins are acknowledged it reads once more. After a reconnect, and after
+`client.reset()`, it reads again. Outside React, `client.read(action, input)` returns a handle with
+`get`, `subscribe` and `refetch`.
+
 ## Changing principal
 
 Call `client.reset()` when the user signs out or switches organization. It empties the cache, thread
