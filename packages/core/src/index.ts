@@ -239,6 +239,7 @@ export {
   DEFAULT_MAX_IN_FLIGHT,
   createHttpHandler,
   createRouteHandlers,
+  errorResponse,
 } from './http'
 export { originAllowed } from './origin'
 export type { AllowedOrigins, OriginHeaders } from './origin'

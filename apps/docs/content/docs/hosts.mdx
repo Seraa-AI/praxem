@@ -173,3 +173,62 @@ server.listen(3000)
 `praxem.handler` is `(request: Request) => Promise<Response>`, and `praxem.routes` has `GET` and `POST`
 of the same shape, so Hono, Next.js route handlers, Bun and Deno serve HTTP with no adapter. The
 socket needs a host that can hand over an upgrade; on Node, use `attachNodeSockets`.
+
+## Uploads and other routes of your own
+
+Action input is JSON, so a file doesn't go to an action. The bytes go wherever your app keeps files,
+through a route of yours or an uploader such as Uppy, and the action gets what describes them: a
+key, a name, a size, a hash. Jobs, threads and agents then see the same input a person's call sent,
+and an agent never has to produce bytes.
+
+A route that takes the file itself reads the form, stores the bytes, and calls the action through
+`createCaller`, so the call goes through the same guards, validation and transaction as one from the
+browser:
+
+```ts
+// src/routes/upload.ts
+import { createCaller, errorResponse, originAllowed, RuntimeError } from '@praxem/core'
+import { praxem } from '../server/praxem'
+
+const MAX_BYTES = 10 * 1024 * 1024
+
+export async function POST(request: Request) {
+  try {
+    // Praxem checks these on its own routes; this one is yours.
+    const headers = { origin: request.headers.get('origin'), host: request.headers.get('host') }
+    if (!originAllowed(headers, praxem.allowedOrigins)) {
+      throw new RuntimeError('forbidden', 'Requests from this origin are not allowed.')
+    }
+    // `formData()` buffers the whole body, so refuse an oversized one first.
+    if (Number(request.headers.get('content-length')) > MAX_BYTES) {
+      throw new RuntimeError('too_large', 'Statements are 10 MB at most.')
+    }
+    const file = (await request.formData()).get('file')
+    if (!(file instanceof File)) throw new RuntimeError('bad_request', 'Send a "file" field.')
+
+    const stored = await files.put(file) // your storage: a disk, S3, R2
+    const caller = createCaller(praxem.runtime, await praxem.principal(request))
+    const record = await caller.actions.statements.register({
+      key: stored.key,
+      name: file.name,
+      size: file.size,
+    })
+    return Response.json(record, { status: 201 })
+  } catch (error) {
+    return errorResponse(error, praxem.log)
+  }
+}
+```
+
+`errorResponse` answers the way Praxem's own routes do: the status for the error's code, the same
+`{ error }` body, and `Retry-After` when the refusal has one. A client handles a refused upload the
+way it handles a refused action. An error that isn't a `RuntimeError` is logged and answered with a
+generic 500, so a storage driver's message never reaches the browser.
+
+Mark an action only this route calls `exposure: 'server'`, and it can trust the key and size, since
+no browser can send them. See [Calling actions from server code](/docs/concepts#calling-actions-from-server-code).
+
+When the browser uploads straight to storage, for example Uppy to S3 with a presigned URL, there's
+no route of yours in between: the client calls an ordinary action with the key once the upload
+finishes. That action can't trust what it's sent, so it checks that the key exists and belongs to
+the caller before recording it.

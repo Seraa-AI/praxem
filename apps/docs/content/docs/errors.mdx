@@ -25,6 +25,9 @@ throw errors.notFound('No note with that id.') // the client reads this, with a 
 | `errors.badRequest`   | `bad_request`  |
 | `errors.conflict`     | `conflict`     |
 
+A route you write yourself answers the same way with `errorResponse(error, praxem.log)`. See
+[Uploads and other routes of your own](/docs/hosts#uploads-and-other-routes-of-your-own).
+
 ## Whether to retry
 
 A refusal says whether repeating it can help. `retryable` is defaulted per code and overridden

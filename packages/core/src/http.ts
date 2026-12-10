@@ -7,6 +7,7 @@ import type { Principal } from './context'
 import type { Runtime } from './runtime'
 import type { ResourceListInput } from './resource'
 import type { Change } from './store'
+import type { Logger } from './logger'
 import { RuntimeError, toEntryWire, toWireError } from './runtime'
 
 /** What an action call reports back about the resources it touched. */
@@ -86,17 +87,12 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
     // Refused before the body is read or the principal resolved: under
     // overload, the refusal is the one thing that must stay cheap.
     if (inFlight >= maxInFlight) {
-      return json(
-        {
-          error: {
-            code: 'overloaded',
-            message: 'The server is at capacity; try again shortly.',
-            retryable: true,
-            retryAfterMs: OVERLOADED_RETRY_MS,
-          },
-        },
-        statusForCode('overloaded'),
-        { 'retry-after': String(Math.ceil(OVERLOADED_RETRY_MS / 1000)) },
+      return errorResponse(
+        new RuntimeError('overloaded', 'The server is at capacity; try again shortly.', {
+          retryable: true,
+          retryAfterMs: OVERLOADED_RETRY_MS,
+        }),
+        runtime.log,
       )
     }
     inFlight++
@@ -121,9 +117,9 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
         options.allowedOrigins,
       )
     ) {
-      return json(
-        { error: { code: 'forbidden', message: 'Requests from this origin are not allowed.' } },
-        statusForCode('forbidden'),
+      return errorResponse(
+        new RuntimeError('forbidden', 'Requests from this origin are not allowed.'),
+        runtime.log,
       )
     }
 
@@ -182,42 +178,63 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
         return json(result)
       }
 
-      return json({ error: { code: 'not_found', message: `No route for ${path}` } }, 404)
+      return errorResponse(new RuntimeError('not_found', `No route for ${path}`), runtime.log)
     } catch (error) {
       options.onError?.(error, {})
-      if (error instanceof RuntimeError) {
-        return json(
-          {
-            error: {
-              code: error.code,
-              message: error.message,
-              // What the caller should re-read. Set only when a mutation
-              // failed, and also published to the topics so every other open
-              // client repairs itself rather than only this one.
-              ...spreadIf('invalidate', error.invalidate),
-              // Whether a second attempt could go differently. Omitted when the
-              // runtime does not know, so a caller reading it absent keeps its
-              // own policy rather than inheriting a guess as an answer.
-              ...spreadIf('retryable', error.retryable),
-              ...spreadIf('retryAfterMs', error.retryAfterMs),
-            },
-          },
-          statusForCode(error.code),
-          // The same fact in the form an HTTP client already understands, so a
-          // caller that never reads the body still waits the right amount. Whole
-          // seconds and at least one, because that is what the header can say —
-          // the body keeps the millisecond value for anyone who wants it.
-          error.retryAfterMs === undefined
-            ? {}
-            : { 'retry-after': String(Math.max(1, Math.ceil(error.retryAfterMs / 1000))) },
-        )
-      }
-      // Never the thrown text: whatever got this far was not classified, and
-      // its message is a driver's or a library's, not the client's.
-      runtime.log.error('http.unhandled', 'A request failed with an unclassified error.', { error })
-      return json({ error: toWireError(error) }, 500)
+      return errorResponse(error, runtime.log)
     }
   }
+}
+
+/**
+ * The response Praxem's own routes send for a failure: the status for its code,
+ * the same `{ error }` body, and `Retry-After` when the refusal has an expiry.
+ *
+ * For a route the host writes itself, such as one that takes an upload and
+ * calls an action through `createCaller`, so a refusal reads the same to a
+ * client whichever route it came from:
+ *
+ * ```ts
+ * try {
+ *   return Response.json(await caller.actions.files.register(input), { status: 201 })
+ * } catch (error) {
+ *   return errorResponse(error, praxem.log)
+ * }
+ * ```
+ *
+ * An error that is not a `RuntimeError` was not classified, so its text may be
+ * a driver's: it is logged to `log` and answered with a generic 500.
+ */
+export function errorResponse(error: unknown, log: Logger): Response {
+  if (!(error instanceof RuntimeError)) {
+    log.error('http.unhandled', 'A request failed with an unclassified error.', { error })
+    return json({ error: toWireError(error) }, 500)
+  }
+  return json(
+    {
+      error: {
+        code: error.code,
+        message: error.message,
+        // What the caller should re-read. Set only when a mutation
+        // failed, and also published to the topics so every other open
+        // client repairs itself rather than only this one.
+        ...spreadIf('invalidate', error.invalidate),
+        // Whether a second attempt could go differently. Omitted when the
+        // runtime does not know, so a caller reading it absent keeps its
+        // own policy rather than inheriting a guess as an answer.
+        ...spreadIf('retryable', error.retryable),
+        ...spreadIf('retryAfterMs', error.retryAfterMs),
+      },
+    },
+    statusForCode(error.code),
+    // The same fact in the form an HTTP client already understands, so a
+    // caller that never reads the body still waits the right amount. Whole
+    // seconds and at least one, because that is what the header can say —
+    // the body keeps the millisecond value for anyone who wants it.
+    error.retryAfterMs === undefined
+      ? {}
+      : { 'retry-after': String(Math.max(1, Math.ceil(error.retryAfterMs / 1000))) },
+  )
 }
 
 /** Resource changes in wire form; collection invalidations keep their name. */
