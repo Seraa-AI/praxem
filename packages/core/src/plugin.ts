@@ -1,4 +1,4 @@
-import type { Action, ActionFactory, ActionRecord, ClientActions } from './action'
+import type { Action, ActionFactory, ActionRecord, ClientActions, IsAny } from './action'
 import { createActionFactory } from './action'
 import type { Part, PartRecord } from './part'
 import { setPartName } from './part'
@@ -445,21 +445,6 @@ export interface AppDefinition<
 }
 
 /**
- * Every service this app's plugins say they need, as one shape.
- *
- * Read off each plugin's `store` parameter annotation, so a plugin declares its
- * dependency in the place it uses it rather than in a manifest that can drift.
- * `defineApp` intersects this with the app's own `services`, which makes a
- * missing or wrong-typed service an error at the composition root.
- *
- * Asked here rather than at `definePlugin` for the reason recorded in
- * `store-contract.test-d.ts`: there the two halves come from two different
- * properties and inference is not reliable about it. Here both are values whose
- * types are already resolved.
- */
-type IsAny<T> = 0 extends 1 & T ? true : false
-
-/**
  * What the app must open, with `any` read as "nothing required".
  *
  * A plugin whose type has widened — passed through a helper, held in a loosely
@@ -473,6 +458,19 @@ export type RequiredServices<Plugins extends readonly AnyPlugin[]> =
     ? Record<never, never>
     : ServicesRequiredBy<Plugins>
 
+/**
+ * Every service this app's plugins say they need, as one shape.
+ *
+ * Read off each plugin's `store` parameter annotation, so a plugin declares its
+ * dependency in the place it uses it rather than in a manifest that can drift.
+ * `defineApp` intersects this with the app's own `services`, which makes a
+ * missing or wrong-typed service an error at the composition root.
+ *
+ * Asked here rather than at `definePlugin` for the reason recorded in
+ * `store-contract.test-d.ts`: there the two halves come from two different
+ * properties and inference is not reliable about it. Here both are values whose
+ * types are already resolved.
+ */
 export type ServicesRequiredBy<Plugins extends readonly AnyPlugin[]> = UnionToIntersection<
   {
     [I in keyof Plugins]: Plugins[I] extends Plugin<
@@ -491,7 +489,7 @@ export type ServicesRequiredBy<Plugins extends readonly AnyPlugin[]> = UnionToIn
 >
 
 /** What a client of this app may call, keyed like `AppActions`. See `ClientActions`. */
-export type ClientActionsOf<A> = A extends App<any> ? ClientActions<A['_types']['actions']> : never
+export type ClientActionsOf<A> = A extends App ? ClientActions<A['_types']['actions']> : never
 
 /** `${pluginId}.${actionKey}` -> action, flattened across every plugin. */
 export type AppActions<Plugins extends readonly AnyPlugin[]> = UnionToIntersection<
