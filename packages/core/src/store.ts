@@ -69,10 +69,14 @@ export interface BoundStore {
   /** Whether a list's changes travel as entries rather than an invalidation. */
   mergeable: (collection: string) => boolean
   impl: ServedStore<any>
-  /** The store's own writes, made for each call through the store given. */
-  writes:
-    | ((store: WritingStore<ServedStore<unknown>, unknown>) => Record<string, StoreWrite<unknown>>)
-    | undefined
+  /** The store's own writes, if it has any. See `ResourceStoreOptions.writes`. */
+  writes?: OwnWrites | undefined
+}
+
+/** A store's own writes: their names, and how one call makes them. */
+export interface OwnWrites {
+  readonly names: readonly string[]
+  make(store: WritingStore<ServedStore<unknown>, unknown>): Record<string, StoreWrite<unknown>>
 }
 
 /** How `resourceStore` binds a store to the resource it serves. */
@@ -126,26 +130,21 @@ export interface ResourceStoreOptions<
   /**
    * Writes of the store's own, beyond create, update and delete: an archive, a
    * bulk reprice, an import. Each hands back the records it wrote, and those
-   * are published as changed, as `update`'s result is.
+   * are published as changed. One whose result isn't those records, such as a
+   * bulk update returning a count, names them with `changed` or `removed`.
+   * What it writes through `create`, `update` and `delete` is tracked as
+   * those always are.
    *
-   * They work through the store given, which is this store, tracked. What
-   * they write through its `create`, `update` and `delete` is tracked as
-   * those always are. A write whose result isn't the records it changed, such
-   * as a bulk update returning a count, names them with `changed` or
-   * `removed`.
+   * A record a store's own write hands back or names invalidates every list
+   * it is in: only `update` reads a record first, so only it knows which list
+   * the record left.
    *
-   * Only `create`, `update` and `delete` know which lists a record joined or
-   * left. A record one of these writes hands back invalidates every list it
-   * is in, so each reader reads them again. A record moving between lists
-   * moves through `update`, which reads it first to know the list it left.
-   *
-   * Any other method on the store is a read and isn't tracked: a lookup
-   * returns records too, and publishing them would tell every reader they
-   * changed.
+   * Every other method on the store is a read and isn't tracked.
    */
   // A method, so its parameter is compared both ways: the store a full store's
-  // writes get must still fit the untyped one they are made with.
-  writes?(store: WritingStore<Impl, Entity>): Writes
+  // writes get must still fit the untyped one they are made with. The record
+  // checks the result when `Writes` was given explicitly and so isn't inferred.
+  writes?(store: WritingStore<Impl, Entity>): Writes & Record<string, StoreWrite<Entity>>
 }
 
 /**
@@ -202,20 +201,27 @@ export function resourceStore(
     collectionsOf: options.collections ?? (() => [collection]),
     mergeable: options.mergeable ?? (() => false),
     impl,
-    writes: options.writes,
   }
-  const store: ServedStore<unknown> = Object.create(impl)
-  if (!options.writes) return Object.assign(store, { [BOUND]: bound })
+  // Its methods are bound, so a class keeps its private fields when they are
+  // called through the store; anything else is read from the store itself.
+  const store: ServedStore<unknown> = Object.assign(Object.create(impl), methodsOf(impl))
+  const make = options.writes
+  if (!make) return Object.assign(store, { [BOUND]: bound })
   // Outside an action nothing is tracked, as for the store's other writes.
-  const untracked = Object.assign(Object.create(impl), { changed() {}, removed() {} })
-  const writes = options.writes(untracked)
-  for (const name of Object.keys(writes)) {
-    if (name in impl) {
+  const untracked: WritingStore<ServedStore<unknown>, unknown> = Object.assign(
+    Object.create(store),
+    { changed() {}, removed() {} },
+  )
+  const writes = make(untracked)
+  const names = Object.keys(writes)
+  for (const name of names) {
+    if (name in impl || CRUD.has(name)) {
       throw new Error(
-        `The "${resourceType}" store already has a "${name}"; name its write another.`,
+        `The "${resourceType}" store can't name a write "${name}", the name of a store method.`,
       )
     }
   }
+  bound.writes = { names, make }
   return Object.assign(store, writes, { [BOUND]: bound })
 }
 
@@ -246,27 +252,34 @@ export function boundStoreOf(value: unknown): BoundStore | undefined {
 
 const CRUD = new Set(['get', 'list', 'create', 'update', 'delete'])
 
+/** What one call of a store's own write has already published, by key. */
+interface Seen {
+  written: Map<string, unknown>
+  removed: Set<string>
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null
 
 /**
- * The store's other methods, such as `findByEmail`, bound to it so a class
- * keeps its private fields. Reads, so they pass through untracked.
+ * The store's methods, bound to it so a class keeps its private fields.
+ * Only methods: a field would be copied stale, and a getter run before
+ * anything asked for it.
  */
-function readsOf(impl: object): Record<string, unknown> {
-  const reads: Record<string, unknown> = {}
+function methodsOf(impl: object): Record<string, unknown> {
+  const methods: Record<string, unknown> = {}
   for (
     let layer: object | null = impl;
     layer && layer !== Object.prototype;
     layer = Object.getPrototypeOf(layer)
   ) {
     for (const name of Object.getOwnPropertyNames(layer)) {
-      if (name === 'constructor' || CRUD.has(name) || name in reads) continue
-      const value: unknown = Reflect.get(impl, name)
-      reads[name] = typeof value === 'function' ? value.bind(impl) : value
+      if (name === 'constructor' || Object.hasOwn(methods, name)) continue
+      const value: unknown = Object.getOwnPropertyDescriptor(layer, name)?.value
+      if (typeof value === 'function') methods[name] = value.bind(impl)
     }
   }
-  return reads
+  return methods
 }
 
 // ---------------------------------------------------------------------------
@@ -456,22 +469,26 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
   const keyOf = (entity: unknown): string => String((entity as Record<string, unknown>)[key])
   const { create, update, delete: remove } = impl
 
-  const tracked = { ...readsOf(impl), ...writesThrough(undefined) }
+  const tracked = { ...methodsOf(impl), ...trackedCrud(undefined) }
   if (!writes) return tracked
-  const own = Object.keys(writes(writing(new Set())))
   return {
     ...tracked,
-    ...Object.fromEntries(own.map((name) => [name, (...args: never[]) => ownWrite(name, args)])),
+    ...Object.fromEntries(
+      writes.names.map((name) => [
+        name,
+        (...args: never[]) => runOwnWrite(writes.make, name, args),
+      ]),
+    ),
   }
 
   /**
    * Only the writes the store implements: a read-only store wrapped with an
    * `update` that throws would compile at the call site and fail at runtime.
-   * Each marks the record it wrote in `seen`, when given.
+   * Each notes in `seen`, when given, the record it wrote.
    */
-  function writesThrough(seen: Set<string> | undefined) {
+  function trackedCrud(seen: Seen | undefined) {
     const mark = <E>(entity: E): E => {
-      seen?.add(keyOf(entity))
+      seen?.written.set(keyOf(entity), entity)
       return entity
     }
     return {
@@ -486,7 +503,7 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
       }),
       ...(remove && {
         delete: (id: string) => {
-          seen?.add(id)
+          seen?.removed.add(String(id))
           return trackedDelete(id, () => remove.call(impl, id))
         },
       }),
@@ -494,48 +511,63 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
   }
 
   /** The store a write of the store's own works through, for one call. */
-  function writing(seen: Set<string>): WritingStore<ServedStore<unknown>, unknown> {
+  function writingStore(seen: Seen): WritingStore<ServedStore<unknown>, unknown> {
     return {
-      ...readsOf(impl),
-      ...writesThrough(seen),
+      ...methodsOf(impl),
+      ...trackedCrud(seen),
       changed: (...records: unknown[]) => {
         for (const record of records) {
-          seen.add(keyOf(record))
+          seen.written.set(idOf(record), record)
           recordChanged(record)
         }
       },
       removed: (...records: unknown[]) => {
         for (const record of records) {
-          seen.add(keyOf(record))
+          seen.removed.add(idOf(record))
           recordRemoved(record)
         }
       },
     }
   }
 
-  async function ownWrite(name: string, args: never[]) {
-    const seen = new Set<string>()
-    const method = writes?.(writing(seen))[name]
+  async function runOwnWrite(make: OwnWrites['make'], name: string, args: never[]) {
+    const seen: Seen = { written: new Map(), removed: new Set() }
+    const method = make(writingStore(seen))[name]
+    // The factory chose its writes differently this time.
     if (!method) throw new Error(`The "${resourceType}" store has no write "${name}".`)
     const result = await method(...args)
     const records: readonly unknown[] =
       result == null ? [] : Array.isArray(result) ? result : [result]
-    // Already tracked if it went through `create`, `update`, `delete` or `changed`.
     for (const record of records) {
-      if (!seen.has(keyOf(record))) recordChanged(record)
+      const id = idOf(record)
+      // Already published if it went through `create`, `update`, `changed`,
+      // `delete` or `removed`; a later value of it is published again, its
+      // lists already being tracked.
+      if (seen.removed.has(id) || seen.written.get(id) === record) continue
+      if (seen.written.has(id)) publish(record)
+      else recordChanged(record)
     }
     return result
   }
 
-  function recordChanged(entity: unknown) {
-    if (!isRecord(entity) || entity[key] === undefined) {
+  /** A record's key, from a record a store's own write handed back or named. */
+  function idOf(entity: unknown): string {
+    if (!isRecord(entity) || entity[key] == null) {
       throw new Error(`A "${resourceType}" store write handed back a record without its "${key}".`)
     }
+    return String(entity[key])
+  }
+
+  function publish(entity: unknown) {
     changeSet.updated(
       { type: resourceType, id: keyOf(entity) },
       entity,
       versionOf(resourceType, entity),
     )
+  }
+
+  function recordChanged(entity: unknown) {
+    publish(entity)
     // Which lists it joined or left is unknown without the record as it was.
     for (const name of collectionsOf(entity)) changeSet.invalidated(name)
   }
@@ -548,13 +580,10 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
       else changeSet.invalidated(name)
     }
   }
+
   async function trackedCreate(write: () => Promise<unknown>) {
     const entity = await write()
-    changeSet.updated(
-      { type: resourceType, id: keyOf(entity) },
-      entity,
-      versionOf(resourceType, entity),
-    )
+    publish(entity)
     const ref = { type: resourceType, id: keyOf(entity) }
     for (const name of collectionsOf(entity)) {
       if (mergeable(name)) changeSet.joined(name, ref)
@@ -572,11 +601,7 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
     // then updates in place would otherwise report no move at all.
     const left = before ? collectionsOf(before) : []
     const entity = await write()
-    changeSet.updated(
-      { type: resourceType, id: keyOf(entity) },
-      entity,
-      versionOf(resourceType, entity),
-    )
+    publish(entity)
 
     const joined = collectionsOf(entity)
     const ref = { type: resourceType, id: keyOf(entity) }
@@ -594,12 +619,10 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
     // the entity knows which those are.
     const before = await impl.get(id)
     await write()
-    changeSet.deleted({ type: resourceType, id })
+    if (before) return recordRemoved(before)
     // Without the before-state nothing says which lists it was in, so the
     // base list is read again rather than told something unverified.
-    for (const name of before ? collectionsOf(before) : [collection]) {
-      if (before && mergeable(name)) changeSet.left(name, { type: resourceType, id })
-      else changeSet.invalidated(name)
-    }
+    changeSet.deleted({ type: resourceType, id })
+    changeSet.invalidated(collection)
   }
 }

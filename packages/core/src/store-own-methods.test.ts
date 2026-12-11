@@ -79,6 +79,7 @@ function setup() {
       drop: async (projectId: string) => {
         store.removed(...(await table.dropProject(projectId)))
       },
+      settle: async (id: string) => ({ ...(await store.update(id, { cents: 1 })), cents: 2 }),
     }),
   })
   const changeSet = new ChangeSet()
@@ -98,6 +99,35 @@ describe("a store's own methods", () => {
       { id: 'e2', cents: 200, projectId: 'p2' },
     ])
     expect(changeSet.size).toBe(0)
+  })
+
+  it("are only its methods: a field or getter isn't read until asked for", async () => {
+    class Lazy extends EntryTable {
+      #client: string | undefined
+      get client() {
+        if (!this.#client) throw new Error('not connected')
+        return this.#client
+      }
+      override toString() {
+        return 'entries'
+      }
+    }
+    const entries = resourceStore('entry', new Lazy(), { serves: Entry })
+    const { entries: store } = trackStores({ entries }, new ChangeSet())
+    if (!store) throw new Error('no store')
+
+    expect(await call(store, 'totalFor', 'p1')).toBe(100)
+    expect(String(store)).toBe('entries')
+  })
+
+  it('reach a class store outside an action, as its writes do', async () => {
+    const entries = resourceStore('entry', new EntryTable(), {
+      serves: Entry,
+      writes: (store) => ({ archive: (id: string) => store.update(id, { cents: 0 }) }),
+    })
+
+    expect(await entries.totalFor('p1')).toBe(100)
+    expect(await entries.archive('e1')).toEqual({ id: 'e1', cents: 0, projectId: 'p1' })
   })
 })
 
@@ -142,6 +172,17 @@ describe("a store's own writes", () => {
     expect(announced.filter((change) => change.kind === 'updated')).toHaveLength(1)
   })
 
+  it('publish the later value of a record they wrote through update', async () => {
+    const { store, changeSet } = setup()
+    await call(store, 'settle', 'e1')
+
+    expect(changeSet.changes()).toContainEqual({
+      kind: 'updated',
+      ref: { type: 'entry', id: 'e1' },
+      data: { id: 'e1', cents: 2, projectId: 'p1' },
+    })
+  })
+
   it('name the records they deleted, which leave their lists', async () => {
     const { store, changeSet } = setup()
     await call(store, 'drop', 'p2')
@@ -158,12 +199,20 @@ describe("a store's own writes", () => {
     const entries = resourceStore('entry', table, {
       serves: Entry,
       key: 'uuid',
-      writes: () => ({ archive: (id: string) => table.update(id, { cents: 0 }) }),
+      writes: (store) => ({
+        archive: (id: string) => table.update(id, { cents: 0 }),
+        drop: async (projectId: string) => {
+          store.removed(...(await table.dropProject(projectId)))
+        },
+      }),
     })
     const { entries: store } = trackStores({ entries }, new ChangeSet())
     if (!store) throw new Error('no store')
 
     await expect(call(store, 'archive', 'e1')).rejects.toThrow(
+      'A "entry" store write handed back a record without its "uuid".',
+    )
+    await expect(call(store, 'drop', 'p2')).rejects.toThrow(
       'A "entry" store write handed back a record without its "uuid".',
     )
   })
@@ -174,7 +223,21 @@ describe("a store's own writes", () => {
         serves: Entry,
         writes: (store) => ({ totalFor: (id: string) => store.update(id, {}) }),
       }),
-    ).toThrow('The "entry" store already has a "totalFor"; name its write another.')
+    ).toThrow('The "entry" store can\'t name a write "totalFor", the name of a store method.')
+  })
+
+  it("can't take the name of a write the store left out", () => {
+    const table = new EntryTable()
+    expect(() =>
+      resourceStore(
+        'entry',
+        { get: (id: string) => table.get(id), list: () => table.list() },
+        {
+          serves: Entry,
+          writes: () => ({ create: async () => null }),
+        },
+      ),
+    ).toThrow('The "entry" store can\'t name a write "create", the name of a store method.')
   })
 })
 

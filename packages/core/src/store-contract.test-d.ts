@@ -22,6 +22,7 @@
 import { z } from 'zod'
 import { resourceStore } from './store'
 import type { ResourceStore } from './store'
+import type { WritingStore } from './index'
 
 const NoteSchema = z.object({
   id: z.string(),
@@ -214,8 +215,8 @@ resourceStore('note', new NoteTable(), {
 const appendOnly = resourceStore(
   'note',
   {
-    get: async () => ({}) as CompleteNote | null,
-    list: async () => [] as CompleteNote[],
+    get: async (): Promise<CompleteNote | null> => null,
+    list: async (): Promise<CompleteNote[]> => [],
     create: async (input: { title: string }) => ({ ...input, id: 'n1', createdAt: '' }),
   },
   {
@@ -231,3 +232,18 @@ const appendOnly = resourceStore(
   },
 )
 void appendOnly.copyAll()
+
+// A write kept in a helper names the store it is given.
+const archiveVia = (store: WritingStore<NoteTable, NoteRow>, id: string) =>
+  store.update(id, { deletedAt: 'now' })
+resourceStore('note', new NoteTable(), {
+  serves: NoteSchema,
+  writes: (store) => ({ archive: (id: string) => archiveVia(store, id) }),
+})
+
+// Given its types explicitly, a store's writes are still checked.
+resourceStore<typeof NoteSchema, NoteRow>('note', new NoteTable(), {
+  serves: NoteSchema,
+  // @ts-expect-error a write hands back the records it wrote, not something else
+  writes: () => ({ count: async () => 3 }),
+})

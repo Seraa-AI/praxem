@@ -53,8 +53,8 @@ export function todoTable(db: Db, orgId: string) {
 }
 ```
 
-Methods of the store's own sit beside the typed five rather than inside them: an object typed as
-`ResourceStore` may hold nothing else.
+Methods of the store's own sit beside the typed five rather than inside them: an object literal
+typed as `ResourceStore` may hold nothing else.
 
 A `version` column that every write increments is what lets clients order updates. Name it
 `version` (or `updatedAt`) and Praxem reads it; see [Client: Versions](/docs/client#versions).
