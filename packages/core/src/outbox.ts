@@ -36,9 +36,9 @@ export interface ProjectionRecord {
 export interface JobRecord {
   kind: 'job'
   /**
-   * `job:<arming>`: one record per scheduling, so a retried request's job is one
-   * record and two armings of one key are two. The runner still takes it under
-   * `options.key`, its handle.
+   * `job:<key>`, so scheduling one intent twice is one record. A replacement's
+   * is `job:<request>:<n>`, the call that asked for it, so two replacements of
+   * one key stay two records behind their cancels.
    */
   id: string
   /** The runner's name in `defineApp({ runners })`. Records outlive processes. */
@@ -53,15 +53,16 @@ export interface JobRecord {
  * A job an action took back, waiting to be handed to its runner. Recorded with
  * the action's writes, like a job, so an action that rolls back cancels nothing;
  * delivered in the order it was recorded, a failure holding back what follows
- * it under the same key, so cancelling then scheduling one key replaces the job
- * rather than racing it.
+ * it under the same key, so a replacement reaches the queue after the cancel
+ * that makes way for it.
  */
 export interface CancelRecord {
   kind: 'cancel'
   /**
-   * `cancel:<arming>`, one record per taking-back. Delivering it twice is
-   * harmless; delivering it late, after a job armed behind it under the same key,
-   * is not, which is why a pass holds back what follows a failed record.
+   * `cancel:<request>:<n>`, the call that asked for it; a replacement's job
+   * shares it. Delivering it twice is harmless; delivering it late, after a job
+   * armed behind it under the same key, is not, which is why a pass holds back
+   * what follows a failed record.
    */
   id: string
   /** The runner's name in `defineApp({ runners })`. */
@@ -81,10 +82,15 @@ export function isCancelRecord(record: OutboxRecord): record is CancelRecord {
   return record.kind === 'cancel'
 }
 
+/** What jobs and cancels are ordered against: one key on one runner. */
+export function queueSlot(runner: string, key: string): string {
+  return `${runner}\u0000${key}`
+}
+
 /**
  * What must happen because an action committed: projections to publish, jobs
- * to enqueue and jobs to take back. Recorded before delivery, so a failure after the commit is
- * retried rather than lost.
+ * to enqueue and jobs to take back. Recorded before delivery, so a failure
+ * after the commit is retried rather than lost.
  *
  * An outbox that can join the invocation's transaction (`transactional`)
  * makes that intent atomic with the domain write: a rollback takes it with
@@ -267,9 +273,9 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
     const failed = new Set<string>()
     for (const record of records) {
       const slot = isJobRecord(record)
-        ? `${record.runner}\u0000${record.options.key}`
+        ? queueSlot(record.runner, record.options.key)
         : isCancelRecord(record)
-          ? `${record.runner}\u0000${record.key}`
+          ? queueSlot(record.runner, record.key)
           : undefined
       if (slot !== undefined && failed.has(slot)) continue
       try {

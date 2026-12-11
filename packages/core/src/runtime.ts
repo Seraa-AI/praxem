@@ -40,10 +40,10 @@ import {
   type StoreRecord,
 } from './store'
 import { createMemoryOutbox, createProjectionWorker } from './outbox'
-import type { CancelRecord, JobRecord, ProjectionRecord } from './outbox'
+import { queueSlot, type CancelRecord, type JobRecord, type ProjectionRecord } from './outbox'
 import type { Outbox, ProjectionWorker } from './outbox'
 import type { IdempotencyStore } from './idempotency'
-import type { EnqueueOptions, Job, Runner, Schedule } from './jobs'
+import type { EnqueueOptions, Job, Runner, Schedule, UnscheduleOptions } from './jobs'
 import { noTransactions } from './transaction'
 import type { TransactionHandle, TransactionRunner } from './transaction'
 import { defaultTopicScheme } from './topics'
@@ -341,37 +341,49 @@ function canCancel(runner: Runner): runner is CancellingRunner {
 }
 
 /**
- * One scheduling or taking-back an invocation asked for. `arming` names this
- * one, apart from its key: the outbox records it under that name, so two
- * armings of one key are two records, and the job carries it, so a job re-armed
- * under a key it used before runs instead of replaying the first outcome.
+ * One scheduling or taking-back an invocation asked for. `id` names its outbox
+ * record: a plain job's is its key, so scheduling one intent twice is one
+ * record; a replacement's, and a cancel's, is a call of their own, so each
+ * stays its own record in order.
  */
 type HeldEntry =
   | {
-      op: 'enqueue'
-      arming: string
+      kind: 'job'
+      id: string
       runner: Runner
       runnerName: string
       job: Job
       options: EnqueueOptions & { key: string }
     }
-  | { op: 'cancel'; arming: string; runner: CancellingRunner; runnerName: string; key: string }
+  | { kind: 'cancel'; id: string; runner: CancellingRunner; runnerName: string; key: string }
 
 /** Scheduling an invocation asked for, held until it commits. */
 interface HeldSchedules {
   /**
-   * In the order the action called, each slot taken at the call: a schedule
-   * still validating its input keeps its place ahead of a later cancel, so
-   * cancelling then scheduling one key replaces it. A slot that fails to
-   * prepare resolves empty; its caller already has the error.
+   * In the order the action called, each place taken at the call: a schedule
+   * still validating its input keeps its place ahead of a later cancel. A
+   * replacement fills its place with the cancel and the job. A place whose
+   * schedule fails to prepare resolves empty; its caller already has the error.
    */
-  pending: Array<Promise<HeldEntry | undefined>>
+  pending: Array<Promise<HeldEntry[]>>
   count: number
+  /**
+   * What names the calls: the outermost invocation's intent where it has one,
+   * so a retried request, nested calls included, records the same ids.
+   */
+  scope: string
 }
 
-/** The queue position a scheduling or a cancel is ordered against: one key on one runner. */
-function heldSlot(runnerName: string, key: string): string {
-  return `${runnerName}\u0000${key}`
+/** The key `replace` takes back, refused when there is none to take back. */
+function replacedKey(actionId: string, options: EnqueueOptions): string | undefined {
+  if (!options.replace) return undefined
+  if (options.key === undefined) {
+    throw new RuntimeError(
+      'bad_request',
+      `Cannot replace a schedule of "${actionId}" without a key: the key names what it replaces.`,
+    )
+  }
+  return options.key
 }
 
 /**
@@ -954,8 +966,12 @@ export class Runtime<A extends App<any> = App<any>> {
     },
   ): Promise<string> {
     this.assertStorageOpen(`schedule "${actionId}"`)
+    const replaced = replacedKey(actionId, options)
     const prepared = await this.prepareSchedule(actionId, input, options, call)
-    return prepared.runner.enqueue(prepared.job, options)
+    if (replaced === undefined) return prepared.runner.enqueue(prepared.job, options)
+    // Taken back first: a cancel that fails leaves the old job, and queues nothing.
+    await this.cancellingRunner(replaced, options.runner).runner.cancel(replaced)
+    return prepared.runner.enqueue({ ...prepared.job, arming: this.newId('arm') }, options)
   }
 
   /**
@@ -963,7 +979,7 @@ export class Runtime<A extends App<any> = App<any>> {
    * Refused when the runner cannot take work back, rather than reporting a
    * cancel that did nothing.
    */
-  async unschedule(key: string, options: { runner?: string } = {}): Promise<void> {
+  async unschedule(key: string, options: UnscheduleOptions = {}): Promise<void> {
     this.assertStorageOpen(`unschedule "${key}"`)
     await this.cancellingRunner(key, options.runner).runner.cancel(key)
   }
@@ -1033,31 +1049,30 @@ export class Runtime<A extends App<any> = App<any>> {
    * there. See the guarantees page.
    */
   private async enqueueHeld(held: HeldSchedules['pending'], actionId: string): Promise<void> {
-    // After a failure, what follows under the same key is held back, as the
-    // dispatcher holds it: handing a job over past the cancel that should have
-    // made way for it is how a replacement gets removed.
-    const failed = new Set<string>()
-    for (const entry of await Promise.all(held)) {
-      if (!entry) continue
-      const slot = heldSlot(entry.runnerName, entry.op === 'cancel' ? entry.key : entry.options.key)
+    // Nothing here is retried, so only a job behind a cancel that failed is
+    // dropped: queued, it would sit beside the job it was meant to replace.
+    const uncancelled = new Set<string>()
+    for (const entry of (await Promise.all(held)).flat()) {
+      const key = entry.kind === 'cancel' ? entry.key : entry.options.key
+      const slot = queueSlot(entry.runnerName, key)
       const fields = {
-        key: entry.op === 'cancel' ? entry.key : entry.options.key,
-        ...(entry.op === 'enqueue' ? { scheduledActionId: entry.job.actionId } : {}),
+        key,
+        ...(entry.kind === 'job' ? { scheduledActionId: entry.job.actionId } : {}),
       }
-      if (failed.has(slot)) {
+      if (entry.kind === 'job' && uncancelled.has(slot)) {
         this.log.error(
-          'schedule.held-back',
-          `"${actionId}" committed, but its scheduling for this key was held back behind one that failed.`,
+          'schedule.dropped',
+          `"${actionId}" committed, but the job it scheduled was not queued: taking back the one before it failed.`,
           fields,
         )
         continue
       }
       try {
-        if (entry.op === 'cancel') await entry.runner.cancel(entry.key)
+        if (entry.kind === 'cancel') await entry.runner.cancel(entry.key)
         else await entry.runner.enqueue(entry.job, entry.options)
       } catch (error) {
-        failed.add(slot)
-        if (entry.op === 'cancel') {
+        if (entry.kind === 'cancel') {
+          uncancelled.add(slot)
           this.log.error(
             'schedule.cancel-failed',
             `"${actionId}" committed, but the job it took back may still run.`,
@@ -1137,8 +1152,8 @@ export class Runtime<A extends App<any> = App<any>> {
     }
     const call = {
       principal: job.principal,
-      // A redelivery of this arming replays its first outcome; a job re-armed
-      // under the same key is a new arming, and runs.
+      // A redelivery of a replacement replays its first outcome; another
+      // replacement under the same key runs.
       requestKey: job.arming ? `${options.jobId}:${job.arming}` : options.jobId,
       ...spreadIf('surface', job.surface),
       ...(job.trace ? { trace: job.trace } : {}),
@@ -1576,7 +1591,11 @@ export class Runtime<A extends App<any> = App<any>> {
     // idempotency stores never join it. What holds in each case is stated on
     // `TransactionRunner`. → `docs/ideas/praxem-execution-journal.md`
     try {
-      const scheduled: HeldSchedules = joined?.scheduled ?? { pending: [], count: 0 }
+      const scheduled: HeldSchedules = joined?.scheduled ?? {
+        pending: [],
+        count: 0,
+        scope: idempotencyKey ?? trace.invocationId,
+      }
       const work = async (tx: TransactionHandle): Promise<InvokeResult<T>> => {
         const transaction: JoinedTransaction = joined ?? { tx, scheduled, changes: changeSet }
         // `on-commit` records each mutation as its store call returns. The
@@ -1697,19 +1716,17 @@ export class Runtime<A extends App<any> = App<any>> {
         // A job the action scheduled is written with its writes, when the
         // outbox can join the transaction: it then exists if and only if they
         // committed, and the dispatcher hands it to its runner afterwards.
-        // Whatever is left (an outbox that cannot join, or a schedule nobody
-        // awaited) is queued after the commit, best effort.
+        // Without an outbox that can join, they are queued after the commit,
+        // best effort.
         if (this.options.outbox?.transactional && scheduled.pending.length > 0) {
-          const held = (await Promise.all(scheduled.pending.splice(0))).flatMap((entry) =>
-            entry ? [entry] : [],
-          )
+          const held = (await Promise.all(scheduled.pending.splice(0))).flat()
           const createdAt = new Date().toISOString()
           await this.options.outbox.append(
             held.map((entry): JobRecord | CancelRecord =>
-              entry.op === 'cancel'
+              entry.kind === 'cancel'
                 ? {
                     kind: 'cancel',
-                    id: `cancel:${entry.arming}`,
+                    id: `cancel:${entry.id}`,
                     runner: entry.runnerName,
                     key: entry.key,
                     invocationId: trace.invocationId,
@@ -1717,7 +1734,7 @@ export class Runtime<A extends App<any> = App<any>> {
                   }
                 : {
                     kind: 'job',
-                    id: `job:${entry.arming}`,
+                    id: `job:${entry.id}`,
                     runner: entry.runnerName,
                     job: entry.job,
                     options: entry.options,
@@ -2506,14 +2523,6 @@ export class Runtime<A extends App<any> = App<any>> {
         (type, entity) => this.app.resources[type]?.versionOf(entity),
       )
 
-    // What names this invocation's armings: its intent where it has one, so a
-    // retried request arms the same records, else the invocation itself.
-    const armingScope = call.execution?.idempotencyKey ?? call.trace.invocationId
-    const armingOf = (held: HeldSchedules) => {
-      const count = ++held.count
-      return { arming: `${armingScope}:${count}`, count }
-    }
-
     return {
       principal: call.principal,
       signal: call.signal,
@@ -2612,33 +2621,38 @@ export class Runtime<A extends App<any> = App<any>> {
         // Inside an invocation the job is held until the invocation commits,
         // and dropped if it rolls back: a job queued for state that never
         // existed is work nobody asked for. Its id has to exist now, so it is
-        // the caller's key or one derived from this invocation's intent, the
-        // same on every retry of it, so a retried request queues the same job.
-        const { arming, count } = armingOf(held)
-        const key = options.key ?? `${armingScope}:schedule:${count}`
+        // the caller's key or one derived from the request's intent, the same
+        // on every retry of it, so a retried request queues the same job.
+        const replaced = replacedKey(actionId, options)
+        const canceller =
+          replaced === undefined ? undefined : this.cancellingRunner(replaced, options.runner)
+        const count = ++held.count
+        const key = options.key ?? `${held.scope}:schedule:${count}`
         const prepared = this.prepareSchedule(actionId, input, options, meta).then(
-          ({ runner, runnerName, job }): HeldEntry => ({
-            op: 'enqueue',
-            arming,
-            runner,
-            runnerName,
-            job: { ...job, arming },
-            options: { ...options, key },
-          }),
+          ({ runner, runnerName, job }): HeldEntry[] => {
+            const queued = { ...options, key }
+            if (!canceller)
+              return [{ kind: 'job', id: key, runner, runnerName, job, options: queued }]
+            const id = `${held.scope}:${count}`
+            return [
+              { kind: 'cancel', id, ...canceller, key },
+              { kind: 'job', id, runner, runnerName, job: { ...job, arming: id }, options: queued },
+            ]
+          },
         )
-        // The slot is taken now, at the call, and filled once the input checks.
-        held.pending.push(prepared.catch(() => undefined))
+        // The place is taken now, at the call, and filled once the input checks.
+        held.pending.push(prepared.catch((): HeldEntry[] => []))
         return prepared.then(() => key)
       }) as Schedule,
 
-      unschedule: async (key: string, options: { runner?: string } = {}) => {
+      unschedule: async (key: string, options: UnscheduleOptions = {}) => {
         const held = call.scheduled
         if (!held) return this.unschedule(key, options)
         // Held with the schedules, in order, and refused here rather than at
         // delivery when the runner cannot take work back.
         const { runner, runnerName } = this.cancellingRunner(key, options.runner)
-        const { arming } = armingOf(held)
-        held.pending.push(Promise.resolve({ op: 'cancel', arming, runner, runnerName, key }))
+        const id = `${held.scope}:${++held.count}`
+        held.pending.push(Promise.resolve([{ kind: 'cancel', id, runner, runnerName, key }]))
       },
 
       // Bound to this invocation: a tool call the model makes runs as the same

@@ -12,7 +12,6 @@ import {
   type EnqueueOptions,
   type Job,
   type Runner,
-  type Unschedule,
 } from './index'
 import { silentSink } from './logger'
 import { defineApp, definePlugin } from './plugin'
@@ -30,9 +29,14 @@ function keyedQueue() {
   const calls: string[] = []
   let down = false
   let refuseNextCancel = false
+  let refuseNextEnqueue = false
   const runner: Runner = {
     async enqueue(job: Job, options: EnqueueOptions) {
       if (down) throw new Error('queue down')
+      if (refuseNextEnqueue) {
+        refuseNextEnqueue = false
+        throw new Error('enqueue refused, once')
+      }
       const key = options.key ?? 'unkeyed'
       calls.push(`enqueue ${key}`)
       if (!queued.has(key)) queued.set(key, job)
@@ -56,14 +60,15 @@ function keyedQueue() {
     goDown: () => void (down = true),
     comeUp: () => void (down = false),
     refuseNextCancel: () => void (refuseNextCancel = true),
+    refuseNextEnqueue: () => void (refuseNextEnqueue = true),
   }
 }
 
 /**
- * A reminder that can be moved: `move` takes back the one queued under its key
- * and queues the new time, as a recurring schedule changing its rule does.
+ * A reminder that can be moved: `move` replaces the one queued under its key
+ * with the new time, as a recurring schedule changing its rule does.
  */
-function setup(options: { transactional?: boolean; runner?: Runner } = {}) {
+function setup(options: { transactional?: boolean; runner?: Runner; idempotency?: boolean } = {}) {
   const queue = keyedQueue()
   let failCommit = false
   const plain: TransactionRunner = {
@@ -84,8 +89,7 @@ function setup(options: { transactional?: boolean; runner?: Runner } = {}) {
     input: z.object({ reminderId: z.string(), at: z.string(), thenThrow: z.boolean().optional() }),
     execute: async ({ reminderId, at, thenThrow }, ctx) => {
       const key = `remind:${reminderId}`
-      await ctx.unschedule(key)
-      await ctx.schedule(remind, { reminderId, at }, { key, delayMs: 60_000 })
+      await ctx.schedule(remind, { reminderId, at }, { key, delayMs: 60_000, replace: true })
       if (thenThrow) throw new Error('the move failed after replacing the reminder')
     },
   })
@@ -103,6 +107,26 @@ function setup(options: { transactional?: boolean; runner?: Runner } = {}) {
           remind,
           move,
           stop,
+          plan: defineAction({
+            input: z.object({ reminderId: z.string(), at: z.string() }),
+            execute: async ({ reminderId, at }, ctx) => {
+              await ctx.schedule(remind, { reminderId, at }, { key: `remind:${reminderId}` })
+            },
+          }),
+          moveNested: defineAction({
+            input: z.object({ reminderId: z.string() }),
+            execute: async ({ reminderId }, ctx) => {
+              await ctx.invoke(move, { reminderId, at: '10:00' })
+            },
+          }),
+          planThenStop: defineAction({
+            input: z.object({ reminderId: z.string() }),
+            execute: async ({ reminderId }, ctx) => {
+              const key = `remind:${reminderId}`
+              await ctx.schedule(remind, { reminderId, at: '10:00' }, { key })
+              await ctx.unschedule(key)
+            },
+          }),
           moveThenStop: defineAction({
             input: z.object({ reminderId: z.string() }),
             execute: async ({ reminderId }, ctx) => {
@@ -134,14 +158,21 @@ function setup(options: { transactional?: boolean; runner?: Runner } = {}) {
     ...(options.transactional
       ? { outbox: memory.outbox, transactions: memory.transactions }
       : { transactions: plain }),
-    idempotency: createMemoryIdempotencyStore(),
+    ...(options.idempotency === false ? {} : { idempotency: createMemoryIdempotencyStore() }),
     runners: { background: options.runner ?? queue.runner },
     defaultRunner: 'background',
     log: silentSink,
   })
   const moveTo = (at: string) =>
     runtime.invoke('reminders.move', { reminderId: 'r1', at }, { principal })
-  return { runtime, queue, moveTo, reminded, failNextCommit: () => void (failCommit = true) }
+  return {
+    runtime,
+    queue,
+    moveTo,
+    reminded,
+    outbox: memory.outbox,
+    failNextCommit: () => void (failCommit = true),
+  }
 }
 
 // Bug class: a cancel that escapes its action's rollback, or that reaches the
@@ -316,8 +347,86 @@ describe('unscheduling', () => {
     expect(ran).toEqual(['kept'])
   })
 
-  it('types ctx.unschedule as Unschedule', () => {
-    const unschedule: Unschedule = async () => undefined
-    expect(typeof unschedule).toBe('function')
+  it('runs one intent once when two requests schedule its key plainly', async () => {
+    const { runtime, queue, reminded } = setup({ transactional: true })
+    const plan = async (requestKey: string) => {
+      await runtime.invoke(
+        'reminders.plan',
+        { reminderId: 'r1', at: '09:00' },
+        { principal, requestKey },
+      )
+      await runtime.drainProjections()
+      const job = queue.queued.get('remind:r1')
+      if (!job) throw new Error('nothing queued')
+      await runtime.runJob(job, { jobId: 'remind:r1' })
+      queue.queued.delete('remind:r1')
+    }
+
+    await plan('r1')
+    await plan('r2')
+
+    expect(reminded).toEqual(['09:00'])
+  })
+
+  it('records the same ids when a request that replaces in a nested call is retried', async () => {
+    const { runtime, outbox } = setup({ transactional: true, idempotency: false })
+    const moveNested = () =>
+      runtime.invoke('reminders.moveNested', { reminderId: 'r1' }, { principal, requestKey: 'r1' })
+
+    await moveNested()
+    await moveNested()
+
+    const ids = (await outbox.pending()).map((record) => record.id)
+    expect(ids).toHaveLength(2)
+    expect(ids.map((id) => id.split(':')[0])).toEqual(['cancel', 'job'])
+  })
+
+  it('replaces outside an action too, and runs the replacement after its key ran', async () => {
+    const { runtime, queue, reminded } = setup()
+    const replace = async (at: string) => {
+      await runtime.schedule(
+        'reminders.remind',
+        { reminderId: 'r1', at },
+        { key: 'remind:r1', replace: true },
+        { principal },
+      )
+      const job = queue.queued.get('remind:r1')
+      if (!job) throw new Error('nothing queued')
+      await runtime.runJob(job, { jobId: 'remind:r1' })
+      queue.queued.delete('remind:r1')
+    }
+
+    await replace('09:00')
+    await replace('10:00')
+
+    expect(reminded).toEqual(['09:00', '10:00'])
+  })
+
+  it('refuses a replacement without a key, at the call site', async () => {
+    const { runtime } = setup()
+    const options = { replace: true }
+
+    await expect(
+      runtime.schedule('reminders.remind', { reminderId: 'r1', at: '09:00' }, options, {
+        principal,
+      }),
+    ).rejects.toThrow(/without a key/)
+  })
+
+  it('without an outbox, drops a replacement whose cancel failed, and nothing else', async () => {
+    const dropped = setup()
+    await dropped.moveTo('09:00')
+    dropped.queue.refuseNextCancel()
+    await dropped.moveTo('10:00')
+    // The old job stays; queued beside it, the replacement would run too.
+    expect(dropped.queue.inputOf('remind:r1')).toEqual({ reminderId: 'r1', at: '09:00' })
+    expect(dropped.queue.calls.filter((call) => call.startsWith('enqueue'))).toHaveLength(1)
+
+    // A failed enqueue holds nothing back: the cancel after it still runs.
+    const stopped = setup()
+    await stopped.moveTo('09:00')
+    stopped.queue.refuseNextEnqueue()
+    await stopped.runtime.invoke('reminders.planThenStop', { reminderId: 'r1' }, { principal })
+    expect(stopped.queue.queued.size).toBe(0)
   })
 })

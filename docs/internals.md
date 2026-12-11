@@ -714,9 +714,12 @@ at 3am in a process nobody is watching.
 
 **The job id becomes the request key.** That is what makes an at-least-once
 queue safe to point at a mutating action: a redelivery replays the first
-outcome through the idempotency store instead of executing twice.
+outcome through the idempotency store instead of executing twice. A job
+scheduled with `replace` adds its arming, so it runs even when its key already
+ran.
 
-The queue port is one method — `enqueue(job, options)` — because that is all
+The queue port is `enqueue(job, options)`, with `consume` for processes that
+run jobs and `cancel` for runners that can take one back, because that is all
 the runtime needs from a queue. Retries, backoff, dead letters, concurrency and
 priority belong to the driver, which already has opinions about all of them. The
 reference app's BullMQ driver is about forty lines, and an unset `REDIS_URL`

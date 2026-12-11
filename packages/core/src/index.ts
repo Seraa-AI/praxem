@@ -276,6 +276,7 @@ export type {
   RunnerDefinition,
   Schedule,
   Unschedule,
+  UnscheduleOptions,
 } from './jobs'
 
 export { actionIdOf, toolNameOf } from './tools'

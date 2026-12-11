@@ -62,12 +62,10 @@ export interface Job {
    */
   pluginVersion?: number
   /**
-   * This scheduling of the job, distinct from its key. The key is the queue's
-   * handle, what a later `unschedule` takes back and what a retried enqueue is
-   * deduplicated by, so it is reused when a job is re-armed. The arming is not:
-   * a redelivery of this job carries the same arming and replays its first
-   * outcome, while a job re-armed under the same key carries a new one and runs.
-   * Absent on a job scheduled outside an action, whose key alone names it.
+   * Set on a job scheduled with `replace`: which replacement it is. The key
+   * stays the queue's handle; the arming joins it in the request key, so this
+   * job runs even when one under its key already ran, while a redelivery of it
+   * replays. Absent on a plain schedule, whose key alone is its intent.
    */
   arming?: string
 }
@@ -117,6 +115,13 @@ export interface BuiltinEnqueueOptions {
    * at-least-once queue safe to point at a mutating action.
    */
   key?: string
+  /**
+   * Take back whatever is queued under `key` and queue this in its place, as
+   * one step: moving a reminder, re-arming a debounce. It runs even when a job
+   * under this key already ran, where a plain schedule of a used key replays
+   * that run. Needs a `key`, and a runner with `cancel`.
+   */
+  replace?: boolean
   /**
    * Which runner carries this work, by execution class — `background`,
    * `durable`, whatever the application named them.
@@ -360,13 +365,18 @@ export interface Schedule {
   (actionId: string, input?: unknown, options?: EnqueueOptions): Promise<string>
 }
 
+/** Which runner `unschedule` goes to: one the app declared, once it declares any. */
+export interface UnscheduleOptions {
+  runner?: [RunnerName] extends [never] ? string : RunnerName
+}
+
 /**
  * Take back a job scheduled under `key`, before it runs: a delayed job is
  * removed, a repeating one stops. Inside an action it waits for the commit, as
- * `schedule` does, so an action that rolls back cancels nothing. Cancelling
- * then scheduling under the same key replaces the job, in that order.
+ * `schedule` does, so an action that rolls back cancels nothing. To queue
+ * another in its place, schedule with `replace` instead.
  */
-export type Unschedule = (key: string, options?: { runner?: string }) => Promise<void>
+export type Unschedule = (key: string, options?: UnscheduleOptions) => Promise<void>
 
 /**
  * A runner that keeps jobs in memory and runs them on a timer, in this process.
@@ -407,8 +417,7 @@ export function inlineRunner(): Runner {
       // The same key twice is one job, as a queue keyed on job ids keeps it.
       if (timers.has(jobId) || waiting.some((held) => held.jobId === jobId)) return jobId
       const timer = setTimeout(() => {
-        // Only this timer's entry: a key cancelled and re-armed has a newer one.
-        if (timers.get(jobId) === timer) timers.delete(jobId)
+        timers.delete(jobId)
         dispatch(job, jobId)
       }, options.delayMs ?? 0)
       timers.set(jobId, timer)
