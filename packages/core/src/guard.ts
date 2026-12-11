@@ -4,17 +4,22 @@ import type { InvocationMeta } from './middleware'
 import type { AnyPlugin } from './plugin'
 
 /**
- * Who is pressing the button: a person through an interface, or a model
- * through a tool call.
+ * Who is pressing the button: a person through an interface, a model through
+ * a tool call, or an outside agent through the app's MCP server.
  *
  * Carried on every invocation so a rule can tell them apart — an action a
  * person may take after reading a confirmation is not automatically one a
- * model may take on its own. `tools()` and `ctx.tools()` invoke as `'agent'`;
- * everything else defaults to `'ui'`, and a nested invocation inherits the
- * surface of the one that made it, so an agent cannot launder a call through
- * an action that was itself called as a tool.
+ * model may take on its own. `tools()` and `ctx.tools()` invoke as `'agent'`
+ * unless asked for another surface; everything else defaults to `'ui'`, and a
+ * nested invocation inherits the surface of the one that made it, so an agent
+ * cannot launder a call through an action that was itself called as a tool.
+ *
+ * `'mcp'` is a client outside the app — Claude, Cursor — acting through
+ * `@praxem/mcp` for the person who connected it. It is not `'agent'`: a guard
+ * written `surface === 'agent'` does not cover it, and an action is reachable
+ * from it only when its `surfaces` list it.
  */
-export type Surface = 'ui' | 'agent'
+export type Surface = 'ui' | 'agent' | 'mcp'
 
 export interface GuardContext {
   principal: Principal

@@ -16,7 +16,7 @@ const principal = { orgId: 'org_1', userId: 'u1' }
 const exposure = definePluginExtension({
   id: 'seraa.exposure',
   targets: ['action'],
-  schema: z.object({ surfaces: z.array(z.enum(['ui', 'agent'])) }),
+  schema: z.object({ surfaces: z.array(z.enum(['ui', 'agent', 'mcp'])) }),
   requiresHost: true,
 })
 

@@ -13,7 +13,9 @@ export function createApi(praxem: Praxem) {
   app.use(express.json())
   app.get('/health', (_request, response) => void response.json({ ok: true }))
 
-  const api = praxemExpress(praxem) // routes under /api, matching createPraxem's default prefix
+  // Routes under /api, matching createPraxem's default prefix: the actions, and
+  // the MCP server at /api/mcp that createNotesPraxem configures.
+  const api = praxemExpress(praxem)
   app.use(api.prefix, api.routes)
   return { app, api }
 }

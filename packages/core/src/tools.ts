@@ -1,6 +1,7 @@
 import type { StandardSchemaV1 } from './schema'
 import type { ActionEffect } from './action'
 import type { Principal } from './context'
+import type { Surface } from './guard'
 
 /**
  * One action, described for a model.
@@ -42,12 +43,32 @@ export interface ToolDescriptor {
   effect: ActionEffect
   input: StandardSchemaV1 | undefined
   output: StandardSchemaV1 | undefined
-  /** Invoke it, as the `'agent'` surface. Same path, same rules, as any other caller. */
-  call: (input: unknown) => Promise<unknown>
+  /**
+   * Invoke it, as the surface `tools()` was asked for (`'agent'` by default).
+   * Same path, same rules, as any other caller.
+   */
+  call: (input: unknown, options?: ToolCallOptions) => Promise<unknown>
+}
+
+export interface ToolCallOptions {
+  /**
+   * Names the intent, as `InvokeOptions.requestKey` does: a caller that retries
+   * — an MCP client whose response was lost — gets the first outcome back
+   * instead of a second write.
+   */
+  requestKey?: string
+  signal?: AbortSignal
 }
 
 export interface ToolsOptions {
   principal: Principal
+  /**
+   * Who will call the tools. `'agent'`, the default, is a model inside the
+   * app; `'mcp'` is a client outside it, through `@praxem/mcp`. Decides which
+   * actions are offered — an action's `surfaces` and its guards are asked as
+   * this surface — and is the surface every call runs as.
+   */
+  surface?: Extract<Surface, 'agent' | 'mcp'>
   /** Bind calls to a thread so their parts land in the conversation. */
   thread?: { threadId: string; messageId: string }
   /**

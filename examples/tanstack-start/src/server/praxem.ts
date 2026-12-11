@@ -1,4 +1,4 @@
-import { createNotesApp } from '@praxem-examples/notes/server'
+import { createNotesApp, notesMcp } from '@praxem-examples/notes/server'
 import { createPraxem, memoryStorage } from '@praxem/core'
 
 /**
@@ -9,4 +9,8 @@ import { createPraxem, memoryStorage } from '@praxem/core'
  * process (its `singleton`, on by default), so both get the same one: the
  * route that writes and the socket that delivers are the same runtime.
  */
-export const praxem = createPraxem({ app: createNotesApp(), storage: memoryStorage() })
+export const praxem = createPraxem({
+  app: createNotesApp(),
+  storage: memoryStorage(),
+  mcp: notesMcp(),
+})

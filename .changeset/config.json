@@ -9,6 +9,7 @@
       "@praxem/client",
       "@praxem/react",
       "@praxem/node-ws",
+      "@praxem/mcp",
       "@praxem/redis",
       "@praxem/vite",
       "@praxem/nest",

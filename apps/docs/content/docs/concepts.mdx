@@ -74,17 +74,34 @@ definePlugin({
 
 One rule answers every way of asking:
 
-| Asked by                         | What the guards decide                                         |
-| -------------------------------- | -------------------------------------------------------------- |
-| `invoke`                         | refuse with `forbidden`, before input validation or any claim  |
-| `runtime.can(principal, id)`     | whether to show the button                                     |
-| `runtime.tools()`, `ctx.tools()` | which tools a model is offered, asked as the `'agent'` surface |
-| `runtime.manifest(principal)`    | which actions a caller is told exist                           |
-| `runtime.projectExtensions(…)`   | which extension entries a caller sees                          |
+| Asked by                         | What the guards decide                                                      |
+| -------------------------------- | --------------------------------------------------------------------------- |
+| `invoke`                         | refuse with `forbidden`, before input validation or any claim               |
+| `runtime.can(principal, id)`     | whether to show the button                                                  |
+| `runtime.tools()`, `ctx.tools()` | which tools a model is offered, asked as the `'agent'` surface (or `'mcp'`) |
+| `runtime.manifest(principal)`    | which actions a caller is told exist                                        |
+| `runtime.projectExtensions(…)`   | which extension entries a caller sees                                       |
 
-`invocation.surface` is `'ui'` or `'agent'`. A tool call is `'agent'`, and so is everything it
-invokes in turn and every job it schedules, so an agent cannot route around a UI-only rule by
-calling an action that calls it.
+`invocation.surface` is `'ui'`, `'agent'` or `'mcp'`. A tool call is `'agent'`, and so is
+everything it invokes in turn and every job it schedules, so an agent cannot route around a UI-only
+rule by calling an action that calls it. `'mcp'` is a client outside the app acting through
+[`@praxem/mcp`](/docs/mcp), and the same inheritance holds for it. It is not `'agent'`: a guard
+written `surface === 'agent'` does not cover it.
+
+## Surfaces
+
+An action lists the surfaces a remote caller may reach it from. The default is `['ui', 'agent']`,
+so an action is offered to an MCP client only when it says so:
+
+```ts
+list: action({ surfaces: ['ui', 'agent', 'mcp'], effect: 'read', execute: ... }),
+```
+
+A remote call from a surface the action does not list is answered as if the action did not exist,
+the way `exposure: 'server'` is, and the action is left out of the manifest and of `tools()`. The
+list says where an action is offered; guards still decide who may call it from there. Server code
+is not refused by it: what an action calls through `ctx.invoke`, and the jobs it schedules, reach
+unlisted actions and carry the caller's surface to their guards.
 
 Guards that tell user types or capabilities apart read them off the principal. The principal is
 widened once by the application, and every guard, resolver and job sees the wider type:
