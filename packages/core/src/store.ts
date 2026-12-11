@@ -204,11 +204,11 @@ export function resourceStore(
     mergeable: options.mergeable ?? (() => false),
     impl,
   }
-  const store = over(impl, {})
+  const store = storeView(impl, {})
   const make = options.writes
   if (!make) return Object.assign(store, { [BOUND]: bound })
   // Outside an action nothing is tracked, as for the store's other writes.
-  const untracked: WritingStore<ServedStore<unknown>, unknown> = over(store, {
+  const untracked: WritingStore<ServedStore<unknown>, unknown> = storeView(store, {
     changed() {},
     removed() {},
   })
@@ -263,24 +263,42 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null
 
 /**
- * `members` over the store `impl`. Anything else is read from `impl` when it
- * is used, with `impl` as `this`: a class keeps its private fields, a getter
- * runs only when read, and a method replaced after binding, such as a test's
- * spy, is the one called.
+ * A store with `members` of its own, reading everything else from `impl` when
+ * it is used. Getters run on `impl` and methods are bound to it, so a class
+ * keeps its private fields, and a method replaced later, such as a test's spy,
+ * is the one called.
  */
-function over<I extends object, M extends object>(impl: I, members: M): I & M {
+function storeView<I extends object, M extends object>(impl: I, members: M): I & M {
   const store: I & M = Object.assign(Object.create(impl), members)
   // One bound function per method, so reading it twice gives the same one.
-  const bound = new WeakMap<object, unknown>()
+  const boundMethods = new WeakMap<object, unknown>()
   return new Proxy(store, {
     get(target, name) {
       if (Object.hasOwn(target, name)) return Reflect.get(target, name)
       const value: unknown = Reflect.get(impl, name)
-      if (typeof value !== 'function') return value
-      if (!bound.has(value)) bound.set(value, value.bind(impl))
-      return bound.get(value)
+      if (typeof value !== 'function' || !isMethod(impl, name)) return value
+      if (!boundMethods.has(value)) boundMethods.set(value, value.bind(impl))
+      return boundMethods.get(value)
     },
   })
+}
+
+/**
+ * Whether `name` is a method of `impl`'s own, not a getter's result, a
+ * constructor or one of Object's: only methods need `impl` as `this`, and
+ * binding anything else would hand back a copy without its properties.
+ */
+function isMethod(impl: object, name: string | symbol): boolean {
+  if (name === 'constructor') return false
+  for (
+    let layer: object | null = impl;
+    layer && layer !== Object.prototype;
+    layer = Object.getPrototypeOf(layer)
+  ) {
+    const descriptor = Object.getOwnPropertyDescriptor(layer, name)
+    if (descriptor) return typeof descriptor.value === 'function'
+  }
+  return false
 }
 
 // ---------------------------------------------------------------------------
@@ -470,7 +488,7 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
   const keyOf = (entity: unknown): string => String((entity as Record<string, unknown>)[key])
   const { create, update, delete: remove } = impl
 
-  const tracked: ServedStore<unknown> = over(impl, trackedCrud(undefined))
+  const tracked: ServedStore<unknown> = storeView(impl, trackedCrud(undefined))
   if (!writes) return tracked
   return Object.assign(
     tracked,
@@ -485,7 +503,8 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
   /**
    * Only the writes the store implements: a read-only store wrapped with an
    * `update` that throws would compile at the call site and fail at runtime.
-   * Each notes in `seen`, when given, the record it wrote.
+   * Each notes in `seen`, when given, the record it wrote, and is looked up on
+   * `impl` when called, so a method replaced mid-action is the one called.
    */
   function trackedCrud(seen: Seen | undefined) {
     const mark = <E>(entity: E): E => {
@@ -496,15 +515,15 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
       get: (id: string) => impl.get(id),
       list: (query?: never) => impl.list(query),
       ...(create && {
-        create: (data: never) => trackedCreate(() => create.call(impl, data)).then(mark),
+        create: (data: never) => trackedCreate(() => (impl.create ?? create).call(impl, data)).then(mark),
       }),
       ...(update && {
         update: (id: string, patch: never) =>
-          trackedUpdate(id, () => update.call(impl, id, patch)).then(mark),
+          trackedUpdate(id, () => (impl.update ?? update).call(impl, id, patch)).then(mark),
       }),
       ...(remove && {
         delete: (id: string) =>
-          trackedDelete(id, () => remove.call(impl, id)).then(() => {
+          trackedDelete(id, () => (impl.delete ?? remove).call(impl, id)).then(() => {
             seen?.removed.add(id)
           }),
       }),
@@ -513,7 +532,7 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
 
   /** The store a write of the store's own works through, for one call. */
   function writingStore(seen: Seen): WritingStore<ServedStore<unknown>, unknown> {
-    return over(impl, {
+    return storeView(impl, {
       ...trackedCrud(seen),
       changed: (...records: unknown[]) => {
         for (const record of records) {

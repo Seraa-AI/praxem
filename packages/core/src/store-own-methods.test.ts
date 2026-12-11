@@ -147,7 +147,36 @@ describe("a store's own methods", () => {
     expect(await entries.totalFor('p1')).toBe(999)
     expect(await call(tracked, 'totalFor', 'p1')).toBe(999)
     expect(spy).toHaveBeenCalledTimes(2)
+  })
+
+  it('give the same function each time one is read', () => {
+    const entries = resourceStore('entry', new EntryTable(), { serves: Entry })
     expect(entries.totalFor).toBe(entries.totalFor)
+  })
+
+  it("hand back what a getter returns as it is, and the store's own class", () => {
+    const knex = Object.assign(() => 'query', { raw: () => 'raw' })
+    class WithDb extends EntryTable {
+      get db() {
+        return knex
+      }
+    }
+    const entries = resourceStore('entry', new WithDb(), { serves: Entry })
+
+    expect(entries.db).toBe(knex)
+    expect(entries.db.raw()).toBe('raw')
+    expect(entries.constructor).toBe(WithDb)
+  })
+
+  it('call a write replaced after the store is wrapped, inside an action', async () => {
+    const table = new EntryTable()
+    const entries = resourceStore('entry', table, { serves: Entry })
+    const { entries: tracked } = trackStores({ entries }, new ChangeSet())
+    if (!tracked) throw new Error('no store')
+    const spy = vi.spyOn(table, 'update')
+
+    await call(tracked, 'update', 'e1', { cents: 5 })
+    expect(spy).toHaveBeenCalledWith('e1', { cents: 5 })
   })
 
   it("run a getter on the store itself, so it reads the class's private fields", async () => {
