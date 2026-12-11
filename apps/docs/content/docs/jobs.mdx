@@ -5,7 +5,8 @@ description: Running ctx.schedule on BullMQ or Temporal instead of in-process ti
 
 `ctx.schedule(action, input, options)` hands a job to a **runner**. The default, `inlineRunner()`,
 keeps jobs in memory and runs them on a timer in the same process: enough to develop against, gone
-on restart. A runner is two functions, so putting the same jobs on a durable queue is a small file:
+on restart. A runner is two functions, and a third if it can take work back, so putting the same jobs
+on a durable queue is a small file:
 
 ```ts
 interface Runner {
@@ -13,6 +14,8 @@ interface Runner {
   enqueue(job: Job, options: { delayMs?; key?; threadId? }): Promise<string>
   // Called in processes that consume. `run` executes the job's action.
   consume?(run: (job: Job, jobId: string) => Promise<void>): JobConsumer
+  // Called by ctx.unschedule. Removes the job queued under `key`, if it has not started.
+  cancel?(key: string): Promise<void>
 }
 ```
 
@@ -56,8 +59,8 @@ Every step then tolerates being repeated, and none needs a transaction across tw
 
 `ctx.unschedule(key)` takes back the job queued under `key` before it runs: a delayed job is
 removed, and a repeating one stops. Like `ctx.schedule`, it waits for the action to commit, so an
-action that rolls back cancels nothing; with a transactional outbox it is written with the action's
-data and delivered in order. Cancelling then scheduling under the same key replaces the job:
+action that rolls back cancels nothing. Cancelling then scheduling under the same key replaces the
+job:
 
 ```ts
 execute: async ({ reminderId, at }, ctx) => {
@@ -67,10 +70,27 @@ execute: async ({ reminderId, at }, ctx) => {
 }
 ```
 
-Outside an action, `runtime.unschedule(key)` cancels at once. Cancelling what is not queued is not an
-error, so cancelling twice, or after the job ran, is the same as once. A runner takes work back with an
-optional `cancel(key)`; `unschedule` refuses when the runner has none, rather than reporting a cancel
-that did nothing.
+What makes that hold:
+
+- **Order.** The action's schedules and cancels reach the runner in the order the action called
+  them, each taking its place at the call, awaited or not. With a transactional outbox they are
+  written with the action's data, and a failed cancel holds back what follows it under the same key
+  until it is delivered, so a replacement can't reach the queue before the cancel that makes way for
+  it. Without one they are handed over after the commit, best effort: a failure is logged
+  (`schedule.cancel-failed`, `schedule.enqueue-failed`) and what follows it under that key is held
+  back and lost (`schedule.held-back`).
+- **Each arming is its own.** A key is the queue's handle, reused every time the job is armed. Each
+  scheduling also carries its own arming, so two moves while the queue is down are two records, and
+  a job re-armed under a key that already ran runs instead of replaying the first outcome. A
+  redelivery of one arming still replays.
+- **The runner frees a finished job's id.** A queue that keeps a completed job under its id ignores a
+  new one under the same id. Remove completed jobs (`removeOnComplete` in BullMQ) for keys you re-arm.
+
+Outside an action, `runtime.unschedule(key)` cancels at once; it is not ordered against jobs an
+action recorded that are still waiting to be delivered. Cancelling what is not queued is not an
+error, so cancelling twice, or after the job ran, is the same as once. A running job is not taken
+back. A runner takes work back with an optional `cancel(key)`; `unschedule` refuses when the runner
+has none, rather than reporting a cancel that did nothing.
 
 These examples are written against BullMQ 5 and the Temporal TypeScript SDK 1.x. They are not
 installed or run by this repository's tests; the reference app's BullMQ runner is
@@ -97,6 +117,8 @@ export const bullmq = defineRunner({
       ...spreadIf('jobId', options.key),
       attempts: 5,
       backoff: { type: 'exponential', delay: 1_000 },
+      // Frees the id once the job ran, so a key can be armed again.
+      removeOnComplete: true,
     })
     return String(added.id)
   },
@@ -124,6 +146,7 @@ export const bullmq = defineRunner({
   },
 
   // A delayed job is removed by its id, which is its key; a repeating one by its scheduler.
+  // A job already running is not removed.
   cancel: async ({ queue }, key) => {
     await queue.removeJobScheduler(key)
     await queue.remove(key)

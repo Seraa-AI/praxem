@@ -35,7 +35,11 @@ export interface ProjectionRecord {
  */
 export interface JobRecord {
   kind: 'job'
-  /** `job:<key>`, so a retried request's job is one record, not two. */
+  /**
+   * `job:<arming>`: one record per scheduling, so a retried request's job is one
+   * record and two armings of one key are two. The runner still takes it under
+   * `options.key`, its handle.
+   */
   id: string
   /** The runner's name in `defineApp({ runners })`. Records outlive processes. */
   runner: string
@@ -48,12 +52,17 @@ export interface JobRecord {
 /**
  * A job an action took back, waiting to be handed to its runner. Recorded with
  * the action's writes, like a job, so an action that rolls back cancels nothing;
- * delivered in the order it was recorded, so cancelling then scheduling under
- * one key replaces the job rather than racing it.
+ * delivered in the order it was recorded, a failure holding back what follows
+ * it under the same key, so cancelling then scheduling one key replaces the job
+ * rather than racing it.
  */
 export interface CancelRecord {
   kind: 'cancel'
-  /** `cancel:<invocationId>:<key>`: cancelling is idempotent, so a redelivery is harmless. */
+  /**
+   * `cancel:<arming>`, one record per taking-back. Delivering it twice is
+   * harmless; delivering it late, after a job armed behind it under the same key,
+   * is not, which is why a pass holds back what follows a failed record.
+   */
   id: string
   /** The runner's name in `defineApp({ runners })`. */
   runner: string
@@ -73,8 +82,8 @@ export function isCancelRecord(record: OutboxRecord): record is CancelRecord {
 }
 
 /**
- * What must happen because an action committed: projections to publish, and
- * jobs to enqueue. Recorded before delivery, so a failure after the commit is
+ * What must happen because an action committed: projections to publish, jobs
+ * to enqueue and jobs to take back. Recorded before delivery, so a failure after the commit is
  * retried rather than lost.
  *
  * An outbox that can join the invocation's transaction (`transactional`)
@@ -226,7 +235,7 @@ export interface ProjectionWorker {
 }
 
 /**
- * Drains the outbox: projections into the backplane, jobs into their runners.
+ * Drains the outbox: projections into the backplane, jobs and cancels into their runners.
  *
  * Delivery is at least once: a record is marked delivered only after publish
  * resolves, so a crash between the two redelivers it. That is safe because
@@ -252,7 +261,17 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
     }
 
     const delivered: string[] = []
+    // A job or cancel that fails holds back what follows it on the same runner
+    // and key until the next pass: delivered past it, a job armed to replace
+    // another reaches the queue before the cancel that makes way for it.
+    const failed = new Set<string>()
     for (const record of records) {
+      const slot = isJobRecord(record)
+        ? `${record.runner}\u0000${record.options.key}`
+        : isCancelRecord(record)
+          ? `${record.runner}\u0000${record.key}`
+          : undefined
+      if (slot !== undefined && failed.has(slot)) continue
       try {
         if (isJobRecord(record)) {
           if (!options.enqueue) throw new Error(`No runner can take job ${record.id}`)
@@ -268,6 +287,7 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
         delivered.push(record.id)
       } catch (error) {
         // Leave it pending; the next pass tries again.
+        if (slot !== undefined) failed.add(slot)
         onError(error, record)
       }
     }

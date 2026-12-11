@@ -61,6 +61,15 @@ export interface Job {
    * Absent means 1: a job recorded before plugins had versions.
    */
   pluginVersion?: number
+  /**
+   * This scheduling of the job, distinct from its key. The key is the queue's
+   * handle, what a later `unschedule` takes back and what a retried enqueue is
+   * deduplicated by, so it is reused when a job is re-armed. The arming is not:
+   * a redelivery of this job carries the same arming and replays its first
+   * outcome, while a job re-armed under the same key carries a new one and runs.
+   * Absent on a job scheduled outside an action, whose key alone names it.
+   */
+  arming?: string
 }
 
 /**
@@ -395,8 +404,11 @@ export function inlineRunner(): Runner {
 
     async enqueue(job, options) {
       const jobId = options.key ?? `job_${++counter}`
+      // The same key twice is one job, as a queue keyed on job ids keeps it.
+      if (timers.has(jobId) || waiting.some((held) => held.jobId === jobId)) return jobId
       const timer = setTimeout(() => {
-        timers.delete(jobId)
+        // Only this timer's entry: a key cancelled and re-armed has a newer one.
+        if (timers.get(jobId) === timer) timers.delete(jobId)
         dispatch(job, jobId)
       }, options.delayMs ?? 0)
       timers.set(jobId, timer)
@@ -408,6 +420,10 @@ export function inlineRunner(): Runner {
     async cancel(key) {
       clearTimeout(timers.get(key))
       timers.delete(key)
+      // A job due before anything consumed it has not started either.
+      for (let i = waiting.length - 1; i >= 0; i--) {
+        if (waiting[i]?.jobId === key) waiting.splice(i, 1)
+      }
     },
 
     consume(run) {

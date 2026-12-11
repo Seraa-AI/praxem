@@ -10,7 +10,8 @@ import {
  *
  * `seq` orders delivery: every row written in one transaction shares its
  * `createdAt`, so time alone cannot. `id` is unique, so a retried request's
- * job, whose id derives from its key, is one row however often it is written.
+ * job, whose id names its scheduling, is one row however often it is written,
+ * while a second scheduling of the same key is a row of its own.
  */
 export const PRAXEM_OUTBOX_MODEL = `model PraxemOutbox {
   seq       Int      @id @default(autoincrement())

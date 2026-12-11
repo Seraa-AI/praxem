@@ -155,21 +155,28 @@ describe('a job scheduled on a transactional outbox', () => {
     expect(queued.map((entry) => entry.options.key)).toEqual(['remediate:apr_1', 'remediate:apr_1'])
   })
 
-  it('records a retried request once', async () => {
-    const { process, pendingJobs, setQueueDown } = setup()
+  it('records a retried request once, and two requests for one key as two armings', async () => {
+    const { process, pendingJobs, setQueueDown, queued } = setup()
     setQueueDown(true)
     const runtime = process()
-    await runtime.invoke(
-      'approvals.decide',
-      { approvalId: 'apr_1' },
-      { principal, requestKey: 'r1' },
-    )
-    await runtime.invoke(
-      'approvals.decide',
-      { approvalId: 'apr_1' },
-      { principal, requestKey: 'r2' },
-    )
-    expect((await pendingJobs()).map((record) => record.id)).toEqual(['job:remediate:apr_1'])
+    const decideAs = (requestKey: string) =>
+      runtime.invoke('approvals.decide', { approvalId: 'apr_1' }, { principal, requestKey })
+
+    await decideAs('r1')
+    await decideAs('r1')
+    expect(await pendingJobs()).toHaveLength(1)
+
+    // Another request is another arming, recorded apart: an outbox that folded
+    // it into the first by key would lose a replacement armed behind a cancel.
+    await decideAs('r2')
+    const pending = await pendingJobs()
+    expect(pending).toHaveLength(2)
+    expect(new Set(pending.map((record) => record.id)).size).toBe(2)
+
+    // Both go to the runner under the one key, which queues the intent once.
+    setQueueDown(false)
+    await runtime.drainProjections()
+    expect(queued.map((entry) => entry.options.key)).toEqual(['remediate:apr_1', 'remediate:apr_1'])
   })
 })
 
