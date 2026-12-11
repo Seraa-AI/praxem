@@ -182,6 +182,62 @@ entry correctly: a further page is still unread, or the list is already owed a r
 in a particular order needs a read to place new entries. A list that nobody has read yet takes its
 entries from its first read.
 
+## A store's own methods
+
+A store can do more than `get`, `list`, `create`, `update` and `delete`. Any other method on it is a
+read, and an action calls it as it calls `get`:
+
+```ts
+class EntryTable {
+  // get, list, create, update, delete ...
+  async totalFor(projectId: string) {
+    return this.db.entry.aggregate({ where: { projectId }, _sum: { cents: true } })
+  }
+}
+
+execute: ({ projectId }, ctx) => ctx.store.entries.totalFor(projectId)
+```
+
+A read isn't tracked. A lookup returns records too, and publishing them would tell every reader they
+changed. A method that writes goes in `writes` instead, so Praxem knows to publish what it wrote:
+
+```ts
+resourceStore('entry', new EntryTable(db), {
+  serves: EntrySchema,
+  writes: (store) => ({
+    // Through update: tracked as update always is.
+    archive: (id: string) => store.update(id, { archivedAt: new Date() }),
+    // Hands back the records it wrote, which are published as changed.
+    reprice: (projectId: string, cents: number) =>
+      db.entry.updateManyAndReturn({ where: { projectId }, data: { cents } }),
+    // Returns a count, so it names what changed.
+    async close(projectId: string) {
+      const rows = await db.entry.findMany({ where: { projectId } })
+      await db.entry.updateMany({ where: { projectId }, data: { closed: true } })
+      store.changed(...rows.map((row) => ({ ...row, closed: true })))
+    },
+  }),
+})
+
+execute: ({ id }, ctx) => ctx.store.entries.archive(id)
+```
+
+A write hands back the records it wrote, a list of them, or nothing. Handing back anything else
+doesn't compile. A write whose result isn't the records it changed names them with
+`store.changed(...)`, and the ones it deleted with `store.removed(...)`. A write that neither hands
+back nor names a record it wrote directly doesn't publish it. A write that hands back the object
+`store.update` returned publishes it once; one that hands back a later value of it publishes that,
+and the lists the record moved between since.
+
+Only `create`, `update` and `delete` know which lists a record joined or left, because `update` and
+`delete` read the record first. Any other record a store's own write hands back, or names with
+`store.changed(...)`, makes every list it is in read again; one named with `store.removed(...)`
+leaves them, as a delete does. A record that moves to another list should move through `update`, or
+the list it left keeps it until something else reads that list.
+
+Leave out `resourceStore`'s type arguments when a store has methods or writes of its own: given
+explicitly, they leave both out of the store's type.
+
 ## Calling actions from server code
 
 Code that isn't an action calls actions through a caller: a socket gateway, a queue processor, an

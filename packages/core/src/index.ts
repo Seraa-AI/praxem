@@ -141,11 +141,15 @@ export type {
   BoundStore,
   Change,
   CollectionEntry,
+  OwnWrites,
   ResourceStore,
   ResourceStoreOptions,
   ServedStore,
   StoreRecord,
   StoreRegistry,
+  StoreWrite,
+  WriteResult,
+  WritingStore,
 } from './store'
 
 // Threads (brief §6)
