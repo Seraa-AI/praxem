@@ -1,4 +1,9 @@
-import type { ActionManifestEntry, ResourceEnvelope, WireChange } from '@praxem/core'
+import type {
+  ActionManifestEntry,
+  ReadDependency,
+  ResourceEnvelope,
+  WireChange,
+} from '@praxem/core'
 import { spreadIf } from '@praxem/core'
 import type { ClientFrame, ServerFrame, Topic, WireError } from '@praxem/protocol'
 import { PROTOCOL_VERSION, SOCKET_CLOSE, decodeServerFrame, encodeFrame } from '@praxem/protocol'
@@ -8,7 +13,16 @@ export interface HttpTransport {
   call(
     actionId: string,
     input?: unknown,
-    options?: { signal?: AbortSignal; requestKey?: string },
+    options?: {
+      signal?: AbortSignal
+      requestKey?: string
+      /**
+       * Ask the server to refuse anything but a read, with the
+       * `praxem-read-only: 1` header; see `InvokeOptions.readOnly`. A transport
+       * of your own must send it, or a mutation passed to `useRead` runs.
+       */
+      readOnly?: boolean
+    },
   ): Promise<ActionResponse>
   /** Uniform discovery: `list` searches a type, `resolve` fetches by identity. */
   discover(
@@ -36,6 +50,8 @@ export interface ActionResponse {
   data: unknown
   changes?: WireChange[]
   resources?: ResourceEnvelope[]
+  /** What a read with `dependsOn` is computed from, as topics to join. */
+  depends?: ReadDependency[]
 }
 
 export interface HttpTransportOptions {
@@ -58,6 +74,7 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
           // what gives a browser's call the same attempt identity a queued job
           // has had all along — a lease, a fence, and an id in the logs.
           ...spreadIf('idempotency-key', callOptions.requestKey),
+          ...(callOptions.readOnly ? { 'praxem-read-only': '1' } : {}),
           ...headers(),
         },
         // No input, no body. The server reads an empty body exactly as it reads
@@ -71,6 +88,7 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
         data?: unknown
         changes?: WireChange[]
         resources?: ResourceEnvelope[]
+        depends?: unknown
         error?: {
           code: string
           message: string
@@ -90,6 +108,7 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
         data: body.data,
         ...spreadIf('changes', body.changes),
         ...spreadIf('resources', body.resources),
+        ...spreadIf('depends', dependenciesIn(body.depends)),
       }
     },
 
@@ -536,6 +555,24 @@ export class TopicManager {
   get topics(): Topic[] {
     return [...this.counts.keys()]
   }
+}
+
+/**
+ * `depends` as the server sent it, keeping only entries of the right shape:
+ * each names a topic this client will join.
+ */
+function dependenciesIn(value: unknown): ReadDependency[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return value.flatMap((entry: unknown): ReadDependency[] => {
+    if (typeof entry !== 'object' || entry === null || !('topic' in entry)) return []
+    const { topic } = entry
+    if (typeof topic !== 'string') return []
+    if ('type' in entry && typeof entry.type === 'string') return [{ topic, type: entry.type }]
+    if ('collection' in entry && typeof entry.collection === 'string') {
+      return [{ topic, collection: entry.collection }]
+    }
+    return []
+  })
 }
 
 function isManifest(value: unknown): value is { actions: ActionManifestEntry[] } {

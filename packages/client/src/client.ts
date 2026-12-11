@@ -6,6 +6,7 @@ import type {
   ActionInputOf,
   ActionOutputOf,
   App,
+  ClientActionsOf,
   PartRecord,
   ResourceEntity,
   StandardSchemaV1,
@@ -32,6 +33,7 @@ import {
   emptyThreadState,
   type ThreadState,
 } from './thread-state'
+import { collectionRoute, LiveReads, typeRoute, type ReadHandle } from './reads'
 import {
   TopicManager,
   type HttpTransport,
@@ -40,7 +42,7 @@ import {
 } from './transport'
 
 type AppTypes<A> = A extends App<any> ? A['_types'] : never
-type ActionsOf<A> = AppTypes<A>['actions']
+type ActionsOf<A> = ClientActionsOf<A>
 type ResourcesOf<A> = AppTypes<A>['resources']
 
 /**
@@ -136,7 +138,8 @@ export interface ClientOptions {
    * Whether a reconnect marks everything stale, so what is still being watched
    * reads again. Defaults to `true`: projections published while the socket
    * was down never arrived, and without this a list stays behind until
-   * something else happens to touch it.
+   * something else happens to touch it. Live reads (`read`) re-read on every
+   * rejoin regardless: that is how they hear what they missed.
    */
   refetchOnReconnect?: boolean
 }
@@ -233,6 +236,7 @@ export class Client<A extends App<any>> {
   >()
 
   private readonly collectionReads = new Map<string, Promise<void>>()
+  private readonly reads: LiveReads
 
   constructor(private readonly options: ClientOptions) {
     this.topics = options.topics ?? defaultTopicScheme
@@ -254,11 +258,21 @@ export class Client<A extends App<any>> {
         // Anything published while the socket was down never arrived. The first
         // open has nothing to have missed; every later one might.
         if (opened && options.refetchOnReconnect !== false) this.cache.invalidateAll()
+        if (opened) this.reads.reopened()
         opened = true
         // A fresh socket has no memberships; restore them from the last cursors.
         this.topicManager?.rejoinAll()
       })
     }
+    this.reads = new LiveReads({
+      call: (actionId, input) => this.options.http.call(actionId, input, { readOnly: true }),
+      apply: (response) => {
+        this.applyChanges(response.changes)
+        this.applyResources(response.resources)
+      },
+      epoch: () => this.cache.epoch,
+      topics: this.topicManager,
+    })
   }
 
   /**
@@ -308,6 +322,7 @@ export class Client<A extends App<any>> {
       }
       this.applyChanges(response.changes)
       this.applyResources(response.resources)
+      this.rerunReadsAfter(response.changes)
       // After the canonical changes, so the record goes straight from the
       // prediction to the server's value without showing the old one.
       if (operation) this.cache.removeOverlay(operation)
@@ -320,6 +335,7 @@ export class Client<A extends App<any>> {
       // than guessing, and reads again.
       if (error instanceof ActionCallError && error.invalidate && this.cache.epoch === epoch) {
         this.repair(error.invalidate)
+        this.rerunReadsAfterFailure(error.invalidate)
       }
       throw error
     }
@@ -642,6 +658,29 @@ export class Client<A extends App<any>> {
   }
 
   /**
+   * A read action's result, read again whenever something it declared in
+   * `dependsOn` changes, for as long as anyone is subscribed: a total, a
+   * balance, a list of alerts, which no record's topic would reach.
+   *
+   * ```ts
+   * const totals = client.read('ledger.projectTotal', { projectId })
+   * const stop = totals.subscribe(({ data }) => render(data))
+   * ```
+   *
+   * For read actions only: a mutation passed here is refused by the server
+   * before it runs.
+   * Subscribers to the same action and input share one read. Changes that
+   * arrive while a read is in flight cause one more read, not one each.
+   */
+  read<Id extends keyof ActionsOf<A> & string>(
+    actionId: Id,
+    input: ActionInputOf<ActionsOf<A>[Id]>,
+  ): ReadHandle<ActionOutputOf<ActionsOf<A>[Id]>>
+  read(actionId: string, input: unknown): ReadHandle<unknown> {
+    return this.reads.handle(actionId, input)
+  }
+
+  /**
    * Forget everything this client knows, for a change of principal.
    *
    * Signing out or switching organization must not leave the previous
@@ -662,6 +701,7 @@ export class Client<A extends App<any>> {
     for (const listener of [...this.manifestListeners]) listener()
     this.cache.reset()
     this.collectionReads.clear()
+    this.reads.reset()
     this.topicManager?.forgetCursors()
     const threadIds = [...this.threads.keys()]
     this.threads.clear()
@@ -854,6 +894,33 @@ export class Client<A extends App<any>> {
     for (const listener of this.threadListeners.get(threadId) ?? []) listener(state)
   }
 
+  /**
+   * Without an open socket, nothing announces this client's own writes to
+   * its live reads, so the response does. With one, the topics do, for every
+   * tab.
+   */
+  private rerunReadsAfter(changes: WireChange[] | undefined): void {
+    if (this.options.realtime?.status === 'open') return
+    for (const change of changes ?? []) {
+      this.reads.changed(
+        change.kind === 'collection'
+          ? collectionRoute(change.collection)
+          : typeRoute(change.resource.type),
+      )
+    }
+  }
+
+  /** `rerunReadsAfter`, for a failed mutation's refs: its writes may have stayed. */
+  private rerunReadsAfterFailure(invalidate: NonNullable<WireError['invalidate']>): void {
+    this.rerunReadsAfter([
+      ...invalidate.resources.map((resource): WireChange => ({ kind: 'invalidated', resource })),
+      ...invalidate.collections.map((collection): WireChange => ({
+        kind: 'collection',
+        collection,
+      })),
+    ])
+  }
+
   /** Route one server frame into the cache or a thread view. */
   private applyFrame(frame: ServerFrame): void {
     switch (frame.t) {
@@ -869,9 +936,15 @@ export class Client<A extends App<any>> {
         break
       case 'collection.invalidated':
         this.cache.invalidateCollection(frame.collection)
+        // A read depends on a whole collection, never one key of it.
+        if (frame.key === undefined) this.reads.changed(collectionRoute(frame.collection))
         break
       case 'collection.changed':
         this.cache.mergeCollection(frame.collection, frame.added ?? [], frame.removed ?? [])
+        if (frame.key === undefined) this.reads.changed(collectionRoute(frame.collection))
+        break
+      case 'type.changed':
+        this.reads.changed(typeRoute(frame.type))
         break
       case 'thread.event': {
         this.inOrder(frame.threadId, () =>
@@ -890,6 +963,7 @@ export class Client<A extends App<any>> {
       }
       case 'topic.ready': {
         this.topicManager?.settle(frame.topic)
+        this.reads.joined(frame.topic)
         // `expired` means this client's position no longer exists in the log,
         // so whatever it holds is a fragment of unknown shape. Discarding and
         // rebuilding from the replay is the only honest response — appending

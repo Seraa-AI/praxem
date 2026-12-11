@@ -1,18 +1,26 @@
 'use client'
 
 import type { CollectionSource, OptimisticView } from '@praxem/client'
-import type { ActionInputOf, ActionOutputOf, App, ResourceEntity } from '@praxem/core'
+import type {
+  ActionInputOf,
+  ActionOutputOf,
+  App,
+  ClientActionsOf,
+  ResourceEntity,
+} from '@praxem/core'
 import {
   type Selection,
   type UseCollectionOptions,
   useAction as useActionBase,
   useCan as useCanBase,
   useCollectionSelection,
+  useRead as useReadBase,
   useResourceSelection,
   useThread,
   useConnection,
   type UseActionResult,
   type UseCollectionResult,
+  type UseReadResult,
   type UseResourceInput,
   type UseResourceResult,
   type UseSelectedCollectionResult,
@@ -21,7 +29,7 @@ import {
 import { usePraxemClient, type PraxemProviderProps } from './provider'
 
 type AppTypes<A> = A extends App<any> ? A['_types'] : never
-type ActionsOf<A> = AppTypes<A>['actions']
+type ActionsOf<A> = ClientActionsOf<A>
 type ResourcesOf<A> = AppTypes<A>['resources']
 
 /** What one entry of a collection is, read off the action that resolves it. */
@@ -144,6 +152,15 @@ export function createPraxemHooks<A extends App<any>>() {
     useResource,
     useResourceState,
     useCollection,
+
+    /**
+     * A read action's result, read again whenever what it declared in
+     * `dependsOn` changes. Input and output inferred, like `useAction`.
+     */
+    useRead: <K extends keyof ActionsOf<A> & string>(
+      actionId: K,
+      input: ActionInputOf<ActionsOf<A>[K]>,
+    ): UseReadResult<ActionOutputOf<ActionsOf<A>[K]>> => useReadBase<A, K>(actionId, input),
 
     /**
      * Whether this caller may invoke the action, by the server's guards:

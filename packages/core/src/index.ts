@@ -6,6 +6,7 @@ export type {
   ActionDefinition,
   ActionEffect,
   ActionExposure,
+  DependsOnDeclaration,
   ReturnsDeclaration,
   ActionFactory,
   ActionInputOf,
@@ -14,6 +15,7 @@ export type {
   ActionRef,
   BoundActionDefinition,
   BoundContractImplementation,
+  ClientActions,
   ContractImplementation,
   ContractResult,
   NoInput,
@@ -65,6 +67,7 @@ export type {
   AppResources,
   AppThreads,
   AppTopics,
+  ClientActionsOf,
   PluginShape,
   Plugin,
   PluginDefinition,
@@ -138,11 +141,15 @@ export type {
   BoundStore,
   Change,
   CollectionEntry,
+  OwnWrites,
   ResourceStore,
   ResourceStoreOptions,
   ServedStore,
   StoreRecord,
   StoreRegistry,
+  StoreWrite,
+  WriteResult,
+  WritingStore,
 } from './store'
 
 // Threads (brief §6)
@@ -200,6 +207,7 @@ export type { Backplane, BackplaneMessage, ControlMessage, Subscription } from '
 // Runtime and hosts (brief §11, §12, §15)
 export {
   DEFAULT_INVOCATION_LEASE_MS,
+  DEFAULT_MAX_INVOKE_DEPTH,
   Runtime,
   RuntimeError,
   createRuntime,
@@ -210,6 +218,7 @@ export {
 } from './runtime'
 export type {
   ActionManifestEntry,
+  ReadDependency,
   CanOptions,
   InvokeOptions,
   InvokeResult,
@@ -238,6 +247,7 @@ export {
   DEFAULT_MAX_IN_FLIGHT,
   createHttpHandler,
   createRouteHandlers,
+  errorResponse,
 } from './http'
 export { originAllowed } from './origin'
 export type { AllowedOrigins, OriginHeaders } from './origin'

@@ -3,8 +3,9 @@ title: Prisma
 description: Stores on Prisma, invocations in one transaction, and conditional updates for conflicts.
 ---
 
-Praxem does not own your data layer. A store is any object with `get`, `list`, `create`, `update` and
-`delete`; a transaction runner is one function. With Prisma both are short.
+Praxem does not own your data layer. A store is any object with `get` and `list`, the writes it
+supports, and any methods of its own; a transaction runner is one function. With Prisma both are
+short.
 
 This page is written against Prisma 6 and 7. The reference app's Postgres store is
 `apps/todo-start/src/todos/store.ts`.
@@ -19,11 +20,13 @@ import type { Todo } from './schema'
 
 type Db = PrismaClient | Prisma.TransactionClient
 
-export function todoTable(
-  db: Db,
-  orgId: string,
-): ResourceStore<Todo, { status?: Todo['status'] }, { title: string }, Partial<Todo>> {
-  return {
+export function todoTable(db: Db, orgId: string) {
+  const table: ResourceStore<
+    Todo,
+    { status?: Todo['status'] },
+    { title: string },
+    Partial<Todo>
+  > = {
     // Scoped to the caller's organization in every query, not filtered afterwards.
     get: (id) => db.todo.findFirst({ where: { id, orgId } }),
     list: (query) =>
@@ -42,8 +45,16 @@ export function todoTable(
       await db.todo.deleteMany({ where: { id, orgId } })
     },
   }
+  return {
+    ...table,
+    // A read of the store's own: an action calls it as ctx.store.todos.due().
+    due: () => db.todo.findMany({ where: { orgId, scheduledFor: { lte: new Date() } } }),
+  }
 }
 ```
+
+Methods of the store's own sit beside the typed five rather than inside them: an object literal
+typed as `ResourceStore` may hold nothing else.
 
 A `version` column that every write increments is what lets clients order updates. Name it
 `version` (or `updatedAt`) and Praxem reads it; see [Client: Versions](/docs/client#versions).
@@ -95,10 +106,33 @@ store: () => ({ principal, tx }) => ({
 }),
 ```
 
+A write of the store's own goes in `writes`, through the same handle. The rows it hands back are
+published as changed, so a bulk update reaches every client watching them
+([more](/docs/concepts#a-stores-own-methods)). `updateManyAndReturn` needs Prisma 6.2 or later on
+Postgres, CockroachDB or SQLite:
+
+```ts
+store: () => ({ principal, tx }) => {
+  const db = isTransaction(tx) ? tx : prisma
+  return {
+    todos: resourceStore('todo', todoTable(db, principal.orgId), {
+      serves: TodoSchema,
+      writes: () => ({
+        completeAll: () =>
+          db.todo.updateManyAndReturn({
+            where: { orgId: principal.orgId, status: 'pending' },
+            data: { status: 'completed', version: { increment: 1 } },
+          }),
+      }),
+    }),
+  }
+},
+```
+
 An action reaches the same handle as `ctx.tx`, for work a resource store doesn't fit: a batched
 insert, a join across tables, a ledger row. A nested `ctx.invoke` shares it. Writes made through it
 aren't tracked, so nothing is published for them; a resource clients watch still changes through its
-store.
+store, or through [one of the store's own writes](/docs/concepts#a-stores-own-methods).
 
 ```ts
 execute: async ({ rows }, ctx) => {

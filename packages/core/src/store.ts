@@ -32,6 +32,23 @@ export interface ServedStore<T> {
 
 export type StoreRecord = Record<string, ServedStore<any>>
 
+/** What a store's own write hands back: the records it wrote, or nothing. */
+export type WriteResult<Entity> = Entity | readonly Entity[] | null | void
+
+/** A write of a store's own, beyond create, update and delete. */
+export type StoreWrite<Entity> = (...args: never[]) => Promise<WriteResult<Entity>>
+
+/** The store a store's own writes work through: the store itself, tracked. */
+export type WritingStore<Impl, Entity> = Impl & {
+  /**
+   * Records this write changed that its result doesn't hand back, such as the
+   * rows of a bulk update that returns a count.
+   */
+  changed(...records: Entity[]): void
+  /** Records this write deleted without going through `delete`. */
+  removed(...records: Entity[]): void
+}
+
 /** Binds a store implementation to the resource type it owns. */
 export interface BoundStore {
   resourceType: string
@@ -52,10 +69,23 @@ export interface BoundStore {
   /** Whether a list's changes travel as entries rather than an invalidation. */
   mergeable: (collection: string) => boolean
   impl: ServedStore<any>
+  /** The store's own writes, if it has any. See `ResourceStoreOptions.writes`. */
+  writes?: OwnWrites | undefined
+}
+
+/** A store's own writes: their names, and how one call makes them. */
+export interface OwnWrites {
+  readonly names: readonly string[]
+  make(store: WritingStore<ServedStore<unknown>, unknown>): Record<string, StoreWrite<unknown>>
 }
 
 /** How `resourceStore` binds a store to the resource it serves. */
-export interface ResourceStoreOptions<S extends StandardSchemaV1, Entity> {
+export interface ResourceStoreOptions<
+  S extends StandardSchemaV1,
+  Entity,
+  Impl = ResourceStore<Entity>,
+  Writes = {},
+> {
   /**
    * The resource schema this store must be total over.
    *
@@ -97,6 +127,26 @@ export interface ResourceStoreOptions<S extends StandardSchemaV1, Entity> {
    * read to place them correctly.
    */
   mergeable?: (collection: string) => boolean
+  /**
+   * Writes of the store's own, beyond create, update and delete: an archive, a
+   * bulk reprice, an import. Each hands back the records it wrote, and those
+   * are published as changed. One whose result isn't those records, such as a
+   * bulk update returning a count, names them with `changed` or `removed`.
+   * What it writes through `create`, `update` and `delete` is tracked as
+   * those always are.
+   *
+   * A record one hands back or names with `changed` invalidates every list
+   * it is in, and one named with `removed` leaves them, as a delete does. Only
+   * `update` and `delete` read a record first, so only they know which lists
+   * it left.
+   *
+   * Every other method on the store is a read and isn't tracked.
+   */
+  // Method syntax, so the parameter is bivariant: a full store's
+  // `WritingStore` must still fit the untyped one the writes are made with.
+  // The `Record` checks results when explicit type arguments leave `Writes`
+  // at `{}`.
+  writes?(store: WritingStore<Impl, Entity>): Writes & Record<string, StoreWrite<Entity>>
 }
 
 /**
@@ -113,24 +163,37 @@ export function resourceStore<
   Query = unknown,
   Create = T,
   Patch = Partial<T>,
+  Writes extends Record<string, StoreWrite<T>> = {},
+  // The implementation as written, so a class's methods beyond the five keep
+  // their types.
+  Impl extends object = {},
 >(
   resourceType: string,
-  impl: ResourceStore<T, Query, Create, Patch>,
-  options: ResourceStoreOptions<S, T>,
-): BoundResourceStore<T, Query, Create, Patch>
+  impl: Impl & ResourceStore<T, Query, Create, Patch>,
+  options: ResourceStoreOptions<S, T, Impl & ResourceStore<T, Query, Create, Patch>, Writes>,
+): Impl & BoundResourceStore<T, Query, Create, Patch> & Writes
 /**
  * A store that implements only some writes, such as a read-only view or an
  * append-only log, keeps exactly the methods it has.
  */
-export function resourceStore<S extends StandardSchemaV1, Impl extends ServedStore<InferOut<S>>>(
+export function resourceStore<
+  S extends StandardSchemaV1,
+  Impl extends ServedStore<InferOut<S>>,
+  Writes extends Record<string, StoreWrite<StoreEntity<Impl>>> = {},
+>(
   resourceType: string,
   impl: Impl,
-  options: ResourceStoreOptions<S, NonNullable<Awaited<ReturnType<Impl['get']>>>>,
-): Impl & BoundMarker
+  options: ResourceStoreOptions<S, StoreEntity<Impl>, Impl, Writes>,
+): Impl & Writes & BoundMarker
 export function resourceStore(
   resourceType: string,
   impl: ServedStore<unknown>,
-  options: ResourceStoreOptions<StandardSchemaV1, unknown>,
+  options: ResourceStoreOptions<
+    StandardSchemaV1,
+    unknown,
+    ServedStore<unknown>,
+    Record<string, StoreWrite<unknown>>
+  >,
 ): ServedStore<unknown> & BoundMarker {
   const collection = options.collection ?? `${resourceType}.list`
   const bound: BoundStore = {
@@ -141,9 +204,32 @@ export function resourceStore(
     mergeable: options.mergeable ?? (() => false),
     impl,
   }
-  const store: ServedStore<unknown> = Object.create(impl)
-  return Object.assign(store, { [BOUND]: bound })
+  // Its methods are bound, so a class keeps its private fields when they are
+  // called through the store; anything else is read from `impl` through the
+  // prototype.
+  const store: ServedStore<unknown> = Object.assign(Object.create(impl), methodsOf(impl))
+  const make = options.writes
+  if (!make) return Object.assign(store, { [BOUND]: bound })
+  // Outside an action nothing is tracked, as for the store's other writes.
+  const untracked: WritingStore<ServedStore<unknown>, unknown> = Object.assign(
+    Object.create(store),
+    { changed() {}, removed() {} },
+  )
+  const writes = make(untracked)
+  const names = Object.keys(writes)
+  for (const name of names) {
+    if (name in impl || CRUD.has(name)) {
+      throw new Error(
+        `The "${resourceType}" store can't name a write "${name}", the name of a store method.`,
+      )
+    }
+  }
+  bound.writes = { names, make }
+  return Object.assign(store, writes, { [BOUND]: bound })
 }
+
+/** The record a store serves, as its `get` returns it. */
+type StoreEntity<Impl extends ServedStore<unknown>> = NonNullable<Awaited<ReturnType<Impl['get']>>>
 
 export const BOUND = Symbol.for('praxem.boundStore')
 
@@ -165,6 +251,39 @@ export interface BoundResourceStore<T, Query = unknown, Create = T, Patch = Part
 
 export function boundStoreOf(value: unknown): BoundStore | undefined {
   return (value as Record<symbol, BoundStore | undefined>)?.[BOUND]
+}
+
+const CRUD = new Set(['get', 'list', 'create', 'update', 'delete'])
+
+/** What one call of a store's own write has already published, by key. */
+interface Seen {
+  /** Each record as it was published, with the lists it was in then. */
+  written: Map<string, { record: unknown; lists: readonly string[] }>
+  removed: Set<string>
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null
+
+/**
+ * The store's methods, bound to it so a class keeps its private fields.
+ * Only methods: a field copied here would go stale, and a getter would run
+ * before anything asked for it. Those are read through the prototype.
+ */
+function methodsOf(impl: object): Record<string, unknown> {
+  const methods: Record<string, unknown> = {}
+  for (
+    let layer: object | null = impl;
+    layer && layer !== Object.prototype;
+    layer = Object.getPrototypeOf(layer)
+  ) {
+    for (const name of Object.getOwnPropertyNames(layer)) {
+      if (name === 'constructor' || Object.hasOwn(methods, name)) continue
+      const value: unknown = Object.getOwnPropertyDescriptor(layer, name)?.value
+      if (typeof value === 'function') methods[name] = value.bind(impl)
+    }
+  }
+  return methods
 }
 
 // ---------------------------------------------------------------------------
@@ -350,29 +469,152 @@ export function trackStores(
 }
 
 function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup): ServedStore<any> {
-  const { impl, resourceType, collection, collectionsOf, mergeable, key } = bound
+  const { impl, resourceType, collection, collectionsOf, mergeable, key, writes } = bound
   const keyOf = (entity: unknown): string => String((entity as Record<string, unknown>)[key])
   const { create, update, delete: remove } = impl
 
-  // Only the writes the store implements: a read-only store wrapped with an
-  // `update` that throws would compile at the call site and fail at runtime.
-  return {
-    get: (id) => impl.get(id),
-    list: (query) => impl.list(query),
-    ...(create && { create: (data: never) => trackedCreate(() => create.call(impl, data)) }),
-    ...(update && {
-      update: (id: string, patch: never) => trackedUpdate(id, () => update.call(impl, id, patch)),
-    }),
-    ...(remove && { delete: (id: string) => trackedDelete(id, () => remove.call(impl, id)) }),
+  const methods = methodsOf(impl)
+  const tracked: ServedStore<unknown> = storeOver(trackedCrud(undefined))
+  if (!writes) return tracked
+  return Object.assign(
+    tracked,
+    Object.fromEntries(
+      writes.names.map((name) => [
+        name,
+        (...args: never[]) => runOwnWrite(writes.make, name, args),
+      ]),
+    ),
+  )
+
+  /**
+   * The store as an action sees it: the impl's fields and getters through the
+   * prototype, read when used, and its methods bound, with `members` over them.
+   */
+  function storeOver<M extends object>(members: M): M {
+    return Object.assign(Object.create(impl), methods, members)
   }
 
-  async function trackedCreate(write: () => Promise<unknown>) {
-    const entity = await write()
+  /**
+   * Only the writes the store implements: a read-only store wrapped with an
+   * `update` that throws would compile at the call site and fail at runtime.
+   * Each notes in `seen`, when given, the record it wrote.
+   */
+  function trackedCrud(seen: Seen | undefined) {
+    const mark = <E>(entity: E): E => {
+      seen?.written.set(keyOf(entity), { record: entity, lists: collectionsOf(entity) })
+      return entity
+    }
+    return {
+      get: (id: string) => impl.get(id),
+      list: (query?: never) => impl.list(query),
+      ...(create && {
+        create: (data: never) => trackedCreate(() => create.call(impl, data)).then(mark),
+      }),
+      ...(update && {
+        update: (id: string, patch: never) =>
+          trackedUpdate(id, () => update.call(impl, id, patch)).then(mark),
+      }),
+      ...(remove && {
+        delete: (id: string) =>
+          trackedDelete(id, () => remove.call(impl, id)).then(() => {
+            seen?.removed.add(id)
+          }),
+      }),
+    }
+  }
+
+  /** The store a write of the store's own works through, for one call. */
+  function writingStore(seen: Seen): WritingStore<ServedStore<unknown>, unknown> {
+    return storeOver({
+      ...trackedCrud(seen),
+      changed: (...records: unknown[]) => {
+        for (const record of records) {
+          seen.written.set(requiredKeyOf(record), { record, lists: collectionsOf(record) })
+          recordChanged(record)
+        }
+      },
+      removed: (...records: unknown[]) => {
+        for (const record of records) {
+          seen.removed.add(requiredKeyOf(record))
+          recordRemoved(record)
+        }
+      },
+    })
+  }
+
+  async function runOwnWrite(make: OwnWrites['make'], name: string, args: never[]) {
+    const seen: Seen = { written: new Map(), removed: new Set() }
+    const method = make(writingStore(seen))[name]
+    // The factory chose its writes differently this time.
+    if (!method) throw new Error(`The "${resourceType}" store has no write "${name}".`)
+    const result = await method(...args)
+    const records: readonly unknown[] =
+      result == null ? [] : Array.isArray(result) ? result : [result]
+    for (const record of records) {
+      const id = requiredKeyOf(record)
+      if (seen.removed.has(id)) continue
+      const earlier = seen.written.get(id)
+      if (!earlier) {
+        recordChanged(record)
+        continue
+      }
+      // Written already this call, through `create`, `update` or `changed`:
+      // publish what changed since, and the lists it moved between, which a
+      // record changed in place shows only against those taken then.
+      if (earlier.record !== record) publish(record)
+      recordMoved(record, earlier.lists)
+    }
+    return result
+  }
+
+  /** A record's key, from a record a store's own write handed back or named. */
+  function requiredKeyOf(entity: unknown): string {
+    if (!isRecord(entity) || entity[key] == null) {
+      throw new Error(
+        `A "${resourceType}" store write handed back or named a record without its "${key}".`,
+      )
+    }
+    return String(entity[key])
+  }
+
+  function publish(entity: unknown) {
     changeSet.updated(
       { type: resourceType, id: keyOf(entity) },
       entity,
       versionOf(resourceType, entity),
     )
+  }
+
+  function recordChanged(entity: unknown) {
+    publish(entity)
+    // Which lists it joined or left is unknown without the record as it was.
+    for (const name of collectionsOf(entity)) changeSet.invalidated(name)
+  }
+
+  /** The lists a record joined and left since it was in `left`. Call after `publish`. */
+  function recordMoved(entity: unknown, left: readonly string[]) {
+    const joined = collectionsOf(entity)
+    const ref = { type: resourceType, id: keyOf(entity) }
+    for (const name of new Set([...left, ...joined])) {
+      if (left.includes(name) === joined.includes(name)) continue
+      if (!mergeable(name)) changeSet.invalidated(name)
+      else if (joined.includes(name)) changeSet.joined(name, ref)
+      else changeSet.left(name, ref)
+    }
+  }
+
+  function recordRemoved(entity: unknown) {
+    const ref = { type: resourceType, id: keyOf(entity) }
+    changeSet.deleted(ref)
+    for (const name of collectionsOf(entity)) {
+      if (mergeable(name)) changeSet.left(name, ref)
+      else changeSet.invalidated(name)
+    }
+  }
+
+  async function trackedCreate(write: () => Promise<unknown>) {
+    const entity = await write()
+    publish(entity)
     const ref = { type: resourceType, id: keyOf(entity) }
     for (const name of collectionsOf(entity)) {
       if (mergeable(name)) changeSet.joined(name, ref)
@@ -390,20 +632,8 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
     // then updates in place would otherwise report no move at all.
     const left = before ? collectionsOf(before) : []
     const entity = await write()
-    changeSet.updated(
-      { type: resourceType, id: keyOf(entity) },
-      entity,
-      versionOf(resourceType, entity),
-    )
-
-    const joined = collectionsOf(entity)
-    const ref = { type: resourceType, id: keyOf(entity) }
-    for (const name of new Set([...left, ...joined])) {
-      if (left.includes(name) === joined.includes(name)) continue
-      if (!mergeable(name)) changeSet.invalidated(name)
-      else if (joined.includes(name)) changeSet.joined(name, ref)
-      else changeSet.left(name, ref)
-    }
+    publish(entity)
+    recordMoved(entity, left)
     return entity
   }
 
@@ -412,12 +642,13 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
     // the entity knows which those are.
     const before = await impl.get(id)
     await write()
-    changeSet.deleted({ type: resourceType, id })
-    // Without the before-state nothing says which lists it was in, so the
-    // base list is read again rather than told something unverified.
-    for (const name of before ? collectionsOf(before) : [collection]) {
-      if (before && mergeable(name)) changeSet.left(name, { type: resourceType, id })
-      else changeSet.invalidated(name)
+    if (before) {
+      recordRemoved(before)
+    } else {
+      // Without the before-state nothing says which lists it was in, so the
+      // base list is read again rather than told something unverified.
+      changeSet.deleted({ type: resourceType, id })
+      changeSet.invalidated(collection)
     }
   }
 }

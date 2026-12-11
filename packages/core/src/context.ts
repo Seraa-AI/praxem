@@ -52,6 +52,13 @@ export interface TraceMeta {
   traceId: string
   invocationId: string
   parentInvocationId?: string
+  /**
+   * What led here through `ctx.invoke`, outermost first: action ids, and
+   * `resource:<type>` where a resource's read made the call. Absent when nothing
+   * invoked this action; work run by `ctx.schedule` starts a new chain. Its
+   * length is bounded by `RuntimeOptions.maxInvokeDepth`.
+   */
+  callers?: readonly string[]
   threadId?: string
   messageId?: string
   callId?: string

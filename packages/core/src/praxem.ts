@@ -9,8 +9,10 @@ import {
   pendingExtensionValidation,
 } from './extension'
 import type { ExtensionHost } from './extension'
-import { createRouteHandlers } from './http'
-import type { HttpHandlerOptions, RouteHandlers } from './http'
+import { callerFor } from './caller'
+import type { Caller } from './caller'
+import { createRouteHandlers, hostRoute } from './http'
+import type { HttpHandlerOptions, RouteHandlers, RouteInput } from './http'
 import { createMemoryIdempotencyStore } from './idempotency'
 import type { IdempotencyStore } from './idempotency'
 import type { JobConsumer, Runner } from './jobs'
@@ -125,6 +127,7 @@ export interface PraxemOptions<A extends App<any> = App<any>> {
   newId?: RuntimeOptions['newId']
   newTraceId?: RuntimeOptions['newTraceId']
   invocationLeaseMs?: RuntimeOptions['invocationLeaseMs']
+  maxInvokeDepth?: RuntimeOptions['maxInvokeDepth']
   maxQueuedTurns?: ThreadRuntimeOptions['maxQueuedTurns']
   /** Durable cancellation reconciliation interval. Defaults to one second. */
   cancellationPollMs?: ThreadRuntimeOptions['cancellationPollMs']
@@ -202,6 +205,27 @@ export interface Praxem<A extends App<any> = App<any>> {
   readonly allowedOrigins: AllowedOrigins | undefined
   /** The MCP server `handler` serves, when `mcp` was passed. */
   readonly mcp: McpEndpoint | undefined
+  /**
+   * A route of the host's own, such as one that takes an upload. A write from
+   * another site is refused, the body is cut off past `maxBodyBytes` (counted
+   * as it's read), the handler gets a `caller` acting as the request's
+   * principal, and anything it throws reaches `onError` and is answered the
+   * way Praxem answers it (see `errorResponse`).
+   *
+   * ```ts
+   * export const POST = praxem.route(async (request, caller) => {
+   *   const stored = await storeUpload(request) // the bytes go to your storage
+   *   const record = await caller.actions.files.register({ key: stored.key, size: stored.size })
+   *   return Response.json(record, { status: 201 })
+   * }, { maxBodyBytes: 10 * 1024 * 1024 })
+   * ```
+   *
+   * `maxBodyBytes` defaults to the deployment's, which is sized for JSON input.
+   */
+  route(
+    handler: (request: Request, caller: Caller<A>) => Response | Promise<Response>,
+    options?: { maxBodyBytes?: number },
+  ): (input: RouteInput) => Promise<Response>
   /**
    * This runtime's logger, for the entry point that opened it.
    *
@@ -463,6 +487,7 @@ export function createPraxem<A extends App<any>>(options: PraxemOptions<A>): Pra
     ...spreadIf('newId', options.newId),
     ...spreadIf('newTraceId', options.newTraceId),
     ...spreadIf('invocationLeaseMs', options.invocationLeaseMs),
+    ...spreadIf('maxInvokeDepth', options.maxInvokeDepth),
   })
 
   const principal = resolvePrincipal ?? (() => ({ orgId: 'default' }))
@@ -474,7 +499,7 @@ export function createPraxem<A extends App<any>>(options: PraxemOptions<A>): Pra
     if (mcp.metadataPath) endpoints.set(mcp.metadataPath, async () => mcp.metadata())
   }
 
-  const routes = createRouteHandlers(runtime, {
+  const http: HttpHandlerOptions = {
     principal,
     prefix: options.prefix ?? '/api',
     endpoints,
@@ -482,7 +507,8 @@ export function createPraxem<A extends App<any>>(options: PraxemOptions<A>): Pra
     ...spreadIf('maxInFlight', options.maxInFlight),
     ...spreadIf('allowedOrigins', options.allowedOrigins),
     ...spreadIf('maxBodyBytes', options.maxBodyBytes),
-  })
+  }
+  const routes = createRouteHandlers(runtime, http)
 
   const lifecycle = new Lifecycle()
 
@@ -786,6 +812,12 @@ export function createPraxem<A extends App<any>>(options: PraxemOptions<A>): Pra
     principal: async (request) => principal(request),
     allowedOrigins: options.allowedOrigins,
     mcp,
+    route: (handler, routeOptions = {}) =>
+      hostRoute(
+        runtime,
+        { ...http, ...spreadIf('maxBodyBytes', routeOptions.maxBodyBytes) },
+        (request, principal) => handler(request, callerFor(runtime, principal)),
+      ),
     log,
     async mount(host, mountOptions = {}) {
       const processHost = globalThis as {

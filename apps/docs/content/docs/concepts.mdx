@@ -199,6 +199,62 @@ entry correctly: a further page is still unread, or the list is already owed a r
 in a particular order needs a read to place new entries. A list that nobody has read yet takes its
 entries from its first read.
 
+## A store's own methods
+
+A store can do more than `get`, `list`, `create`, `update` and `delete`. Any other method on it is a
+read, and an action calls it as it calls `get`:
+
+```ts
+class EntryTable {
+  // get, list, create, update, delete ...
+  async totalFor(projectId: string) {
+    return this.db.entry.aggregate({ where: { projectId }, _sum: { cents: true } })
+  }
+}
+
+execute: ({ projectId }, ctx) => ctx.store.entries.totalFor(projectId)
+```
+
+A read isn't tracked. A lookup returns records too, and publishing them would tell every reader they
+changed. A method that writes goes in `writes` instead, so Praxem knows to publish what it wrote:
+
+```ts
+resourceStore('entry', new EntryTable(db), {
+  serves: EntrySchema,
+  writes: (store) => ({
+    // Through update: tracked as update always is.
+    archive: (id: string) => store.update(id, { archivedAt: new Date() }),
+    // Hands back the records it wrote, which are published as changed.
+    reprice: (projectId: string, cents: number) =>
+      db.entry.updateManyAndReturn({ where: { projectId }, data: { cents } }),
+    // Returns a count, so it names what changed.
+    async close(projectId: string) {
+      const rows = await db.entry.findMany({ where: { projectId } })
+      await db.entry.updateMany({ where: { projectId }, data: { closed: true } })
+      store.changed(...rows.map((row) => ({ ...row, closed: true })))
+    },
+  }),
+})
+
+execute: ({ id }, ctx) => ctx.store.entries.archive(id)
+```
+
+A write hands back the records it wrote, a list of them, or nothing. Handing back anything else
+doesn't compile. A write whose result isn't the records it changed names them with
+`store.changed(...)`, and the ones it deleted with `store.removed(...)`. A write that neither hands
+back nor names a record it wrote directly doesn't publish it. A write that hands back the object
+`store.update` returned publishes it once; one that hands back a later value of it publishes that,
+and the lists the record moved between since.
+
+Only `create`, `update` and `delete` know which lists a record joined or left, because `update` and
+`delete` read the record first. Any other record a store's own write hands back, or names with
+`store.changed(...)`, makes every list it is in read again; one named with `store.removed(...)`
+leaves them, as a delete does. A record that moves to another list should move through `update`, or
+the list it left keeps it until something else reads that list.
+
+Leave out `resourceStore`'s type arguments when a store has methods or writes of its own: given
+explicitly, they leave both out of the store's type.
+
 ## Calling actions from server code
 
 Code that isn't an action calls actions through a caller: a socket gateway, a queue processor, an
@@ -242,8 +298,10 @@ registerFile: action({
 
 A caller, `ctx.invoke`, jobs and lifecycle hooks reach it. A call over HTTP is answered as if the
 action didn't exist (`404 not_found`), the manifest a client reads leaves it out, a thread message
-can't name it in a command, and it is never offered to a model as a tool. `ctx.invoke` from an
-action a browser called still reaches it: that call is the server's code, not the browser's.
+can't name it in a command, and it is never offered to a model as a tool. A typed client leaves it
+out too: `client.actions`, `client.can` and the typed hooks don't offer it, and naming it doesn't
+compile. `ctx.invoke` from an action a browser called still reaches it: that call is the server's
+code, not the browser's.
 
 ### Plugins that call each other
 
@@ -280,6 +338,13 @@ output, effect or description, and registering it under a key other than the con
 at `definePlugin`. A contract no plugin implements answers `not_found`, and a second contract
 declared with the same id is refused. A contract is not permission: the call goes through the same
 guards, validation, middleware and transaction as any other.
+
+Plugins that call each other can loop by mistake: A calls B, which calls A again. Calls may nest 32
+deep; one deeper is refused rather than running until memory runs out, and
+`createPraxem({ maxInvokeDepth })` changes the limit. The caller gets an `internal` error that isn't
+retried, and the server log gets `invoke.depth-exceeded` with the whole chain. An action can see
+what led to it in `ctx.trace.callers`. A tool a model calls through `ctx.tools()` starts a chain of
+its own, so a loop through a model is bounded by the model's turn limit, not this one.
 
 ## Connecting a socket
 
@@ -358,6 +423,37 @@ would carry it becomes an invalidation of the list. Each client then reads the r
 That costs one read per watcher per change. Only declare it where the record really differs by
 reader.
 
+## Reads computed from many records
+
+A read that returns a total, a balance or a list of alerts returns no record, so no record's topic
+reaches it when what it was computed from changes. Say what it depends on, and a client showing it
+reads it again:
+
+```ts
+projectTotal: action({
+  effect: 'read',
+  input: z.object({ projectId: z.string() }),
+  dependsOn: ({ projectId }) => [`project:${projectId}:payees`, 'transaction'],
+  execute: ...,
+})
+```
+
+A resource type, `'transaction'` here, means any record of that type in the caller's organization:
+every write that touches one tells the type's readers it changed, without sending the record. Any
+other name is a collection a type owns. Use a type when the read depends on values that change in
+place. Updating a record doesn't change which lists it's in, so a collection wouldn't hear it. A
+name that is neither is refused when the runtime is created, or when the read runs if it comes
+from the input.
+
+A type change goes to the organization that wrote it. A job that runs as `system` and changes an
+organization's records is heard by nobody there. Run it as that organization, or announce the
+change with `orgId` (below).
+
+Watching a type is allowed to whoever may list it, in its own organization. A dependency the caller
+may not watch is refused like any other join: the read still works, but doesn't update live.
+
+On the client, use [`useRead`](/docs/client#reads-computed-from-many-records).
+
 ## Changes made outside an action
 
 Some writes don't go through an action: a code path you haven't moved yet, a script, an import. Its
@@ -370,6 +466,9 @@ await praxem.runtime.announce([
   { collection: 'notes', key: orgId },
 ])
 ```
+
+Add `orgId` to a resource, `{ resource: { type: 'note', id }, orgId }`, and reads that depend on
+its type in that organization run again too.
 
 An announcement is always an invalidation, never data. The writer can't know what each reader may
 see or what version the record now has, and an invalidation is right either way. For a process that

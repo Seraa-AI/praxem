@@ -100,6 +100,7 @@ describe('server frames', () => {
     { t: 'resource.deleted', resource: { type: 'todo', id: '1' } },
     { t: 'resource.invalidated', resource: { type: 'todo', id: '1' } },
     { t: 'collection.invalidated', collection: 'todo.list' },
+    { t: 'type.changed', type: 'todo' },
     {
       t: 'collection.changed',
       collection: 'mine',
@@ -121,6 +122,7 @@ describe('server frames', () => {
     ],
     ['an event with no type', raw({ t: 'thread.event', threadId: 't', event: {} })],
     ['a malformed added entry', raw({ t: 'collection.changed', collection: 'c', added: [{}] })],
+    ['a type change with no type', raw({ t: 'type.changed' })],
     ['an unknown type', raw({ t: 'resource.teleported' })],
   ])('refuses %s', (_name, input) => {
     expect(() => decodeServerFrame(input)).toThrow(FrameError)

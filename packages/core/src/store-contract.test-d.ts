@@ -22,6 +22,7 @@
 import { z } from 'zod'
 import { resourceStore } from './store'
 import type { ResourceStore } from './store'
+import type { OwnWrites, StoreWrite, WriteResult, WritingStore } from './index'
 
 const NoteSchema = z.object({
   id: z.string(),
@@ -163,3 +164,91 @@ resourceStore('note', summaryReads, { serves: NoteSchema })
 const complete = resourceStore('note', implFor({} as CompleteNote), { serves: NoteSchema })
 void complete.update('n1', { title: 'renamed' })
 void complete.delete('n1')
+
+// ---------------------------------------------------------------------------
+// A store's own methods: reads on the store, writes in `writes`.
+// ---------------------------------------------------------------------------
+
+class NoteTable {
+  async get(_id: string): Promise<NoteRow | null> {
+    return null
+  }
+  async list(): Promise<NoteRow[]> {
+    return []
+  }
+  async create(input: { title: string }): Promise<NoteRow> {
+    return { ...input, id: 'n1', createdAt: '', embedding: [], deletedAt: null }
+  }
+  async update(_id: string, _patch: Partial<NoteRow>): Promise<NoteRow> {
+    return this.create({ title: '' })
+  }
+  async delete(_id: string): Promise<void> {}
+  async byTitle(title: string): Promise<NoteRow[]> {
+    void title
+    return []
+  }
+}
+
+const notes = resourceStore('note', new NoteTable(), {
+  serves: NoteSchema,
+  writes: (store) => ({
+    archive: (id: string) => store.update(id, { deletedAt: 'now' }),
+    retitleAll: async (title: string) => {
+      const rows = await store.byTitle(title)
+      store.changed(...rows)
+    },
+  }),
+})
+// A class's own methods survive binding, typed, as does every write.
+void notes.byTitle('x')
+void notes.archive('n1')
+void notes.retitleAll('x')
+// @ts-expect-error a write keeps its own parameters
+void notes.archive(1)
+
+resourceStore('note', new NoteTable(), {
+  serves: NoteSchema,
+  // @ts-expect-error a write hands back the records it wrote, not something else
+  writes: () => ({ count: async () => 3 }),
+})
+
+const appendOnly = resourceStore(
+  'note',
+  {
+    get: async (): Promise<CompleteNote | null> => null,
+    list: async (): Promise<CompleteNote[]> => [],
+    create: async (input: { title: string }) => ({ ...input, id: 'n1', createdAt: '' }),
+  },
+  {
+    serves: NoteSchema,
+    writes: (store) => ({
+      copyAll: async () => {
+        const all = await store.list()
+        return Promise.all(all.map((note) => store.create({ title: note.title })))
+      },
+      // @ts-expect-error a store without update gives its writes none
+      rename: (id: string) => store.update(id, {}),
+    }),
+  },
+)
+void appendOnly.copyAll()
+
+// The vocabulary of a store's own writes is exported.
+const written: WriteResult<NoteRow> = null
+const write: StoreWrite<NoteRow> = async () => written
+void ({ names: ['write'], make: () => ({ write }) } satisfies OwnWrites)
+
+// A write kept in a helper names the store it is given.
+const archiveVia = (store: WritingStore<NoteTable, NoteRow>, id: string) =>
+  store.update(id, { deletedAt: 'now' })
+resourceStore('note', new NoteTable(), {
+  serves: NoteSchema,
+  writes: (store) => ({ archive: (id: string) => archiveVia(store, id) }),
+})
+
+// Given its types explicitly, a store's writes are still checked.
+resourceStore<typeof NoteSchema, NoteRow>('note', new NoteTable(), {
+  serves: NoteSchema,
+  // @ts-expect-error a write hands back the records it wrote, not something else
+  writes: () => ({ count: async () => 3 }),
+})

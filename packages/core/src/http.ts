@@ -7,6 +7,7 @@ import type { Principal } from './context'
 import type { Runtime } from './runtime'
 import type { ResourceListInput } from './resource'
 import type { Change } from './store'
+import type { Logger } from './logger'
 import { RuntimeError, toEntryWire, toWireError } from './runtime'
 
 /** What an action call reports back about the resources it touched. */
@@ -85,24 +86,19 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
   const prefix = options.prefix ?? '/api'
   const resolvePrincipal = options.principal ?? (() => ({ orgId: 'default' }))
   const maxInFlight = options.maxInFlight ?? DEFAULT_MAX_IN_FLIGHT
-  const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
+  const maxBodyBytes = bodyLimitOf(options)
   let inFlight = 0
 
   return async function handle(request: Request): Promise<Response> {
     // Refused before the body is read or the principal resolved: under
     // overload, the refusal is the one thing that must stay cheap.
     if (inFlight >= maxInFlight) {
-      return json(
-        {
-          error: {
-            code: 'overloaded',
-            message: 'The server is at capacity; try again shortly.',
-            retryable: true,
-            retryAfterMs: OVERLOADED_RETRY_MS,
-          },
-        },
-        statusForCode('overloaded'),
-        { 'retry-after': String(Math.ceil(OVERLOADED_RETRY_MS / 1000)) },
+      return errorResponse(
+        new RuntimeError('overloaded', 'The server is at capacity; try again shortly.', {
+          retryable: true,
+          retryAfterMs: OVERLOADED_RETRY_MS,
+        }),
+        runtime.log,
       )
     }
     inFlight++
@@ -117,20 +113,8 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
     const url = new URL(request.url)
     const path = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : url.pathname
 
-    // Every POST runs as whoever the request's cookies name, so a page on
-    // another site must not be able to send one. GETs read only the manifest.
-    if (
-      request.method !== 'GET' &&
-      request.method !== 'HEAD' &&
-      !originAllowed(
-        { origin: request.headers.get('origin'), host: request.headers.get('host') ?? url.host },
-        options.allowedOrigins,
-      )
-    ) {
-      return json(
-        { error: { code: 'forbidden', message: 'Requests from this origin are not allowed.' } },
-        statusForCode('forbidden'),
-      )
+    if (crossSiteWrite(request, options.allowedOrigins)) {
+      return errorResponse(crossOrigin(), runtime.log)
     }
 
     try {
@@ -150,7 +134,7 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
         const actionId = decodeURIComponent(path.slice('/actions/'.length))
         const body = await readJson(request, maxBodyBytes)
         const principal = await resolvePrincipal(request)
-        const { output, changes, resources } = await runtime.invoke(actionId, body, {
+        const { output, changes, resources, depends } = await runtime.invoke(actionId, body, {
           principal,
           signal: request.signal,
           remote: true,
@@ -159,11 +143,19 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
           // retried, gives the invocation an attempt to be fenced by. A job
           // gets this from its queue; this is where a browser gets it.
           ...spreadIf('requestKey', request.headers.get('idempotency-key')),
+          // Sent by a live read, which calls again on every change and reconnect.
+          ...(request.headers.get('praxem-read-only') === '1' ? { readOnly: true } : {}),
         })
         // The ChangeSet travels with the response, so a client with no socket
         // still updates its cache; `resources` does the same for reads, which
         // mutate nothing and therefore produce no ChangeSet.
-        return json({ data: output, changes: wireChanges(changes), resources })
+        // `depends` names the topics a computed read is re-run on; see `dependsOn`.
+        return json({
+          data: output,
+          changes: wireChanges(changes),
+          resources,
+          ...spreadIf('depends', depends),
+        })
       }
 
       // POST /resources/:type/list — uniform search
@@ -191,42 +183,170 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
         return json(result)
       }
 
-      return json({ error: { code: 'not_found', message: `No route for ${path}` } }, 404)
+      return errorResponse(new RuntimeError('not_found', `No route for ${path}`), runtime.log)
     } catch (error) {
       options.onError?.(error, {})
-      if (error instanceof RuntimeError) {
-        return json(
-          {
-            error: {
-              code: error.code,
-              message: error.message,
-              // What the caller should re-read. Set only when a mutation
-              // failed, and also published to the topics so every other open
-              // client repairs itself rather than only this one.
-              ...spreadIf('invalidate', error.invalidate),
-              // Whether a second attempt could go differently. Omitted when the
-              // runtime does not know, so a caller reading it absent keeps its
-              // own policy rather than inheriting a guess as an answer.
-              ...spreadIf('retryable', error.retryable),
-              ...spreadIf('retryAfterMs', error.retryAfterMs),
-            },
-          },
-          statusForCode(error.code),
-          // The same fact in the form an HTTP client already understands, so a
-          // caller that never reads the body still waits the right amount. Whole
-          // seconds and at least one, because that is what the header can say —
-          // the body keeps the millisecond value for anyone who wants it.
-          error.retryAfterMs === undefined
-            ? {}
-            : { 'retry-after': String(Math.max(1, Math.ceil(error.retryAfterMs / 1000))) },
-        )
-      }
-      // Never the thrown text: whatever got this far was not classified, and
-      // its message is a driver's or a library's, not the client's.
-      runtime.log.error('http.unhandled', 'A request failed with an unclassified error.', { error })
-      return json({ error: toWireError(error) }, 500)
+      return errorResponse(error, runtime.log)
     }
   }
+}
+
+/**
+ * The response Praxem's own routes send for a failure: the status for its code,
+ * the same `{ error }` body, and `Retry-After` when the refusal says how long
+ * to wait. `praxem.route` answers through this; a host serving routes without
+ * `createPraxem` calls it itself, so a refusal reads the same to a client
+ * whichever route it came from.
+ *
+ * An error that is not a `RuntimeError` was not classified, so its text may be
+ * a driver's: it is logged to `log` and answered with a generic 500.
+ */
+export function errorResponse(error: unknown, log: Logger): Response {
+  if (!(error instanceof RuntimeError)) {
+    log.error('http.unhandled', 'A request failed with an unclassified error.', { error })
+    return json({ error: toWireError(error) }, 500)
+  }
+  return json(
+    {
+      error: {
+        code: error.code,
+        message: error.message,
+        // What the caller should re-read. Set only when a mutation
+        // failed, and also published to the topics so every other open
+        // client repairs itself rather than only this one.
+        ...spreadIf('invalidate', error.invalidate),
+        // Whether a second attempt could go differently. Omitted when the
+        // runtime does not know, so a caller reading it absent keeps its
+        // own policy rather than inheriting a guess as an answer.
+        ...spreadIf('retryable', error.retryable),
+        ...spreadIf('retryAfterMs', error.retryAfterMs),
+      },
+    },
+    statusForCode(error.code),
+    // The same fact in the form an HTTP client already understands, so a
+    // caller that never reads the body still waits the right amount. Whole
+    // seconds and at least one, because that is what the header can say —
+    // the body keeps the millisecond value for anyone who wants it.
+    error.retryAfterMs === undefined
+      ? {}
+      : { 'retry-after': String(Math.max(1, Math.ceil(error.retryAfterMs / 1000))) },
+  )
+}
+
+/**
+ * Whether a request would run, as whoever its cookies name, on behalf of a page
+ * on another site. Only a write can: a GET or HEAD reads, so it never is one.
+ */
+function crossSiteWrite(request: Request, allowed: AllowedOrigins | undefined): boolean {
+  if (request.method === 'GET' || request.method === 'HEAD') return false
+  return !originAllowed(
+    {
+      origin: request.headers.get('origin'),
+      // A Request built in code, as a test builds one, has no Host header.
+      host: request.headers.get('host') ?? new URL(request.url).host,
+    },
+    allowed,
+  )
+}
+
+const crossOrigin = () =>
+  new RuntimeError('forbidden', 'Requests from this origin are not allowed.')
+
+const bodyTooLarge = (maxBytes: number) =>
+  new RuntimeError('too_large', `Request body exceeds ${maxBytes} bytes`)
+
+/**
+ * `maxBodyBytes`, defaulted and checked. A limit read from an unset variable
+ * is NaN, and every comparison with NaN is false, so it would turn the limit off.
+ */
+function bodyLimitOf(options: { maxBodyBytes?: number }): number {
+  const limit = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
+  if (!(limit >= 0)) throw new Error('maxBodyBytes must be zero or more.')
+  return limit
+}
+
+/**
+ * A route the host writes, kept to four of the rules Praxem's own routes keep:
+ * a write from another site is refused, the principal is resolved before the
+ * handler runs, the body is cut off past `maxBodyBytes`, and a failure is
+ * reported to `onError` and answered by `errorResponse`. It is not counted
+ * toward `maxInFlight`. `praxem.route` is this with the deployment's options.
+ */
+export function hostRoute(
+  runtime: Runtime,
+  options: HttpHandlerOptions,
+  handler: (request: Request, principal: Principal) => Response | Promise<Response>,
+): (input: RouteInput) => Promise<Response> {
+  const resolvePrincipal = options.principal ?? (() => ({ orgId: 'default' }))
+  const maxBodyBytes = bodyLimitOf(options)
+
+  return async (input) => {
+    const request = requestOf(input)
+    // Answered before anything is reported, as the handler answers it.
+    if (crossSiteWrite(request, options.allowedOrigins)) {
+      return errorResponse(crossOrigin(), runtime.log)
+    }
+    let body: CountedBody | undefined
+    try {
+      if (declaresTooMany(request, maxBodyBytes)) throw bodyTooLarge(maxBodyBytes)
+      // Before the body is wrapped, so a resolver that reads it still can.
+      const principal = await resolvePrincipal(request)
+      body = countBody(request, maxBodyBytes)
+      return await handler(body.request, principal)
+    } catch (thrown) {
+      // A reader of a cut-off body fails in its own words: `formData()` with a
+      // TypeError, or the handler with its own error. The reason is the limit.
+      const error = body?.exceeded() ? bodyTooLarge(maxBodyBytes) : thrown
+      options.onError?.(error, {})
+      return errorResponse(error, runtime.log)
+    }
+  }
+}
+
+/** Whether `Content-Length` declares more than `maxBytes`: an honest oversized request, refused unread. */
+function declaresTooMany(request: Request, maxBytes: number): boolean {
+  return request.body !== null && Number(request.headers.get('content-length')) > maxBytes
+}
+
+interface CountedBody {
+  request: Request
+  /** Whether more than the limit arrived, which errored the body. */
+  exceeded: () => boolean
+}
+
+/**
+ * The request with a body that errors once more than `maxBytes` arrive. For a
+ * chunked request, or one whose `Content-Length` lied, which `declaresTooMany`
+ * can't catch.
+ */
+function countBody(request: Request, maxBytes: number): CountedBody {
+  let exceeded = false
+  if (!request.body) return { request, exceeded: () => exceeded }
+  let size = 0
+  const counted = request.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        size += chunk.byteLength
+        if (size > maxBytes) {
+          exceeded = true
+          controller.error(bodyTooLarge(maxBytes))
+          return
+        }
+        controller.enqueue(chunk)
+      },
+    }),
+  )
+  // Built from its parts, not `new Request(request, …)`: a host's own request
+  // class, such as srvx's, isn't one undici can copy. `duplex` is required by
+  // Node for a streamed body, and missing from the DOM types.
+  const init: RequestInit & { duplex: 'half' } = {
+    method: request.method,
+    headers: request.headers,
+    signal: request.signal,
+    body: counted,
+    duplex: 'half',
+  }
+  return { request: new Request(request.url, init), exceeded: () => exceeded }
 }
 
 /** Resource changes in wire form; collection invalidations keep their name. */
@@ -269,37 +389,15 @@ async function readJson(request: Request, maxBytes: number): Promise<unknown> {
   }
 }
 
-/**
- * The body as text, refusing past `maxBytes`. `Content-Length` refuses an
- * honest oversized request without reading it; counting while reading refuses
- * a chunked one, or one whose header lied, as soon as it passes the limit.
- */
+/** The body as text, refusing past `maxBytes`. */
 async function readText(request: Request, maxBytes: number): Promise<string> {
-  const tooLarge = () => new RuntimeError('too_large', `Request body exceeds ${maxBytes} bytes`)
-  const declared = Number(request.headers.get('content-length'))
-  if (declared > maxBytes) throw tooLarge()
-  if (!request.body) return ''
-
-  const reader = request.body.getReader()
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > maxBytes) {
-      await reader.cancel()
-      throw tooLarge()
-    }
-    chunks.push(value)
+  if (declaresTooMany(request, maxBytes)) throw bodyTooLarge(maxBytes)
+  const body = countBody(request, maxBytes)
+  try {
+    return await body.request.text()
+  } catch (error) {
+    throw body.exceeded() ? bodyTooLarge(maxBytes) : error
   }
-  const body = new Uint8Array(size)
-  let offset = 0
-  for (const chunk of chunks) {
-    body.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return new TextDecoder().decode(body)
 }
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -346,7 +444,11 @@ export function createRouteHandlers(
   options: HttpHandlerOptions = {},
 ): RouteHandlers {
   const handler = createHttpHandler(runtime, options)
-  const dispatch = (input: RouteInput) => handler(input instanceof Request ? input : input.request)
+  const dispatch = (input: RouteInput) => handler(requestOf(input))
 
   return { GET: dispatch, POST: dispatch, handler }
+}
+
+function requestOf(input: RouteInput): Request {
+  return input instanceof Request ? input : input.request
 }
