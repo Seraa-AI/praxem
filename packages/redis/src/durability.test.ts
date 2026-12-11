@@ -191,3 +191,29 @@ describe.runIf(process.env.PRAXEM_SKIP_REDIS !== '1')('redis idempotency', () =>
     expect(claims.filter((claim) => claim.status === 'in_flight')).toHaveLength(24)
   })
 })
+
+// Bug class: two processes both believing they hold delivery, so a cancel one
+// hands over late takes back a job the other queued behind it.
+describe.runIf(process.env.PRAXEM_SKIP_REDIS !== '1')('redis outbox delivery lease', () => {
+  const outbox = () => createRedisOutbox(client, { key })
+
+  it('is held by one process at a time, renewed by its holder', async () => {
+    const taken = await Promise.all([outbox().lease?.('a', 30_000), outbox().lease?.('b', 30_000)])
+
+    expect(taken.filter(Boolean)).toHaveLength(1)
+    const holder = taken[0] ? 'a' : 'b'
+    expect(await outbox().lease?.(holder, 30_000)).toBe(true)
+    expect(await outbox().lease?.(holder === 'a' ? 'b' : 'a', 30_000)).toBe(false)
+  })
+
+  it('passes to another once it lapses, or once its holder releases it', async () => {
+    await outbox().lease?.('a', 5)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(await outbox().lease?.('b', 30_000)).toBe(true)
+
+    await outbox().release?.('a')
+    expect(await outbox().lease?.('a', 30_000)).toBe(false)
+    await outbox().release?.('b')
+    expect(await outbox().lease?.('a', 30_000)).toBe(true)
+  })
+})

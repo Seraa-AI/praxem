@@ -7,7 +7,7 @@ projections and the jobs it schedules commit with its writes and roll back with 
 pnpm add @praxem/prisma @praxem/core
 ```
 
-## 1. Add the outbox model
+## 1. Add the outbox models
 
 ```prisma
 model PraxemOutbox {
@@ -16,6 +16,12 @@ model PraxemOutbox {
   kind      String
   payload   Json
   createdAt DateTime @default(now())
+}
+
+model PraxemOutboxLease {
+  name      String   @id
+  holder    String
+  expiresAt DateTime
 }
 ```
 

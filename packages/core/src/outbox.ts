@@ -105,6 +105,16 @@ export interface Outbox {
   append(records: OutboxRecord[], tx?: TransactionHandle): Promise<void>
   pending(limit?: number): Promise<OutboxRecord[]>
   markDelivered(ids: string[]): Promise<void>
+  /**
+   * Take, or renew, the right to hand jobs and cancels to their runners, for
+   * `ttlMs`; true while `holder` has it. One holder at a time keeps them in
+   * the order they were recorded: two processes delivering the same records
+   * could hand over a cancel late, after the job armed behind it. Absent on an
+   * outbox only one process reads (memory), which needs none.
+   */
+  lease?(holder: string, ttlMs: number): Promise<boolean>
+  /** Give the lease up, so another process need not wait out its TTL. */
+  release?(holder: string): Promise<void>
   /** True when `append(records, tx)` really commits with the data. */
   readonly transactional?: boolean
 }
@@ -208,6 +218,9 @@ export function createMemoryOutbox(): Outbox {
   }
 }
 
+/** How long the outbox delivery lease lasts without renewal. */
+export const DELIVERY_LEASE_MS = 30_000
+
 export interface ProjectionWorkerOptions {
   outbox: Outbox
   backplane: Backplane
@@ -220,6 +233,14 @@ export interface ProjectionWorkerOptions {
   enqueue?: (record: JobRecord) => Promise<unknown>
   /** Hand a cancel record to its runner. Without it a cancel record stays pending, as a job does. */
   cancel?: (record: CancelRecord) => Promise<unknown>
+  /** Who this worker is, to the outbox's lease. Defaults to a random id. */
+  holder?: string
+  /**
+   * How long the lease lasts without renewal. A pass renews it once a third
+   * has gone, so a runner call slower than two thirds of it can overlap the
+   * next holder's. Defaults to 30 s.
+   */
+  leaseMs?: number
   /**
    * A pass could not finish. `record` is the record that failed to deliver,
    * or absent when the outbox itself failed — reading what is pending, or
@@ -249,8 +270,24 @@ export interface ProjectionWorker {
  * sides already reject what they have seen.
  */
 export function createProjectionWorker(options: ProjectionWorkerOptions): ProjectionWorker {
-  const { outbox, backplane, batchSize = 100 } = options
+  const { outbox, backplane, batchSize = 100, leaseMs = DELIVERY_LEASE_MS } = options
   const onError = options.onError ?? ((error) => console.error('[praxem:projection]', error))
+  const holder = options.holder ?? `deliverer_${globalThis.crypto.randomUUID()}`
+  // When this worker last took or renewed the lease; undefined while it has none.
+  let leasedAt: number | undefined
+
+  const holdsLease = async (): Promise<boolean> => {
+    if (!outbox.lease) return true
+    const now = Date.now()
+    if (leasedAt !== undefined && now - leasedAt < leaseMs / 3) return true
+    try {
+      leasedAt = (await outbox.lease(holder, leaseMs)) ? now : undefined
+    } catch (error) {
+      leasedAt = undefined
+      onError(error)
+    }
+    return leasedAt !== undefined
+  }
 
   let timer: ReturnType<typeof setInterval> | undefined
   let running: Promise<number> | undefined
@@ -267,6 +304,9 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
     }
 
     const delivered: string[] = []
+    // Jobs and cancels go only from the lease's holder; another process's pass
+    // leaves them for it and publishes the projections, which any may send.
+    let handsOverJobs = true
     // A job or cancel that fails holds back what follows it on the same runner
     // and key until the next pass: delivered past it, a job armed to replace
     // another reaches the queue before the cancel that makes way for it.
@@ -278,6 +318,10 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
           ? queueSlot(record.runner, record.key)
           : undefined
       if (slot !== undefined && failed.has(slot)) continue
+      if (slot !== undefined) {
+        handsOverJobs &&= await holdsLease()
+        if (!handsOverJobs) continue
+      }
       try {
         if (isJobRecord(record)) {
           if (!options.enqueue) throw new Error(`No runner can take job ${record.id}`)
@@ -366,6 +410,9 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
       if (timer) clearInterval(timer)
       timer = undefined
       await running
+      if (leasedAt === undefined || !outbox.release) return
+      leasedAt = undefined
+      await outbox.release(holder).catch((error: unknown) => onError(error))
     },
   }
 }

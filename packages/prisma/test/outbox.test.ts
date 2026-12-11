@@ -26,6 +26,7 @@ const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: TEST
 afterAll(() => prisma.$disconnect())
 beforeEach(async () => {
   await prisma.praxemOutbox.deleteMany()
+  await prisma.praxemOutboxLease.deleteMany()
   await prisma.approval.deleteMany()
 })
 
@@ -282,5 +283,33 @@ describe('prismaOutbox, in Postgres', () => {
     expect((await outbox.pending()).map((entry) => entry.id)).toEqual(['p2', 'p1', 'p3'])
     await outbox.markDelivered(['p1'])
     expect((await outbox.pending()).map((entry) => entry.id)).toEqual(['p2', 'p3'])
+  })
+})
+
+// Bug class: two processes both believing they hold delivery, so a cancel one
+// hands over late takes back a job the other queued behind it.
+describe('prismaOutbox delivery lease, in Postgres', () => {
+  it('is held by one process at a time, renewed by its holder', async () => {
+    const outbox = prismaOutbox(prisma)
+
+    const taken = await Promise.all([outbox.lease?.('a', 30_000), outbox.lease?.('b', 30_000)])
+
+    expect(taken.filter(Boolean)).toHaveLength(1)
+    const holder = taken[0] ? 'a' : 'b'
+    expect(await outbox.lease?.(holder, 30_000)).toBe(true)
+    expect(await outbox.lease?.(holder === 'a' ? 'b' : 'a', 30_000)).toBe(false)
+  })
+
+  it('passes to another once it lapses, or once its holder releases it', async () => {
+    const outbox = prismaOutbox(prisma)
+
+    await outbox.lease?.('a', 1)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(await outbox.lease?.('b', 30_000)).toBe(true)
+
+    await outbox.release?.('a')
+    expect(await outbox.lease?.('a', 30_000)).toBe(false)
+    await outbox.release?.('b')
+    expect(await outbox.lease?.('a', 30_000)).toBe(true)
   })
 })

@@ -85,10 +85,12 @@ What makes a replacement hold:
   delivered. Without one they are handed over after the commit, best effort: a failure is logged
   (`schedule.cancel-failed`, `schedule.enqueue-failed`), and a job behind a cancel that failed is
   dropped (`schedule.dropped`) rather than queued beside the job it was meant to replace.
-- **One process delivers a key's records.** Every process drains the outbox after it commits. If
-  two deliver the same records, one can hand over a cancel late, after the other queued the
-  replacement behind it, and take the replacement back. Until outbox delivery claims what it
-  delivers, rely on replacement only where one process delivers.
+- **One process hands jobs and cancels over.** Every process drains the outbox after it commits,
+  and any of them publishes projections, but jobs and cancels go only from the holder of the outbox's
+  delivery lease, so a cancel cannot reach the queue late, after the replacement another process
+  queued behind it. The Redis and Prisma outboxes keep the lease; a process that stops gives it up,
+  and one that dies loses it after 30 seconds. A runner call slower than 20 seconds can still overlap
+  the next holder's.
 - **The runner's `cancel` also removes a finished job**, so the replacement's id is free. BullMQ's
   `queue.remove` does; a queue that keeps a finished job under its id ignores the replacement.
 

@@ -17,4 +17,3 @@ Breaking:
 - `inlineRunner` treats an enqueue of a key it already holds as the same job, as BullMQ does. Before, a second enqueue under a held key set a second timer, and both ran.
 - A job a nested call schedules without a `key` gets a different default key than before, derived from the outermost request.
 - In a deploy that mixes versions, an older process skips a `cancel` record it cannot read and delivers what follows it, and claims a replacement under its key alone, so a replacement whose key already ran replays there. Deploy the new version to every process before relying on `unschedule` or `replace`.
-- Replacement is ordered while one process delivers a key's records. Every process drains the outbox after it commits, and two delivering the same records can hand over a cancel late, after the replacement behind it.
