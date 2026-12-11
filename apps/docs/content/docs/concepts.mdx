@@ -199,7 +199,10 @@ execute: ({ projectId }, ctx) => ctx.store.entries.totalFor(projectId)
 ```
 
 A read isn't tracked. A lookup returns records too, and publishing them would tell every reader they
-changed. A method that writes goes in `writes` instead, so Praxem knows to publish what it wrote:
+changed. A read that computes a total like this one returns no record, so to keep a client's copy
+current, say what it depends on: see [reads computed from many records](#reads-computed-from-many-records).
+
+A method that writes goes in `writes` instead, so Praxem knows to publish what it wrote:
 
 ```ts
 resourceStore('entry', new EntryTable(db), {

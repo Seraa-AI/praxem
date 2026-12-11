@@ -204,17 +204,14 @@ export function resourceStore(
     mergeable: options.mergeable ?? (() => false),
     impl,
   }
-  // Its methods are bound, so a class keeps its private fields when they are
-  // called through the store; anything else is read from `impl` through the
-  // prototype.
-  const store: ServedStore<unknown> = Object.assign(Object.create(impl), methodsOf(impl))
+  const store = over(impl, {})
   const make = options.writes
   if (!make) return Object.assign(store, { [BOUND]: bound })
   // Outside an action nothing is tracked, as for the store's other writes.
-  const untracked: WritingStore<ServedStore<unknown>, unknown> = Object.assign(
-    Object.create(store),
-    { changed() {}, removed() {} },
-  )
+  const untracked: WritingStore<ServedStore<unknown>, unknown> = over(store, {
+    changed() {},
+    removed() {},
+  })
   const writes = make(untracked)
   const names = Object.keys(writes)
   for (const name of names) {
@@ -266,24 +263,24 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null
 
 /**
- * The store's methods, bound to it so a class keeps its private fields.
- * Only methods: a field copied here would go stale, and a getter would run
- * before anything asked for it. Those are read through the prototype.
+ * `members` over the store `impl`. Anything else is read from `impl` when it
+ * is used, with `impl` as `this`: a class keeps its private fields, a getter
+ * runs only when read, and a method replaced after binding, such as a test's
+ * spy, is the one called.
  */
-function methodsOf(impl: object): Record<string, unknown> {
-  const methods: Record<string, unknown> = {}
-  for (
-    let layer: object | null = impl;
-    layer && layer !== Object.prototype;
-    layer = Object.getPrototypeOf(layer)
-  ) {
-    for (const name of Object.getOwnPropertyNames(layer)) {
-      if (name === 'constructor' || Object.hasOwn(methods, name)) continue
-      const value: unknown = Object.getOwnPropertyDescriptor(layer, name)?.value
-      if (typeof value === 'function') methods[name] = value.bind(impl)
-    }
-  }
-  return methods
+function over<I extends object, M extends object>(impl: I, members: M): I & M {
+  const store: I & M = Object.assign(Object.create(impl), members)
+  // One bound function per method, so reading it twice gives the same one.
+  const bound = new WeakMap<object, unknown>()
+  return new Proxy(store, {
+    get(target, name) {
+      if (Object.hasOwn(target, name)) return Reflect.get(target, name)
+      const value: unknown = Reflect.get(impl, name)
+      if (typeof value !== 'function') return value
+      if (!bound.has(value)) bound.set(value, value.bind(impl))
+      return bound.get(value)
+    },
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -473,8 +470,7 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
   const keyOf = (entity: unknown): string => String((entity as Record<string, unknown>)[key])
   const { create, update, delete: remove } = impl
 
-  const methods = methodsOf(impl)
-  const tracked: ServedStore<unknown> = storeOver(trackedCrud(undefined))
+  const tracked: ServedStore<unknown> = over(impl, trackedCrud(undefined))
   if (!writes) return tracked
   return Object.assign(
     tracked,
@@ -485,14 +481,6 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
       ]),
     ),
   )
-
-  /**
-   * The store as an action sees it: the impl's fields and getters through the
-   * prototype, read when used, and its methods bound, with `members` over them.
-   */
-  function storeOver<M extends object>(members: M): M {
-    return Object.assign(Object.create(impl), methods, members)
-  }
 
   /**
    * Only the writes the store implements: a read-only store wrapped with an
@@ -525,7 +513,7 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
 
   /** The store a write of the store's own works through, for one call. */
   function writingStore(seen: Seen): WritingStore<ServedStore<unknown>, unknown> {
-    return storeOver({
+    return over(impl, {
       ...trackedCrud(seen),
       changed: (...records: unknown[]) => {
         for (const record of records) {
