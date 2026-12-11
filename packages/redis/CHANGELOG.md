@@ -1,5 +1,18 @@
 # @praxem/redis
 
+## 0.3.0
+
+### Patch Changes
+
+- Updated dependencies [c525588]
+- Updated dependencies [72a11b9]
+- Updated dependencies [f590535]
+- Updated dependencies [ea79db7]
+- Updated dependencies [3ed6c8e]
+- Updated dependencies [cdbce09]
+  - @praxem/core@0.3.0
+  - @praxem/protocol@0.3.0
+
 ## 0.2.0
 
 ### Minor Changes
