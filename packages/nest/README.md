@@ -21,6 +21,27 @@ That is all: `POST /api/actions/:id`, discovery and the rest are served, `/_ai` 
 runtime starts with the module and closes on `app.close()`. Nest's JSON body parser can stay on;
 Praxem reads the body it already parsed.
 
+## Building the runtime from your providers
+
+When the runtime needs something the application already provides, such as its database client or
+the keys it verifies tokens with, build it with `forRootAsync`:
+
+```ts
+@Module({
+  imports: [
+    PraxemModule.forRootAsync({
+      imports: [DatabaseModule],
+      inject: [PrismaService],
+      useFactory: (prisma: PrismaService) => createPraxem({ app: app(prisma), storage }),
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+There is then one client for the whole application, and a test that overrides one of those
+providers changes the runtime with it. `prefix`, `role` and `sockets` are taken as in `forRoot`.
+
 ## Calling Praxem from your own providers
 
 The runtime is exported as `PRAXEM`, so a controller or service can invoke actions directly, through

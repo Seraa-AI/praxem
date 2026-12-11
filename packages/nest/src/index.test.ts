@@ -1,5 +1,5 @@
 import 'reflect-metadata'
-import type { INestApplication } from '@nestjs/common'
+import { Module, type DynamicModule, type INestApplication } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
 import { httpTransport } from '@praxem/client'
 import {
@@ -15,14 +15,14 @@ import WebSocket from 'ws'
 import { z } from 'zod'
 import { PRAXEM, PraxemModule } from './index'
 
-function runtime() {
+function runtime(count = 3) {
   return createPraxem({
     app: defineApp({
       plugins: [
         definePlugin({
           id: 'notes',
           actions: (action) => ({
-            count: action({ effect: 'read', output: z.number(), execute: () => 3 }),
+            count: action({ effect: 'read', output: z.number(), execute: () => count }),
             echo: action({
               input: z.object({ text: z.string() }),
               output: z.string(),
@@ -44,8 +44,9 @@ afterEach(async () => {
   await Promise.all(apps.splice(0).map((app) => app.close()))
 })
 
-async function boot(praxem: Praxem | (() => Promise<Praxem>)) {
-  const app = await NestFactory.create(PraxemModule.forRoot({ praxem }), { logger: false })
+async function boot(praxem: Praxem | (() => Promise<Praxem>) | DynamicModule) {
+  const root = 'module' in praxem ? praxem : PraxemModule.forRoot({ praxem })
+  const app = await NestFactory.create(root, { logger: false })
   apps.push(app)
   await app.listen(0)
   const address = app.getHttpServer().address()
@@ -91,6 +92,22 @@ describe('PraxemModule', () => {
     const praxem = runtime()
     const { app } = await boot(async () => praxem)
     expect(app.get(PRAXEM)).toBe(praxem)
+  })
+
+  it("builds the runtime from the application's own providers", async () => {
+    const COUNT = Symbol('count')
+    @Module({ providers: [{ provide: COUNT, useValue: 7 }], exports: [COUNT] })
+    class CountModule {}
+
+    const { origin } = await boot(
+      PraxemModule.forRootAsync({
+        imports: [CountModule],
+        inject: [COUNT],
+        useFactory: (count: number) => runtime(count),
+      }),
+    )
+    const http = httpTransport(`${origin}/api`)
+    expect(await http.call('notes.count', undefined)).toMatchObject({ data: 7 })
   })
 
   it('closes the runtime when the application closes', async () => {
