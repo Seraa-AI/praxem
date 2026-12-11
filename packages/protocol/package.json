@@ -1,6 +1,6 @@
 {
   "name": "@praxem/protocol",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Wire frames, codecs and error codes for the Praxem runtime.",
   "keywords": [
     "praxem",

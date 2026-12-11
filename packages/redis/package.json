@@ -1,6 +1,6 @@
 {
   "name": "@praxem/redis",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Redis-backed storage for Praxem: thread log, backplane, outbox and idempotency.",
   "keywords": [
     "praxem",
