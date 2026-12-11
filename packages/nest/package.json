@@ -1,6 +1,6 @@
 {
   "name": "@praxem/nest",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "NestJS module: serves a Praxem runtime from a Nest app, with the socket upgrade and lifecycle.",
   "keywords": [
     "praxem",

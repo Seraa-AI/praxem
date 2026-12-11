@@ -1,5 +1,12 @@
 # @praxem/client
 
+## 0.3.1
+
+### Patch Changes
+
+- @praxem/core@0.3.1
+- @praxem/protocol@0.3.1
+
 ## 0.3.0
 
 ### Minor Changes

@@ -1,5 +1,13 @@
 # @praxem/nest
 
+## 0.3.1
+
+### Patch Changes
+
+- 934379e: `PraxemModule.forRootAsync({ imports, inject, useFactory })` builds the runtime from the application's own providers, such as its database client or the keys it verifies tokens with. There is then one client for the whole application, and a test that overrides one of those providers changes the runtime with it. `forRoot` is unchanged.
+  - @praxem/core@0.3.1
+  - @praxem/node-ws@0.3.1
+
 ## 0.3.0
 
 ### Patch Changes
