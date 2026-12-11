@@ -222,6 +222,15 @@ export interface Runner extends LifecycleHooks {
    * a different system entirely.
    */
   consume?(run: (job: Job, jobId: string) => Promise<void>): JobConsumer | Promise<JobConsumer>
+  /**
+   * Take back the job queued under `key`, if it has not started: a delayed job
+   * is removed, and a repeating one stops repeating. Nothing queued under it is
+   * not an error, so cancelling twice, or after the job ran, is the same as once.
+   *
+   * Optional because not every queue can take work back. `unschedule` names the
+   * runner when one cannot, rather than reporting a cancel that did nothing.
+   */
+  cancel?(key: string): Promise<void>
 }
 
 /**
@@ -259,6 +268,8 @@ export interface RunnerDefinition<Value, Options extends object = EnqueueOptions
     value: Value,
     run: (job: Job, jobId: string) => Promise<void>,
   ): JobConsumer | Promise<JobConsumer>
+  /** See `Runner.cancel`. */
+  cancel?(value: Value, key: string): Promise<void>
   stop?(value: Value, context: LifecycleContext): void | Promise<void>
 }
 
@@ -292,6 +303,7 @@ export function defineRunner<Value, Options extends object = EnqueueOptions>(
   })
 
   const consume = definition.consume
+  const cancel = definition.cancel
 
   return {
     name: definition.name,
@@ -306,6 +318,7 @@ export function defineRunner<Value, Options extends object = EnqueueOptions>(
     // driver is ever reached.
     enqueue: async (job, options) => definition.enqueue(opened(), job, options),
     ...(consume ? { consume: (run) => consume(opened(), run) } : {}),
+    ...(cancel ? { cancel: async (key) => cancel(opened(), key) } : {}),
   }
 }
 
@@ -339,6 +352,14 @@ export interface Schedule {
 }
 
 /**
+ * Take back a job scheduled under `key`, before it runs: a delayed job is
+ * removed, a repeating one stops. Inside an action it waits for the commit, as
+ * `schedule` does, so an action that rolls back cancels nothing. Cancelling
+ * then scheduling under the same key replaces the job, in that order.
+ */
+export type Unschedule = (key: string, options?: { runner?: string }) => Promise<void>
+
+/**
  * A runner that keeps jobs in memory and runs them on a timer, in this process.
  *
  * Enough to develop against and to test scheduling without infrastructure, and
@@ -354,6 +375,8 @@ export function inlineRunner(): Runner {
   // is an ordering accident, and a silently discarded job is the worst
   // possible way to learn about one.
   const waiting: Array<{ job: Job; jobId: string }> = []
+  // What is queued and not yet due, by id, so it can be taken back.
+  const timers = new Map<string, ReturnType<typeof setTimeout>>()
 
   const dispatch = (job: Job, jobId: string): void => {
     if (!runner) {
@@ -372,10 +395,19 @@ export function inlineRunner(): Runner {
 
     async enqueue(job, options) {
       const jobId = options.key ?? `job_${++counter}`
-      const timer = setTimeout(() => dispatch(job, jobId), options.delayMs ?? 0)
+      const timer = setTimeout(() => {
+        timers.delete(jobId)
+        dispatch(job, jobId)
+      }, options.delayMs ?? 0)
+      timers.set(jobId, timer)
 
       unrefIfPossible(timer)
       return jobId
+    },
+
+    async cancel(key) {
+      clearTimeout(timers.get(key))
+      timers.delete(key)
     },
 
     consume(run) {

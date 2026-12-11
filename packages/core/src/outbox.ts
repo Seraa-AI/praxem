@@ -45,10 +45,31 @@ export interface JobRecord {
   createdAt: string
 }
 
-export type OutboxRecord = ProjectionRecord | JobRecord
+/**
+ * A job an action took back, waiting to be handed to its runner. Recorded with
+ * the action's writes, like a job, so an action that rolls back cancels nothing;
+ * delivered in the order it was recorded, so cancelling then scheduling under
+ * one key replaces the job rather than racing it.
+ */
+export interface CancelRecord {
+  kind: 'cancel'
+  /** `cancel:<invocationId>:<key>`: cancelling is idempotent, so a redelivery is harmless. */
+  id: string
+  /** The runner's name in `defineApp({ runners })`. */
+  runner: string
+  key: string
+  invocationId: string
+  createdAt: string
+}
+
+export type OutboxRecord = ProjectionRecord | JobRecord | CancelRecord
 
 export function isJobRecord(record: OutboxRecord): record is JobRecord {
   return record.kind === 'job'
+}
+
+export function isCancelRecord(record: OutboxRecord): record is CancelRecord {
+  return record.kind === 'cancel'
 }
 
 /**
@@ -94,6 +115,19 @@ export function parseOutboxRecord(value: unknown): OutboxRecord | undefined {
       runner: value.runner,
       job: value.job,
       options: value.options,
+      invocationId: value.invocationId,
+      createdAt: value.createdAt,
+    }
+  }
+
+  if (kind === 'cancel') {
+    if (!('runner' in value) || typeof value.runner !== 'string') return undefined
+    if (!('key' in value) || typeof value.key !== 'string') return undefined
+    return {
+      kind: 'cancel',
+      id: value.id,
+      runner: value.runner,
+      key: value.key,
       invocationId: value.invocationId,
       createdAt: value.createdAt,
     }
@@ -169,6 +203,8 @@ export interface ProjectionWorkerOptions {
    * and is reported, rather than being marked delivered unsent.
    */
   enqueue?: (record: JobRecord) => Promise<unknown>
+  /** Hand a cancel record to its runner. Without it a cancel record stays pending, as a job does. */
+  cancel?: (record: CancelRecord) => Promise<unknown>
   /**
    * A pass could not finish. `record` is the record that failed to deliver,
    * or absent when the outbox itself failed — reading what is pending, or
@@ -223,6 +259,9 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
           // Under its key, so a second enqueue after a crash before the mark
           // below is the same job, not another.
           await options.enqueue(record)
+        } else if (isCancelRecord(record)) {
+          if (!options.cancel) throw new Error(`No runner can take cancel ${record.id}`)
+          await options.cancel(record)
         } else {
           await backplane.publish(record.topic, record.frame)
         }

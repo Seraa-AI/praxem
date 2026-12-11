@@ -52,6 +52,26 @@ the intent in your own data:
 
 Every step then tolerates being repeated, and none needs a transaction across two systems.
 
+## Taking a job back
+
+`ctx.unschedule(key)` takes back the job queued under `key` before it runs: a delayed job is
+removed, and a repeating one stops. Like `ctx.schedule`, it waits for the action to commit, so an
+action that rolls back cancels nothing; with a transactional outbox it is written with the action's
+data and delivered in order. Cancelling then scheduling under the same key replaces the job:
+
+```ts
+execute: async ({ reminderId, at }, ctx) => {
+  const key = `remind:${reminderId}`
+  await ctx.unschedule(key)
+  await ctx.schedule(remind, { reminderId }, { key, delayMs: at - Date.now() })
+}
+```
+
+Outside an action, `runtime.unschedule(key)` cancels at once. Cancelling what is not queued is not an
+error, so cancelling twice, or after the job ran, is the same as once. A runner takes work back with an
+optional `cancel(key)`; `unschedule` refuses when the runner has none, rather than reporting a cancel
+that did nothing.
+
 These examples are written against BullMQ 5 and the Temporal TypeScript SDK 1.x. They are not
 installed or run by this repository's tests; the reference app's BullMQ runner is
 (`apps/todo-start/src/server/jobs.ts`).
@@ -103,6 +123,12 @@ export const bullmq = defineRunner({
     return { close: () => worker.close() }
   },
 
+  // A delayed job is removed by its id, which is its key; a repeating one by its scheduler.
+  cancel: async ({ queue }, key) => {
+    await queue.removeJobScheduler(key)
+    await queue.remove(key)
+  },
+
   stop: ({ queue }) => queue.close(),
 })
 ```
@@ -110,6 +136,31 @@ export const bullmq = defineRunner({
 ```ts
 defineApp({ plugins, runners: { background: bullmq } })
 ```
+
+### Repeating jobs
+
+A queue that keeps time, as BullMQ does, can own a recurring job: Praxem runs each firing as the
+action it names, with its own job id, so each firing is its own intent. Declare the option on the
+runner and read it in `enqueue`:
+
+```ts
+declare module '@praxem/core' {
+  interface RunnerOptions {
+    background: { repeat?: { pattern: string; tz?: string } }
+  }
+}
+
+enqueue: async ({ queue }, job, options) => {
+  if (options.repeat && options.key) {
+    // One scheduler per key: scheduling the same key again replaces its rule.
+    await queue.upsertJobScheduler(options.key, options.repeat, { name: job.actionId, data: job })
+    return options.key
+  }
+  // ... a one-off job, as above
+}
+```
+
+`ctx.unschedule(key)` then stops it, through the runner's `cancel`.
 
 A web process that only enqueues starts with `praxem.start()`; a worker that consumes starts with
 `praxem.startCombined()`, from the same app.
