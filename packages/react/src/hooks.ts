@@ -395,6 +395,47 @@ export interface UseActionResult<In, Out, View = unknown> {
   isPending: boolean
 }
 
+export interface UseReadResult<T> {
+  data: T | undefined
+  error: Error | undefined
+  /** No result yet, or the principal changed and it is being read again. */
+  isLoading: boolean
+  /** Read again now: after a change the server can't announce, such as one outside Praxem. */
+  refetch: () => Promise<void>
+}
+
+/**
+ * A read action's result, kept current: read on mount, and again whenever
+ * something the action declared in `dependsOn` changes, in this tab or any
+ * other. For derived data, such as a total, that no record's topic reaches.
+ *
+ * ```ts
+ * const { data: total } = useRead('ledger.projectTotal', { projectId })
+ * ```
+ *
+ * The input is compared by value, so an object literal is fine. Components
+ * reading the same action and input share one read.
+ */
+export function useRead<A extends App<any>, K extends keyof ActionsOf<A> & string>(
+  actionId: K,
+  input: ActionInputOf<ActionsOf<A>[K]>,
+): UseReadResult<ActionOutputOf<ActionsOf<A>[K]>> {
+  const client = usePraxemClient<A>()
+  const inputRef = useRef(input)
+  inputRef.current = input
+  const key = JSON.stringify(input ?? null)
+  // Keyed by the input's value, not its identity: a literal is a new object each render.
+  const handle = useMemo(() => client.read(actionId, inputRef.current), [client, actionId, key])
+  const state = useSyncExternalStore(handle.subscribe, handle.get, handle.get)
+  const { error } = state
+  return {
+    data: state.data,
+    error: error === undefined || error instanceof Error ? error : new Error(String(error)),
+    isLoading: state.loading,
+    refetch: handle.refetch,
+  }
+}
+
 /** Imperative action call over HTTP. Work worth watching belongs in a thread. */
 export function useAction<A extends App<any>, K extends keyof ActionsOf<A> & string>(
   actionId: K,

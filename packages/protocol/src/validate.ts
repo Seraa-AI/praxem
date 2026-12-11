@@ -106,6 +106,8 @@ export function serverFrameProblem(value: unknown): string | undefined {
       return ref(value['resource'], 'resource')
     case 'collection.invalidated':
       return string(value, 'collection') ?? optionalString(value, 'key')
+    case 'type.changed':
+      return string(value, 'type')
     case 'collection.changed':
       return (
         string(value, 'collection') ??

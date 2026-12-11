@@ -322,6 +322,12 @@ export interface InvokeOptions {
    * `ctx.invoke` is server code, whoever called the action.
    */
   remote?: boolean
+  /**
+   * Refuse anything but a read. For a caller that repeats the call on its own,
+   * such as a live read on reconnect, so a mutation passed to it by mistake
+   * is refused once rather than run again and again.
+   */
+  readOnly?: boolean
 }
 
 /** How long a job from a newer plugin version waits before it is offered again. */
@@ -367,7 +373,19 @@ export interface InvokeResult<T = unknown> {
   changes: ReturnType<ChangeSet['changes']>
   /** Resources found in the output, for a client to normalize by identity. */
   resources: ResourceEnvelope[]
+  /**
+   * What a read declared it is computed from, as topics a client joins to hear
+   * that it changed. Present only for a read with `dependsOn`.
+   */
+  depends?: ReadDependency[]
 }
+
+/**
+ * One thing a read is computed from: a resource type, meaning any record of it
+ * in the caller's organization, or a collection. `topic` is where its changes
+ * are announced; the rest says which frames on it are about it.
+ */
+export type ReadDependency = { topic: Topic; type: string } | { topic: Topic; collection: string }
 
 /** One resource lifted out of an action's output, with its identity attached. */
 export interface ResourceEnvelope {
@@ -443,8 +461,71 @@ export class Runtime<A extends App<any> = App<any>> {
           },
         ),
     })
+    this.assertDependencies()
     this.warnAboutUncheckedOutput()
     this.warnAboutMissingTransactions()
+  }
+
+  /**
+   * A `dependsOn` that names nothing could never be heard, so the read it is
+   * on would look live and never update. Refused here for a list, and when the
+   * read runs for a function of the input.
+   */
+  private assertDependencies(): void {
+    for (const action of Object.values(this.app.actions)) {
+      if (!action.dependsOn) continue
+      if (effectOf(action) !== 'read') {
+        throw new Error(
+          `"${action.id}" declares \`dependsOn\`, but it is not a read. Only a read is re-run ` +
+            "when what it depends on changes; set `effect: 'read'` or remove it.",
+        )
+      }
+      if (typeof action.dependsOn === 'function') continue
+      for (const name of action.dependsOn) this.dependencyKind(name, action.id)
+    }
+  }
+
+  /**
+   * What a name in `dependsOn` means: a declared resource type, or else a
+   * collection some type owns. Throws for a name that is neither.
+   */
+  private dependencyKind(
+    name: string,
+    actionId: string,
+  ): { type: string } | { collection: string } {
+    if (this.app.resources[name]) return { type: name }
+    if (this.collectionOwners(name).length > 0) return { collection: name }
+    throw new Error(
+      `"${actionId}" depends on "${name}", which is neither a resource type nor a collection ` +
+        'any type owns, so nothing would ever announce that it changed.',
+    )
+  }
+
+  /** The topic a dependency's changes are announced on, for a caller in `orgId`. */
+  private dependencyOf(name: string, orgId: string, actionId: string): ReadDependency {
+    const kind = this.dependencyKind(name, actionId)
+    return 'type' in kind
+      ? { topic: this.topics.type(orgId, kind.type), type: kind.type }
+      : { topic: this.topics.collection(kind.collection), collection: kind.collection }
+  }
+
+  /** The topics a read's `dependsOn` names, for this input and caller. */
+  private dependenciesOf(
+    action: Action,
+    input: unknown,
+    principal: Principal,
+  ): ReadDependency[] | undefined {
+    const declared = action.dependsOn
+    if (!declared) return undefined
+    const names = typeof declared === 'function' ? declared(input) : declared
+    return [...new Set(names)].map((name) => this.dependencyOf(name, principal.orgId, action.id))
+  }
+
+  /** The resource types that claim a collection: its `${type}.list`, or `owns`. */
+  private collectionOwners(name: string) {
+    return Object.entries(this.app.resources).filter(
+      ([type, resource]) => name === `${type}.list` || (resource.collections?.owns(name) ?? false),
+    )
   }
 
   private warnAboutMissingTransactions(): void {
@@ -613,6 +694,16 @@ export class Runtime<A extends App<any> = App<any>> {
     const collection = this.topics.collectionOf(topic)
     if (collection) return this.canWatchCollection(principal, collection)
 
+    // Says only that some record changed, never which, so it is the list's to
+    // allow: whoever may list the type, in its own organization. A topic of
+    // this shape naming an undeclared type is not a type topic, so it falls
+    // through to the app's own topic definitions below.
+    const typeTopic = this.topics.typeOf(topic)
+    if (typeTopic && this.app.resources[typeTopic.type]) {
+      if (typeTopic.orgId !== principal.orgId) return false
+      return this.canWatchCollection(principal, { name: `${typeTopic.type}.list` })
+    }
+
     const threadId = this.topics.threadIdOf(topic)
 
     // An app-declared topic, or nothing anyone declared.
@@ -706,11 +797,7 @@ export class Runtime<A extends App<any> = App<any>> {
     principal: Principal,
     collection: { name: string; key?: string },
   ): Promise<boolean> {
-    const owners = Object.entries(this.app.resources).filter(
-      ([type, resource]) =>
-        collection.name === `${type}.list` ||
-        (resource.collections?.owns(collection.name) ?? false),
-    )
+    const owners = this.collectionOwners(collection.name)
     if (owners.length === 0) return false
 
     for (const [type, resource] of owners) {
@@ -1237,6 +1324,14 @@ export class Runtime<A extends App<any> = App<any>> {
     // Before anything else: a caller who may not act learns nothing about what
     // the input should have been, and leaves no request key claimed.
     await this.authorize(actionId, options)
+    const declared = this.app.actions[actionId]
+    if (options.readOnly && declared && effectOf(declared) !== 'read') {
+      throw new RuntimeError(
+        'bad_request',
+        `"${actionId}" is not a read. A live read (useRead, client.read) runs only read ` +
+          'actions, since it calls again on every change; call this one through client.actions.',
+      )
+    }
 
     const request = options.requestKey
       ? await requestIdentityOf(options.principal, actionId, options.requestKey)
@@ -1249,7 +1344,6 @@ export class Runtime<A extends App<any> = App<any>> {
     // back a snapshot from whenever the key was first used, which is the
     // opposite of what a read is for — and claiming every list would fill the
     // idempotency store with results nobody will ask for twice.
-    const declared = this.app.actions[actionId]
     if (declared && effectOf(declared) === 'read')
       return this.run(actionId, input, options, undefined, request.idempotencyKey)
 
@@ -1403,8 +1497,15 @@ export class Runtime<A extends App<any> = App<any>> {
         // work, but cannot publish a stale attempt after another took over.
         // A nested call's writes reach the caller's hook: the change set is shared.
         if (projection === 'on-commit' && !claim && !joined) {
+          // A type's readers are told once per invocation only when nothing is
+          // delivered before the commit. Otherwise a drain mid-action can send
+          // the first type change, a read re-runs on a half-done state, and a
+          // later write of that type must announce again or it is never heard.
+          const announced = this.options.outbox?.transactional ? new Set<string>() : undefined
           changeSet.onCommit((change) => {
-            recorded.push(this.record([change], trace.invocationId, tx))
+            recorded.push(
+              this.record([change], trace.invocationId, options.principal, tx, announced),
+            )
           })
         }
 
@@ -1473,6 +1574,7 @@ export class Runtime<A extends App<any> = App<any>> {
           output: output as T,
           changes: this.shareable(changeSet.changes()),
           resources: this.envelopesFrom(action, output),
+          ...spreadIf('depends', this.dependenciesOf(action, parsed, options.principal)),
         }
 
         // A store that can join `tx` may commit the work and accepted outcome
@@ -1496,7 +1598,7 @@ export class Runtime<A extends App<any> = App<any>> {
         // The outermost call records for every call it made, once.
         if (joined) return result
         if (projection === 'on-success' || claim)
-          await this.record(changeSet.changes(), trace.invocationId, tx)
+          await this.record(changeSet.changes(), trace.invocationId, options.principal, tx)
         else await Promise.all(recorded)
 
         // A job the action scheduled is written with its writes, when the
@@ -1566,7 +1668,7 @@ export class Runtime<A extends App<any> = App<any>> {
       if (effectOf(action) === 'read') throw failure
 
       const touched = changeSet.changes()
-      await this.repair(touched, trace.invocationId)
+      await this.repair(touched, trace.invocationId, options.principal)
 
       // The caller may have no socket, so the refs travel with the error too.
       failure.invalidate = {
@@ -1597,14 +1699,22 @@ export class Runtime<A extends App<any> = App<any>> {
    * Only for mutations. A failed read changed nothing, so there is nothing to
    * repair and the error alone is the honest answer.
    */
-  private async repair(changes: Change[], invocationId: string): Promise<void> {
+  private async repair(
+    changes: Change[],
+    invocationId: string,
+    principal: Principal,
+  ): Promise<void> {
     if (changes.length === 0) return
 
-    const records = changes.map((change) => ({
+    // A read computed from these types may have counted the writes that stayed.
+    const records = [
+      ...changes.map((change) => this.invalidationFor(change)),
+      ...this.typeChanges(changes, principal),
+    ].map((projection) => ({
       id: this.newId('proj'),
       invocationId,
       createdAt: new Date().toISOString(),
-      ...this.invalidationFor(change),
+      ...projection,
     }))
 
     await this.options.outbox!.append(records)
@@ -1956,20 +2066,26 @@ export class Runtime<A extends App<any> = App<any>> {
   private async record(
     changes: Change[],
     invocationId: string,
+    principal: Principal,
     tx?: TransactionHandle,
+    /** Types already announced by this invocation, under `on-commit`. */
+    announced?: Set<string>,
   ): Promise<void> {
     if (changes.length === 0) return
     this.assertStorageOpen('announce changes')
 
     const records: ProjectionRecord[] = [
-      ...this.shareable(changes).map((change) => ({
+      ...[
+        ...this.shareable(changes).map((change) => this.frameFor(change)),
+        ...this.typeChanges(changes, principal, announced),
+      ].map((projection) => ({
         id: this.newId('proj'),
         // The invocation that produced it, not a fresh id — otherwise a
         // projection cannot be traced back to the work that caused it, which is
         // exactly what you want during a recovery.
         invocationId,
         createdAt: new Date().toISOString(),
-        ...this.frameFor(change),
+        ...projection,
       })),
       // With the change, so a revoked grant and the re-check of the sockets
       // that relied on it commit together, or neither does. From the changes
@@ -2029,6 +2145,29 @@ export class Runtime<A extends App<any> = App<any>> {
    */
   private deliver(): void {
     void this.projections.drain()
+  }
+
+  /**
+   * One `type.changed` per resource type the changes touched, for reads
+   * computed from that type. To the writer's organization: what it wrote is
+   * that organization's records.
+   */
+  private typeChanges(
+    changes: Change[],
+    principal: Principal,
+    /** Skipped, and added to: types this invocation already announced. */
+    announced = new Set<string>(),
+  ): Array<{ topic: Topic; frame: ServerFrame }> {
+    const types = new Set(
+      changes.flatMap((change) =>
+        change.kind === 'collection' || announced.has(change.ref.type) ? [] : [change.ref.type],
+      ),
+    )
+    for (const type of types) announced.add(type)
+    return [...types].map((type) => ({
+      topic: this.topics.type(principal.orgId, type),
+      frame: { t: 'type.changed', type },
+    }))
   }
 
   /** Which topic a change projects onto, and the frame it becomes. */

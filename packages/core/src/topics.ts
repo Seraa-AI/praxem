@@ -17,6 +17,13 @@ export interface TopicScheme {
   resource(type: string, id: string): Topic
   collection(name: string, key?: string): Topic
   /**
+   * Where a change to any record of `type` in this organization is announced,
+   * for reads computed from many records. Scoped by organization because it
+   * goes out on every write: unscoped, each write would wake every open page
+   * watching that type in every organization.
+   */
+  type(orgId: string, type: string): Topic
+  /**
    * Inverse of `thread`. The scheme owns both directions so nothing else in the
    * system ever parses a topic string — replay asks the scheme instead.
    */
@@ -25,6 +32,8 @@ export interface TopicScheme {
   resourceOf(topic: Topic): { type: string; id: string } | undefined
   /** Inverse of `collection`. */
   collectionOf(topic: Topic): { name: string; key?: string } | undefined
+  /** Inverse of `type`. */
+  typeOf(topic: Topic): { orgId: string; type: string } | undefined
   /**
    * Where processes talk to each other about a thread, rather than to clients.
    *
@@ -48,6 +57,7 @@ export const defaultTopicScheme: TopicScheme = {
   thread: (threadId) => `thread/${threadId}`,
   resource: (type, id) => `resource/${type}/${id}`,
   collection: (name, key) => (key ? `collection/${name}/${key}` : `collection/${name}`),
+  type: (orgId, type) => `changes/${type}/${orgId}`,
   threadIdOf: (topic) => {
     const [head, id, ...rest] = topic.split('/')
     return head === 'thread' && id && rest.length === 0 ? id : undefined
@@ -61,6 +71,13 @@ export const defaultTopicScheme: TopicScheme = {
     const [head, name, ...rest] = topic.split('/')
     if (head !== 'collection' || !name) return undefined
     return rest.length > 0 ? { name, key: rest.join('/') } : { name }
+  },
+  // The type first and the organization after it, whole: an organization id may
+  // contain a slash, and a type name may not.
+  typeOf: (topic) => {
+    const [head, type, ...rest] = topic.split('/')
+    const orgId = rest.join('/')
+    return head === 'changes' && type && orgId ? { orgId, type } : undefined
   },
   control: (threadId) => `control/thread/${threadId}`,
   sessionControl: () => 'control/sessions',

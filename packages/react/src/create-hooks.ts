@@ -14,11 +14,13 @@ import {
   useAction as useActionBase,
   useCan as useCanBase,
   useCollectionSelection,
+  useRead as useReadBase,
   useResourceSelection,
   useThread,
   useConnection,
   type UseActionResult,
   type UseCollectionResult,
+  type UseReadResult,
   type UseResourceInput,
   type UseResourceResult,
   type UseSelectedCollectionResult,
@@ -150,6 +152,15 @@ export function createPraxemHooks<A extends App<any>>() {
     useResource,
     useResourceState,
     useCollection,
+
+    /**
+     * A read action's result, read again whenever what it declared in
+     * `dependsOn` changes. Input and output inferred, like `useAction`.
+     */
+    useRead: <K extends keyof ActionsOf<A> & string>(
+      actionId: K,
+      input: ActionInputOf<ActionsOf<A>[K]>,
+    ): UseReadResult<ActionOutputOf<ActionsOf<A>[K]>> => useReadBase<A, K>(actionId, input),
 
     /**
      * Whether this caller may invoke the action, by the server's guards:

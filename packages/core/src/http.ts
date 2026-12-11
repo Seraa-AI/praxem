@@ -125,7 +125,7 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
         const actionId = decodeURIComponent(path.slice('/actions/'.length))
         const body = await readJson(request, maxBodyBytes)
         const principal = await resolvePrincipal(request)
-        const { output, changes, resources } = await runtime.invoke(actionId, body, {
+        const { output, changes, resources, depends } = await runtime.invoke(actionId, body, {
           principal,
           signal: request.signal,
           remote: true,
@@ -134,11 +134,19 @@ export function createHttpHandler(runtime: Runtime, options: HttpHandlerOptions 
           // retried, gives the invocation an attempt to be fenced by. A job
           // gets this from its queue; this is where a browser gets it.
           ...spreadIf('requestKey', request.headers.get('idempotency-key')),
+          // Sent by a live read, which calls again on every change and reconnect.
+          ...(request.headers.get('praxem-read-only') === '1' ? { readOnly: true } : {}),
         })
         // The ChangeSet travels with the response, so a client with no socket
         // still updates its cache; `resources` does the same for reads, which
         // mutate nothing and therefore produce no ChangeSet.
-        return json({ data: output, changes: wireChanges(changes), resources })
+        // `depends` names the topics a computed read is re-run on; see `dependsOn`.
+        return json({
+          data: output,
+          changes: wireChanges(changes),
+          resources,
+          ...spreadIf('depends', depends),
+        })
       }
 
       // POST /resources/:type/list — uniform search

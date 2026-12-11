@@ -114,7 +114,34 @@ rejoins what is still wanted, resuming threads from their last cursor.
 
 After a reconnect, anything published while the socket was down never arrived. Every record and
 list is marked stale — kept on screen — and whatever is still watched reads again. Turn it off with
-`createClient({ refetchOnReconnect: false })`.
+`createClient({ refetchOnReconnect: false })`. [Live reads](#reads-computed-from-many-records) read
+again on reconnect either way.
+
+## Reads computed from many records
+
+`useRead` shows a read action's result, and reads it again whenever something the action declared
+in [`dependsOn`](/docs/concepts#reads-computed-from-many-records) changes, in this tab or another:
+
+```tsx
+const { data: total, isLoading, error, refetch } = useRead('ledger.projectTotal', { projectId })
+```
+
+The input is compared by value, so an object literal doesn't read on every render. Components
+showing the same action and input share one read. Changes that arrive while a read is in flight
+cause one more read after it, not one each.
+
+The client learns what a read depends on from its result, so it joins those topics after the first
+read, and a change in between would go unheard. When a join is acknowledged it reads once more. The
+same happens after a reconnect and after `client.reset()`, which rejoin. A read that fails keeps
+its last result and the error. One that has never succeeded joins nothing until it does: it reads
+again on reconnect, or call `refetch`. While the socket isn't open, the read runs again after this
+client's own writes, failed ones included.
+
+It is for read actions only. It calls again on every change, so a mutation passed to it is refused
+by the server before it runs. A custom `HttpTransport` must forward the `readOnly` call option as
+the `praxem-read-only: 1` header for that to hold, and an API served cross-origin with an explicit
+`Access-Control-Allow-Headers` list must allow it. Outside React, `client.read(action, input)` returns a handle with
+`get`, `subscribe` and `refetch`; `refetch` does nothing while nothing is subscribed.
 
 ## Changing principal
 

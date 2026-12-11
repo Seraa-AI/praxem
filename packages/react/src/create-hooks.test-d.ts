@@ -5,6 +5,7 @@
 import { defineAction, defineApp, definePlugin, defineResource } from '@praxem/core'
 import { z } from 'zod'
 import { createPraxemHooks } from './create-hooks'
+import type { UseReadResult } from './index'
 import { useAction as useAppAction } from './hooks'
 
 const Note = z.object({ id: z.string(), title: z.string() })
@@ -26,7 +27,8 @@ const notes = definePlugin({
 })
 const app = defineApp({ plugins: [notes] })
 
-const { useAction, useCan, useCollection, useResourceState } = createPraxemHooks<typeof app>()
+const { useAction, useCan, useCollection, useRead, useResourceState } =
+  createPraxemHooks<typeof app>()
 
 export function Probe() {
   const list = useCollection('notes', { action: 'notes.list' })
@@ -67,4 +69,18 @@ export function ServerOnly() {
   // @ts-expect-error nor does the hook exported on its own
   useAppAction<typeof app, 'notes.import'>('notes.import')
   return useAction('notes.list')
+}
+
+export function Reads() {
+  const page: UseReadResult<{
+    items: Array<{ id: string; title: string }>
+    nextCursor?: string | undefined
+  }> = useRead('notes.page', { query: 'q' })
+  // Output and input inferred from the action.
+  const firstTitle: string | undefined = page.data?.items[0]?.title
+  // @ts-expect-error the input is checked against the action's schema
+  useRead('notes.page', { query: 1 })
+  // @ts-expect-error a server-only action isn't offered to a client
+  useRead('notes.import', undefined)
+  return firstTitle
 }

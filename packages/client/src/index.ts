@@ -43,5 +43,6 @@ export type {
   WebSocketTransportOptions,
 } from './transport'
 
+export type { ReadHandle, ReadState } from './reads'
 export { addPendingMessage, applyThreadEvent, emptyThreadState } from './thread-state'
 export type { ThreadMessageState, ThreadState } from './thread-state'
