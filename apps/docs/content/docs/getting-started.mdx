@@ -35,8 +35,8 @@ export const TodoSchema = z.object({
 })
 type Todo = z.infer<typeof TodoSchema>
 
-// Your data layer: anything with get / list / create / update / delete. A Map
-// here, so this file runs as it stands; in an app it is your database.
+// Your data layer: get and list, the writes it supports, and any methods of its
+// own. A Map here, so this file runs as it stands; in an app it is your database.
 const rows = new Map<string, Todo>()
 const todoTable: ResourceStore<Todo, void, { title: string }> = {
   get: async (id) => rows.get(id) ?? null,
