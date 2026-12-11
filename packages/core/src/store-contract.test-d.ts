@@ -22,7 +22,7 @@
 import { z } from 'zod'
 import { resourceStore } from './store'
 import type { ResourceStore } from './store'
-import type { WritingStore } from './index'
+import type { OwnWrites, StoreWrite, WriteResult, WritingStore } from './index'
 
 const NoteSchema = z.object({
   id: z.string(),
@@ -232,6 +232,11 @@ const appendOnly = resourceStore(
   },
 )
 void appendOnly.copyAll()
+
+// The vocabulary of a store's own writes is exported.
+const written: WriteResult<NoteRow> = null
+const write: StoreWrite<NoteRow> = async () => written
+void ({ names: ['write'], make: () => ({ write }) } satisfies OwnWrites)
 
 // A write kept in a helper names the store it is given.
 const archiveVia = (store: WritingStore<NoteTable, NoteRow>, id: string) =>

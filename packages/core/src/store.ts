@@ -135,15 +135,17 @@ export interface ResourceStoreOptions<
    * What it writes through `create`, `update` and `delete` is tracked as
    * those always are.
    *
-   * A record a store's own write hands back or names invalidates every list
-   * it is in: only `update` reads a record first, so only it knows which list
-   * the record left.
+   * A record one hands back or names with `changed` invalidates every list
+   * it is in, and one named with `removed` leaves them, as a delete does. Only
+   * `update` and `delete` read a record first, so only they know which lists
+   * it left.
    *
    * Every other method on the store is a read and isn't tracked.
    */
-  // A method, so its parameter is compared both ways: the store a full store's
-  // writes get must still fit the untyped one they are made with. The record
-  // checks the result when `Writes` was given explicitly and so isn't inferred.
+  // Method syntax, so the parameter is bivariant: a full store's
+  // `WritingStore` must still fit the untyped one the writes are made with.
+  // The `Record` checks results when explicit type arguments leave `Writes`
+  // at `{}`.
   writes?(store: WritingStore<Impl, Entity>): Writes & Record<string, StoreWrite<Entity>>
 }
 
@@ -203,7 +205,8 @@ export function resourceStore(
     impl,
   }
   // Its methods are bound, so a class keeps its private fields when they are
-  // called through the store; anything else is read from the store itself.
+  // called through the store; anything else is read from `impl` through the
+  // prototype.
   const store: ServedStore<unknown> = Object.assign(Object.create(impl), methodsOf(impl))
   const make = options.writes
   if (!make) return Object.assign(store, { [BOUND]: bound })
@@ -254,7 +257,8 @@ const CRUD = new Set(['get', 'list', 'create', 'update', 'delete'])
 
 /** What one call of a store's own write has already published, by key. */
 interface Seen {
-  written: Map<string, unknown>
+  /** Each record as it was published, with the lists it was in then. */
+  written: Map<string, { record: unknown; lists: readonly string[] }>
   removed: Set<string>
 }
 
@@ -263,8 +267,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * The store's methods, bound to it so a class keeps its private fields.
- * Only methods: a field would be copied stale, and a getter run before
- * anything asked for it.
+ * Only methods: a field copied here would go stale, and a getter would run
+ * before anything asked for it. Those are read through the prototype.
  */
 function methodsOf(impl: object): Record<string, unknown> {
   const methods: Record<string, unknown> = {}
@@ -469,16 +473,25 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
   const keyOf = (entity: unknown): string => String((entity as Record<string, unknown>)[key])
   const { create, update, delete: remove } = impl
 
-  const tracked = { ...methodsOf(impl), ...trackedCrud(undefined) }
+  const methods = methodsOf(impl)
+  const tracked: ServedStore<unknown> = storeOver(trackedCrud(undefined))
   if (!writes) return tracked
-  return {
-    ...tracked,
-    ...Object.fromEntries(
+  return Object.assign(
+    tracked,
+    Object.fromEntries(
       writes.names.map((name) => [
         name,
         (...args: never[]) => runOwnWrite(writes.make, name, args),
       ]),
     ),
+  )
+
+  /**
+   * The store as an action sees it: the impl's fields and getters through the
+   * prototype, read when used, and its methods bound, with `members` over them.
+   */
+  function storeOver<M extends object>(members: M): M {
+    return Object.assign(Object.create(impl), methods, members)
   }
 
   /**
@@ -488,7 +501,7 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
    */
   function trackedCrud(seen: Seen | undefined) {
     const mark = <E>(entity: E): E => {
-      seen?.written.set(keyOf(entity), entity)
+      seen?.written.set(keyOf(entity), { record: entity, lists: collectionsOf(entity) })
       return entity
     }
     return {
@@ -502,32 +515,31 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
           trackedUpdate(id, () => update.call(impl, id, patch)).then(mark),
       }),
       ...(remove && {
-        delete: (id: string) => {
-          seen?.removed.add(String(id))
-          return trackedDelete(id, () => remove.call(impl, id))
-        },
+        delete: (id: string) =>
+          trackedDelete(id, () => remove.call(impl, id)).then(() => {
+            seen?.removed.add(id)
+          }),
       }),
     }
   }
 
   /** The store a write of the store's own works through, for one call. */
   function writingStore(seen: Seen): WritingStore<ServedStore<unknown>, unknown> {
-    return {
-      ...methodsOf(impl),
+    return storeOver({
       ...trackedCrud(seen),
       changed: (...records: unknown[]) => {
         for (const record of records) {
-          seen.written.set(idOf(record), record)
+          seen.written.set(requiredKeyOf(record), { record, lists: collectionsOf(record) })
           recordChanged(record)
         }
       },
       removed: (...records: unknown[]) => {
         for (const record of records) {
-          seen.removed.add(idOf(record))
+          seen.removed.add(requiredKeyOf(record))
           recordRemoved(record)
         }
       },
-    }
+    })
   }
 
   async function runOwnWrite(make: OwnWrites['make'], name: string, args: never[]) {
@@ -539,21 +551,28 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
     const records: readonly unknown[] =
       result == null ? [] : Array.isArray(result) ? result : [result]
     for (const record of records) {
-      const id = idOf(record)
-      // Already published if it went through `create`, `update`, `changed`,
-      // `delete` or `removed`; a later value of it is published again, its
-      // lists already being tracked.
-      if (seen.removed.has(id) || seen.written.get(id) === record) continue
-      if (seen.written.has(id)) publish(record)
-      else recordChanged(record)
+      const id = requiredKeyOf(record)
+      if (seen.removed.has(id)) continue
+      const earlier = seen.written.get(id)
+      if (!earlier) {
+        recordChanged(record)
+        continue
+      }
+      // Written already this call, through `create`, `update` or `changed`:
+      // publish what changed since, and the lists it moved between, which a
+      // record changed in place shows only against those taken then.
+      if (earlier.record !== record) publish(record)
+      recordMoved(record, earlier.lists)
     }
     return result
   }
 
   /** A record's key, from a record a store's own write handed back or named. */
-  function idOf(entity: unknown): string {
+  function requiredKeyOf(entity: unknown): string {
     if (!isRecord(entity) || entity[key] == null) {
-      throw new Error(`A "${resourceType}" store write handed back a record without its "${key}".`)
+      throw new Error(
+        `A "${resourceType}" store write handed back or named a record without its "${key}".`,
+      )
     }
     return String(entity[key])
   }
@@ -570,6 +589,18 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
     publish(entity)
     // Which lists it joined or left is unknown without the record as it was.
     for (const name of collectionsOf(entity)) changeSet.invalidated(name)
+  }
+
+  /** The lists a record joined and left since it was in `left`. Call after `publish`. */
+  function recordMoved(entity: unknown, left: readonly string[]) {
+    const joined = collectionsOf(entity)
+    const ref = { type: resourceType, id: keyOf(entity) }
+    for (const name of new Set([...left, ...joined])) {
+      if (left.includes(name) === joined.includes(name)) continue
+      if (!mergeable(name)) changeSet.invalidated(name)
+      else if (joined.includes(name)) changeSet.joined(name, ref)
+      else changeSet.left(name, ref)
+    }
   }
 
   function recordRemoved(entity: unknown) {
@@ -602,15 +633,7 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
     const left = before ? collectionsOf(before) : []
     const entity = await write()
     publish(entity)
-
-    const joined = collectionsOf(entity)
-    const ref = { type: resourceType, id: keyOf(entity) }
-    for (const name of new Set([...left, ...joined])) {
-      if (left.includes(name) === joined.includes(name)) continue
-      if (!mergeable(name)) changeSet.invalidated(name)
-      else if (joined.includes(name)) changeSet.joined(name, ref)
-      else changeSet.left(name, ref)
-    }
+    recordMoved(entity, left)
     return entity
   }
 
@@ -619,10 +642,13 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
     // the entity knows which those are.
     const before = await impl.get(id)
     await write()
-    if (before) return recordRemoved(before)
-    // Without the before-state nothing says which lists it was in, so the
-    // base list is read again rather than told something unverified.
-    changeSet.deleted({ type: resourceType, id })
-    changeSet.invalidated(collection)
+    if (before) {
+      recordRemoved(before)
+    } else {
+      // Without the before-state nothing says which lists it was in, so the
+      // base list is read again rather than told something unverified.
+      changeSet.deleted({ type: resourceType, id })
+      changeSet.invalidated(collection)
+    }
   }
 }

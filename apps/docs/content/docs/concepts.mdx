@@ -185,7 +185,7 @@ entries from its first read.
 ## A store's own methods
 
 A store can do more than `get`, `list`, `create`, `update` and `delete`. Any other method on it is a
-read, and an action calls it as it calls `get`. Only its methods reach an action, not its fields:
+read, and an action calls it as it calls `get`:
 
 ```ts
 class EntryTable {
@@ -225,16 +225,18 @@ execute: ({ id }, ctx) => ctx.store.entries.archive(id)
 A write hands back the records it wrote, a list of them, or nothing. Handing back anything else
 doesn't compile. A write whose result isn't the records it changed names them with
 `store.changed(...)`, and the ones it deleted with `store.removed(...)`. A write that neither hands
-back nor names a record it wrote doesn't publish it. A record written through `store.update` and
-handed back as it was is published once; handed back changed since, its later value is published.
+back nor names a record it wrote directly doesn't publish it. A write that hands back the object
+`store.update` returned publishes it once; one that hands back a later value of it publishes that,
+and the lists the record moved between since.
 
 Only `create`, `update` and `delete` know which lists a record joined or left, because `update` and
-`delete` read the record first. A record a store's own write hands back or names makes every list it
-is in read again. A record that moves to another list should move through `update`, or the list it
-left keeps it until something else reads that list.
+`delete` read the record first. Any other record a store's own write hands back, or names with
+`store.changed(...)`, makes every list it is in read again; one named with `store.removed(...)`
+leaves them, as a delete does. A record that moves to another list should move through `update`, or
+the list it left keeps it until something else reads that list.
 
-Leave out `resourceStore`'s type arguments when a store has `writes`: given explicitly, they leave
-the writes out of the store's type.
+Leave out `resourceStore`'s type arguments when a store has methods or writes of its own: given
+explicitly, they leave both out of the store's type.
 
 ## Calling actions from server code
 
