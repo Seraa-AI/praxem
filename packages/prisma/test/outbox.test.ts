@@ -255,17 +255,33 @@ describe('prismaOutbox, in Postgres', () => {
     expect(queued.map((entry) => entry.options.key)).toEqual(['remediate:apr_1'])
   })
 
-  it('writes a retried request’s job once', async () => {
+  it('writes a retried request’s job once, and another request’s arming as its own row', async () => {
     const { process, setQueueDown } = setup()
     setQueueDown(true)
     const runtime = process()
-    await runtime.invoke('approvals.approve', { id: 'apr_1' }, { principal, requestKey: 'r1' })
-    // A second approval of the same plan, retried under another request key,
-    // schedules the same intent: one row.
+    const approve = (requestKey: string) =>
+      runtime.invoke('approvals.approve', { id: 'apr_1' }, { principal, requestKey })
+    const jobs = async () => (await prismaOutbox(prisma).pending()).filter(isJobRecord)
+
+    await approve('r1')
+    // The same request run again, as after a crash: the same arming, one row.
     await prisma.approval.deleteMany()
-    await runtime.invoke('approvals.approve', { id: 'apr_1' }, { principal, requestKey: 'r2' })
-    const jobs = (await prismaOutbox(prisma).pending()).filter(isJobRecord)
-    expect(jobs.map((record) => record.id)).toEqual(['job:remediate:apr_1'])
+    await approve('r1')
+    expect(await jobs()).toHaveLength(1)
+
+    // A second approval of the same plan, under another request key, is
+    // another arming of the same intent: its own row, under the same key, so
+    // the runner queues it once. Folding it into the first by key would lose
+    // a replacement armed behind a cancel.
+    await prisma.approval.deleteMany()
+    await approve('r2')
+    const written = await jobs()
+    expect(written).toHaveLength(2)
+    expect(new Set(written.map((record) => record.id)).size).toBe(2)
+    expect(written.map((record) => record.options.key)).toEqual([
+      'remediate:apr_1',
+      'remediate:apr_1',
+    ])
   })
 
   it('reads back what it wrote, in the order it was written', async () => {
