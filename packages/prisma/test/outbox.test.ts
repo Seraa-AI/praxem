@@ -251,6 +251,8 @@ describe('prismaOutbox, in Postgres', () => {
       'remediate:apr_1',
     ])
 
+    // The crashed process still holds the delivery lease until it lapses.
+    await prisma.praxemOutboxLease.updateMany({ data: { expiresAt: new Date(0) } })
     setQueueDown(false)
     await process().drainProjections()
     expect(queued.map((entry) => entry.options.key)).toEqual(['remediate:apr_1'])
