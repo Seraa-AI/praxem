@@ -1,5 +1,45 @@
 # @praxem/core
 
+## 0.3.0
+
+### Minor Changes
+
+- c525588: A read computed from many records, such as a total, can now update live. Declare what it depends on with `dependsOn`: a resource type, meaning any record of it in the caller's organization, or a collection, as a list or a function of the input. `useRead(action, input)` in React, or `client.read` outside it, shows the result and reads it again when any of those change, in this tab or another. Changes that arrive while a read is in flight cause one more read, not one each.
+
+  Every write now also publishes one `type.changed` frame per resource type it touched, to that type's topic in the writer's organization. It carries no record. Watching it is allowed to whoever may list the type in that organization. `runtime.announce` takes an `orgId` on a resource to do the same for a change made outside an action. A live read sends `praxem-read-only: 1`, and the runtime refuses anything but a read for it (`InvokeOptions.readOnly`), so a mutation passed to `useRead` never runs. A custom `HttpTransport` forwards the new `readOnly` call option as that header, and an API served cross-origin with an explicit `Access-Control-Allow-Headers` list must allow it.
+
+  Breaking:
+
+  - A custom `TopicScheme` needs `type(orgId, type)` and `typeOf(topic)`. The default scheme uses `changes/<type>/<orgId>`; an app topic of that shape whose type isn't a declared resource still reaches the app's own definition.
+  - A `dependsOn` list naming neither a resource type nor an owned collection, or set on an action that isn't a read, is refused when the runtime is created. A name returned by a `dependsOn` function is checked when the read runs.
+  - `ServerFrame` has a new `type.changed` member, so an exhaustive `switch` over it needs a case.
+
+- 72a11b9: Actions in a plugin declared in its own `const`, such as a plugin in its own file, are typed like any other. An action there with no input schema had its input typed `any`, so calling it with nothing failed to compile; one with no output schema had its output typed `any`, so mistakes with the result compiled; and in the object form (`actions: { … }`) its `ctx` accepted facilities it never declared. Now no input means it can be called with nothing, the output is what `execute` returns, and `ctx` holds what the action composed. Code that relied on that `any` may now report type errors it was hiding.
+
+  Praxem's types now need TypeScript 5.4 or later, declared as an optional peer dependency of `@praxem/core`.
+
+- f590535: `praxem.route(handler, { maxBodyBytes })` holds a route you write, such as an upload, to the rules Praxem's own routes follow. A request from another site (anything but a GET or HEAD) is refused, the principal is resolved before the handler runs, the body is cut off past `maxBodyBytes` (counted as it's read, so a chunked upload can't get around it), and the handler gets a `caller` acting as the request's principal. Whatever the handler throws reaches `onError` and is answered the way Praxem's routes answer it.
+
+  `errorResponse(error, log)` builds that answer for a host serving routes without `createPraxem`: the status for the error's code, the same `{ error }` body, and `Retry-After` when the refusal says how long to wait. An error that isn't a `RuntimeError` is logged and answered with a generic 500.
+
+  Praxem's handler now builds every error through it, so a cross-origin refusal and an unknown route also say `retryable: false`, as a thrown `forbidden` or `not_found` already did. A `maxBodyBytes` that isn't zero or more, such as `NaN` from an unset variable, is now refused when the runtime is created instead of turning the limit off.
+
+- ea79db7: Nested `ctx.invoke` calls may go 32 deep; one deeper is refused instead of recursing until the process runs out of memory. A chain of actions that legitimately goes deeper than 32 now fails: raise the limit with `createPraxem({ maxInvokeDepth })` (or `createRuntime`), where `0` refuses every nested call. `DEFAULT_MAX_INVOKE_DEPTH` is the default.
+
+  The caller gets an `internal` error marked not retryable, so a queue doesn't spend its retries on a loop. The chain, which can name server-only actions, goes to the server log as `invoke.depth-exceeded` rather than to the client. An action sees what led to it in `ctx.trace.callers`.
+
+- 3ed6c8e: Server-only actions are left out of a client's types. An action declared `exposure: 'server'` keeps that in its type, so `client.actions`, `client.can`, the hooks from `createPraxemHooks` (`useAction`, `useCan`, `useCollection`) and the standalone `useAction` no longer offer it. The standalone `useCan` and `useCollection` take any string, as before.
+
+  Code that named a server-only action through a client stops compiling. A call already failed with `not_found`, and `can`/`useCan` already answered `false`, so remove them; a test that checks the server refuses one keeps the call under `@ts-expect-error`. An action whose type arguments are written out isn't certainly server-only by type, so a client keeps it and the server still refuses it.
+
+  `createCaller` and `ctx.invoke` still see every action. `ClientActionsOf<App>` is the filter, exported for code that types its own client.
+
+### Patch Changes
+
+- cdbce09: A store can have methods beyond get, list, create, update and delete. Any other method on the store is a read and reaches an action typed; until now it type-checked but was missing at runtime, and a full store's extra methods were also missing from its type. Its methods and getters run on the object passed to `resourceStore` and are looked up when used, so a class keeps its private fields, outside an action too, and a method replaced later, such as a test's `vi.spyOn(table, 'get')`, is the one called. Writes of the store's own go in the new `writes` option of `resourceStore`. The records each one hands back are published as changed; one whose result isn't those records names them with `store.changed(...)` or `store.removed(...)`. `WritingStore`, `StoreWrite` and `WriteResult` are exported for writes kept in helpers, and `OwnWrites` for `BoundStore.writes`.
+- Updated dependencies [c525588]
+  - @praxem/protocol@0.3.0
+
 ## 0.2.0
 
 ### Minor Changes

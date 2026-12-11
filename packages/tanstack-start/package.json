@@ -1,6 +1,6 @@
 {
   "name": "@praxem/tanstack-start",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "TanStack Start host: the API route handlers, and a production server entry that serves the Praxem socket.",
   "keywords": [
     "praxem",
