@@ -515,7 +515,8 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
       get: (id: string) => impl.get(id),
       list: (query?: never) => impl.list(query),
       ...(create && {
-        create: (data: never) => trackedCreate(() => (impl.create ?? create).call(impl, data)).then(mark),
+        create: (data: never) =>
+          trackedCreate(() => (impl.create ?? create).call(impl, data)).then(mark),
       }),
       ...(update && {
         update: (id: string, patch: never) =>
