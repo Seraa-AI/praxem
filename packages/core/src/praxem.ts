@@ -170,7 +170,9 @@ export interface PraxemOptions<A extends App<any> = App<any>> {
  * here because an upgrade is negotiated on a server object rather than a
  * request — `@praxem/node-ws` takes this object and does that part.
  */
-export interface Praxem<A extends App<any> = App<any>> {
+// A bare `Praxem` is any app's, its runners included: a host that takes one
+// (`@praxem/vite`'s `onStart`) hands it to code typed by a specific app.
+export interface Praxem<A extends App<any> = App<any, any, any>> {
   readonly runtime: Runtime<A>
   readonly threads: ThreadRuntime
   readonly routes: RouteHandlers
@@ -209,6 +211,17 @@ export interface Praxem<A extends App<any> = App<any>> {
    * loggers is two formats and two places to change the level.
    */
   readonly log: Logger
+  /**
+   * The app's runners, as `defineApp` was given them, each with its own type:
+   * `praxem.runners.background.queue('email')` on a BullMQ runner. For what
+   * belongs to the host rather than to an action: a test harness pausing
+   * queues, a health check reading counts.
+   *
+   * Scheduling still goes through `ctx.schedule` and `runtime.schedule`, which
+   * route, key and hold the work; a job added to a queue by hand is none of
+   * those.
+   */
+  readonly runners: A['runners']
   /**
    * Open Praxem alongside an embedded HTTP host and return that host unchanged.
    *
@@ -784,6 +797,7 @@ export function createPraxem<A extends App<any>>(options: PraxemOptions<A>): Pra
         (request, principal) => handler(request, callerFor(runtime, principal)),
       ),
     log,
+    runners: options.app.runners,
     async mount(host, mountOptions = {}) {
       const processHost = globalThis as {
         process?: {

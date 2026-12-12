@@ -449,6 +449,7 @@ export interface AppDefinition<
   Plugins extends readonly AnyPlugin[],
   Services extends ServiceRecord = Record<never, never>,
   Bind extends ServiceBindings<Plugins> = Record<never, never>,
+  Runners extends Record<string, Runner> = Record<string, Runner>,
 > extends LifecycleHooks {
   plugins: Plugins
   /**
@@ -534,8 +535,11 @@ export interface AppDefinition<
    *
    * Nothing here says whether *this* process consumes — that is the entry
    * point's to choose.
+   *
+   * Each keeps its own type, so `praxem.runners.background` is the runner as
+   * built: a BullMQ runner with its `queue(name)`, not a bare `Runner`.
    */
-  runners?: Record<string, Runner>
+  runners?: Runners
   /**
    * Which runner carries work that did not ask for one.
    *
@@ -749,6 +753,7 @@ type UnionToIntersection<U> = (U extends unknown ? (arg: U) => void : never) ext
 export interface App<
   Plugins extends readonly AnyPlugin[] = readonly AnyPlugin[],
   Services extends ServiceRecord = ServiceRecord,
+  Runners extends Record<string, Runner> = Record<string, Runner>,
 > {
   readonly kind: 'app'
   readonly plugins: Plugins
@@ -761,7 +766,7 @@ export interface App<
   /** Undefined when the deployment is expected to supply one. */
   readonly log: LogSink | undefined
   /** Empty when this app schedules nothing. */
-  readonly runners: Record<string, Runner>
+  readonly runners: Runners
   /** Resolved at construction: the sole runner, or the declared default. */
   readonly defaultRunner: string | undefined
   /** Flattened lookups, populated at construction. */
@@ -809,6 +814,7 @@ export function defineApp<
   const Plugins extends readonly AnyPlugin[],
   const Services extends ServiceRecord = Record<never, never>,
   const Bind extends ServiceBindings<Plugins> = Record<never, never>,
+  const Runners extends Record<string, Runner> = Record<never, never>,
 >(
   /**
    * Intersected with what the plugins need, so an app that installs a plugin
@@ -818,12 +824,12 @@ export function defineApp<
    * `services?:` would let an app satisfy the constraint by omitting the
    * property entirely, which is exactly the app that crashes on first use.
    */
-  definition: AppDefinition<Plugins, Services, Bind> & {
+  definition: AppDefinition<Plugins, Services, Bind, Runners> & {
     bind?: ExactBindings<Plugins, Bind>
   } & ([keyof RequiredServices<Plugins, Bind>] extends [never]
       ? { services?: Services }
       : { services: Services & RequiredServices<Plugins, Bind> }),
-): App<Plugins, Services> {
+): App<Plugins, Services, Runners> {
   const actions: Record<string, Action<any, any, any, any>> = {}
   const resources: Record<string, Resource<any, any, any>> = {}
   const parts: Record<string, Part<any, any>> = {}
@@ -984,7 +990,7 @@ export function defineApp<
     onStart: definition.onStart,
     onStop: definition.onStop,
     transactions: transactionsOf(definition.plugins),
-  } as App<Plugins, Services>
+  } as App<Plugins, Services, Runners>
 }
 
 /**
