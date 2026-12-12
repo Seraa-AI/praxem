@@ -188,6 +188,13 @@ outcome is still not atomic with the work (see the Redis window above), and with
 a non-transactional outbox `projection: 'on-commit'` can still publish for writes
 that rolled back, repaired by invalidations arriving behind them.
 
+`action({ transaction: false })` now lets one action leave the boundary: no
+transaction around its body, each call and write committing on its own. On that
+path the window runs the other way: its work has committed when `complete` runs
+with no transaction, so a crash before `complete` leaves committed steps and no
+outcome, and a retry runs the body again. Steps keyed by their work
+(`requestKey` on `ctx.invoke`) are what keep that safe.
+
 Measured rather than argued, now that the store is real: `todos.execute` took
 **24.5 seconds** in the worker. A runner spanning the invocation would have held
 a Postgres connection for all of it — past Prisma's five-second interactive

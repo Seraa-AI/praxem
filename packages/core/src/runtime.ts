@@ -35,10 +35,12 @@ import type { TopicScheme } from './topics'
 import {
   ChangeSet,
   trackStores,
+  writesAlone,
   type Change,
   type CollectionEntry,
   type ResourceVersion,
   type StoreRecord,
+  type VersionLookup,
 } from './store'
 import { createMemoryOutbox, createProjectionWorker } from './outbox'
 import { queueSlot, type CancelRecord, type JobRecord, type ProjectionRecord } from './outbox'
@@ -373,20 +375,74 @@ interface HeldSchedules {
   count: number
   /**
    * What names the calls: the outermost invocation's intent where it has one,
-   * so a retried request, nested calls included, records the same ids.
+   * so a retried request, nested calls included, records the same ids. Not for
+   * an action with `transaction: false` (see `atCall`): there it is the attempt.
    */
   scope: string
+  /**
+   * Set for an action with `transaction: false`, which has no commit to hold
+   * for: each place is released as it prepares, in call order, and the call
+   * returns once it is persisted. `tail` is the last release, which the action
+   * awaits before it returns, so nothing it scheduled lands after its outcome.
+   *
+   * Through here rather than `runtime.schedule`, which also acts at once,
+   * because this keeps what holding gives: ids under the request's scope,
+   * order behind earlier calls, and the outbox.
+   */
+  atCall?: { release: (entries: HeldEntry[]) => Promise<void>; tail: Promise<void> }
 }
 
 /**
  * Take a place among what `held` delivers on commit, now, at the call, filled
  * once `entries` prepares. So work a caller did not await still commits with
- * it. A place whose entries fail to prepare delivers nothing; its caller has
- * the error.
+ * it. With `held.atCall` there is no commit: the place is released as soon as
+ * it prepares and every earlier one has been. A place whose entries fail to
+ * prepare delivers nothing; its caller has the error.
  */
 function takePlace(held: HeldSchedules, entries: Promise<HeldEntry[]>): Promise<HeldEntry[]> {
+  const atCall = held.atCall
+  if (atCall) {
+    // Behind every earlier place, so a cancel still reaches the queue before
+    // the job that follows it, whether or not the caller awaited either.
+    // `Promise.all` observes `entries` now, so one that fails while an earlier
+    // release is still writing is not reported as unhandled.
+    const released = Promise.all([atCall.tail, entries]).then(async ([, prepared]) => {
+      await atCall.release(prepared)
+      return prepared
+    })
+    atCall.tail = released.then(
+      () => undefined,
+      () => undefined,
+    )
+    return released
+  }
   held.pending.push(entries.catch((): HeldEntry[] => []))
   return entries
+}
+
+/** What held scheduling becomes on a transactional outbox: one record each. */
+function outboxRecordsOf(held: HeldEntry[], invocationId: string): Array<JobRecord | CancelRecord> {
+  const createdAt = new Date().toISOString()
+  return held.map((entry): JobRecord | CancelRecord =>
+    entry.kind === 'cancel'
+      ? {
+          kind: 'cancel',
+          id: `cancel:${entry.id}`,
+          runner: entry.runnerName,
+          key: entry.key,
+          invocationId,
+          createdAt,
+        }
+      : {
+          kind: 'job',
+          id: `job:${entry.id}`,
+          runner: entry.runnerName,
+          job: entry.job,
+          options: entry.options,
+          invocationId,
+          createdAt,
+        },
+  )
 }
 
 /** One action an event runs, resolved against the app and the runtime at boot. */
@@ -415,7 +471,9 @@ function replacedKey(actionId: string, options: EnqueueOptions): string | undefi
 /**
  * The transaction a nested call joins instead of opening its own.
  *
- * One invocation is one transaction however many actions it calls. A nested
+ * By default one invocation is one transaction however many actions it
+ * calls (an action with `transaction: false` holds none, and its calls open
+ * their own). A nested
  * call that opened its own committed on its own: on Prisma, a second
  * interactive transaction on another connection, which outlived its caller's
  * rollback and could deadlock on a row the caller held.
@@ -1704,20 +1762,38 @@ export class Runtime<A extends App<any> = App<any>> {
         : {}),
     }
 
-    // The action's writes and the version bumps they produce run inside one
-    // transaction, and so do nested calls: they join it rather than open their
-    // own. Projection intent and scheduled jobs join it too when the outbox is
+    // By default the action's writes and the version bumps they produce run
+    // inside one transaction, and so do nested calls: they join it rather than
+    // open their own. Projection intent and scheduled jobs join it too when the outbox is
     // `transactional`; otherwise they are recorded after the fact, and the
     // idempotency stores never join it. What holds in each case is stated on
     // `TransactionRunner`. → `docs/ideas/praxem-execution-journal.md`
+    //
+    // `transaction: false`: no transaction around the body. Its children commit
+    // on their own, each write commits alone, and what it schedules is
+    // persisted at the call. `invokeNested` refused it inside a transaction,
+    // so it is never `joined` here.
+    const alone = action.transaction === false ? { committed: new ChangeSet() } : undefined
     try {
       const scheduled: HeldSchedules = joined?.scheduled ?? {
         pending: [],
         count: 0,
-        scope: idempotencyKey ?? trace.invocationId,
+        // Per attempt rather than per intent when nothing is held: a retry is
+        // not a replay of what this attempt already persisted, and could take
+        // another path. A schedule a retry must not repeat names its own key.
+        scope: alone ? trace.invocationId : (idempotencyKey ?? trace.invocationId),
+        ...spreadIf(
+          'atCall',
+          alone && {
+            release: (entries: HeldEntry[]) => this.releaseNow(entries, trace.invocationId),
+            tail: Promise.resolve(),
+          },
+        ),
       }
       const work = async (tx: TransactionHandle): Promise<InvokeResult<T>> => {
-        const transaction: JoinedTransaction = joined ?? { tx, scheduled, changes: changeSet }
+        const transaction: JoinedTransaction | undefined = alone
+          ? undefined
+          : (joined ?? { tx, scheduled, changes: changeSet })
         // `on-commit` records each mutation as its store call returns. The
         // appends are collected rather than fired and forgotten, so the
         // transaction cannot commit before the intent it depends on is written —
@@ -1728,7 +1804,7 @@ export class Runtime<A extends App<any> = App<any>> {
         // becomes durable. `on-commit` remains available to unclaimed local
         // work, but cannot publish a stale attempt after another took over.
         // A nested call's writes reach the caller's hook: the change set is shared.
-        if (projection === 'on-commit' && !claim && !joined) {
+        if (projection === 'on-commit' && !claim && !joined && !alone) {
           // A type's readers are told once per invocation only when nothing is
           // delivered before the commit. Otherwise a drain mid-action can send
           // the first type change, a read re-runs on a half-done state, and a
@@ -1757,7 +1833,8 @@ export class Runtime<A extends App<any> = App<any>> {
           ...spreadIf('attemptId', claim?.token),
           tx,
           scheduled,
-          transaction,
+          ...spreadIf('transaction', transaction),
+          ...spreadIf('alone', alone),
         })
 
         const facilities = action.context ? await action.context(env) : {}
@@ -1798,7 +1875,10 @@ export class Runtime<A extends App<any> = App<any>> {
         }
         // A nested call failed and the action carried on. Its writes are in
         // this transaction and cannot be taken out of it alone.
-        if (transaction.failure) throw transaction.failure
+        if (transaction?.failure) throw transaction.failure
+        // What it scheduled without awaiting is persisted before its outcome
+        // is: otherwise a crash after `complete` loses a job behind a success.
+        if (scheduled.atCall) await scheduled.atCall.tail
 
         if (action.output) {
           output = await this.validateOutput(action, output)
@@ -1806,7 +1886,9 @@ export class Runtime<A extends App<any> = App<any>> {
 
         const result = {
           output: output as T,
-          changes: this.shareable(changeSet.changes()),
+          // Without a transaction each step and write recorded itself as it
+          // committed; the caller still hears about all of them, once each.
+          changes: this.shareable(alone ? alone.committed.changes() : changeSet.changes()),
           resources: this.envelopesFrom(action, output),
           ...spreadIf('depends', this.dependenciesOf(action, parsed, options.principal)),
         }
@@ -1842,35 +1924,16 @@ export class Runtime<A extends App<any> = App<any>> {
         // best effort.
         if (this.options.outbox?.transactional && scheduled.pending.length > 0) {
           const held = (await Promise.all(scheduled.pending.splice(0))).flat()
-          const createdAt = new Date().toISOString()
-          await this.options.outbox.append(
-            held.map((entry): JobRecord | CancelRecord =>
-              entry.kind === 'cancel'
-                ? {
-                    kind: 'cancel',
-                    id: `cancel:${entry.id}`,
-                    runner: entry.runnerName,
-                    key: entry.key,
-                    invocationId: trace.invocationId,
-                    createdAt,
-                  }
-                : {
-                    kind: 'job',
-                    id: `job:${entry.id}`,
-                    runner: entry.runnerName,
-                    job: entry.job,
-                    options: entry.options,
-                    invocationId: trace.invocationId,
-                    createdAt,
-                  },
-            ),
-            tx,
-          )
+          await this.options.outbox.append(outboxRecordsOf(held, trace.invocationId), tx)
         }
 
         return result
       }
-      const committed = joined ? await work(joined.tx) : await this.transactions.run(work)
+      const committed = joined
+        ? await work(joined.tx)
+        : alone
+          ? await work(undefined)
+          : await this.transactions.run(work)
       // Committed by the caller, later: delivery is the caller's too.
       if (joined) return committed
 
@@ -1909,8 +1972,11 @@ export class Runtime<A extends App<any> = App<any>> {
       // A read changed nothing, so there is nothing to put right.
       if (effectOf(action) === 'read') throw failure
 
-      const touched = changeSet.changes()
-      await this.repair(touched, trace.invocationId, options.principal)
+      // Without a transaction what it touched committed, step by step, and was
+      // published as it did: there is nothing to put right, but the caller
+      // is still told what to read again.
+      const touched = alone ? alone.committed.changes() : changeSet.changes()
+      if (!alone) await this.repair(touched, trace.invocationId, options.principal)
 
       // The caller may have no socket, so the refs travel with the error too.
       failure.invalidate = {
@@ -2619,6 +2685,51 @@ export class Runtime<A extends App<any> = App<any>> {
     return { services: view }
   }
 
+  /**
+   * Persist what an action with `transaction: false` scheduled, at the call.
+   *
+   * On a transactional outbox, written there now, outside any transaction:
+   * durable before the call returns, and dispatched as any committed job is.
+   * Otherwise handed to the runner now, as a commit would have, except that a
+   * failure reaches the caller rather than a log line.
+   */
+  private async releaseNow(entries: HeldEntry[], invocationId: string): Promise<void> {
+    if (entries.length === 0) return
+    const outbox = this.options.outbox
+    if (outbox?.transactional) {
+      await outbox.append(outboxRecordsOf(entries, invocationId))
+      this.deliver()
+      return
+    }
+    for (const entry of entries) {
+      if (entry.kind === 'cancel') await entry.runner.cancel(entry.key)
+      else await entry.runner.enqueue(entry.job, entry.options)
+    }
+  }
+
+  /**
+   * One store write of an action with `transaction: false`, in a transaction
+   * of its own: the write, then the projection intent it produced, committed
+   * together on a transactional outbox, then delivered.
+   */
+  private async writeAlone(
+    open: (tx: TransactionHandle | undefined) => StoreRecord,
+    write: (tracked: StoreRecord) => Promise<unknown>,
+    versionOf: VersionLookup,
+    call: { principal: Principal; trace: TraceMeta },
+    alone: { committed: ChangeSet },
+  ): Promise<unknown> {
+    const changes = new ChangeSet()
+    const result = await this.transactions.run(async (tx) => {
+      const value = await write(trackStores(open(tx), changes, versionOf))
+      await this.record(changes.changes(), call.trace.invocationId, call.principal, tx)
+      return value
+    })
+    alone.committed.absorb(changes.changes())
+    this.deliver()
+    return result
+  }
+
   private envFor(
     plugin: AnyPlugin,
     changeSet: ChangeSet,
@@ -2653,6 +2764,11 @@ export class Runtime<A extends App<any> = App<any>> {
       scheduled?: HeldSchedules
       /** What `ctx.invoke` joins, so a nested call shares this transaction. */
       transaction?: JoinedTransaction
+      /**
+       * Set for `transaction: false`: each store write commits alone, and what
+       * it changed is added to `committed`.
+       */
+      alone?: { committed: ChangeSet }
     },
   ): RuntimeEnv {
     // Bound once per invocation. Every record written from inside the action —
@@ -2672,16 +2788,20 @@ export class Runtime<A extends App<any> = App<any>> {
       ...spreadIf('threadId', call.thread?.threadId),
     })
 
-    const stores = () =>
-      trackStores(
-        (this.storeFactoryFor(plugin)?.({
-          principal: call.principal,
-          execution: call.execution ?? {},
-          tx: call.tx,
-        }) ?? {}) as StoreRecord,
-        changeSet,
-        (type, entity) => this.app.resources[type]?.versionOf(entity),
-      )
+    const versionOf = (type: string, entity: unknown) => this.app.resources[type]?.versionOf(entity)
+    const open = (tx: TransactionHandle | undefined): StoreRecord =>
+      (this.storeFactoryFor(plugin)?.({
+        principal: call.principal,
+        execution: call.execution ?? {},
+        tx,
+      }) ?? {}) as StoreRecord
+    const alone = call.alone
+    const stores = alone
+      ? () =>
+          writesAlone(open(undefined), (write) =>
+            this.writeAlone(open, write, versionOf, call, alone),
+          )
+      : () => trackStores(open(call.tx), changeSet, versionOf)
 
     return {
       principal: call.principal,
@@ -2723,6 +2843,31 @@ export class Runtime<A extends App<any> = App<any>> {
           )
         }
 
+        // Refused before anything is opened for it, a thread turn included:
+        // it cannot leave the transaction it would join.
+        if (call.transaction && this.app.actions[actionId]?.transaction === false) {
+          throw new RuntimeError(
+            'bad_request',
+            `"${actionId}" runs without a transaction (transaction: false), so it cannot run ` +
+              `inside the one "${call.caller}" holds: it would hold it open for as long as it ` +
+              `runs. Schedule it instead, or set transaction: false on "${call.caller}" too.`,
+            // The same call meets the same transaction every time.
+            { retryable: false },
+          )
+        }
+
+        // A request key names an outcome of its own, which a call that joins
+        // its caller's transaction does not have: it commits with the caller.
+        if (options?.requestKey !== undefined && call.transaction) {
+          throw new RuntimeError(
+            'bad_request',
+            `Cannot invoke "${actionId}" with a requestKey from "${call.caller}": it runs in ` +
+              `"${call.caller}"'s transaction and commits with it, so there is no outcome of its ` +
+              'own to keep. Set transaction: false on the caller, or drop the key.',
+            { retryable: false },
+          )
+        }
+
         const nested = {
           principal: call.principal,
           surface: call.surface,
@@ -2732,6 +2877,7 @@ export class Runtime<A extends App<any> = App<any>> {
             parentInvocationId: call.trace.invocationId,
             callers,
           },
+          ...spreadIf('requestKey', options?.requestKey),
         }
 
         // A named thread means the callee owns its own transcript, so it gets
@@ -2751,6 +2897,7 @@ export class Runtime<A extends App<any> = App<any>> {
                 : this.invoke(actionId, input, { ...nested, signal, thread }),
             { signal: call.signal, ...spreadIf('turn', call.thread) },
           )
+          call.alone?.committed.absorb(result.changes)
           return result.output
         }
 
@@ -2758,6 +2905,8 @@ export class Runtime<A extends App<any> = App<any>> {
         const result = call.transaction
           ? await this.invokeNested(actionId, input, inherited, call.transaction)
           : await this.invoke(actionId, input, inherited)
+        // The step committed on its own; its caller reports it as its own too.
+        call.alone?.committed.absorb(result.changes)
         return result.output
       }) as Invoke,
       schedule: ((
@@ -2782,7 +2931,9 @@ export class Runtime<A extends App<any> = App<any>> {
         // and dropped if it rolls back: a job queued for state that never
         // existed is work nobody asked for. Its id has to exist now, so it is
         // the caller's key or one derived from the request's intent, the same
-        // on every retry of it, so a retried request queues the same job.
+        // on every retry of it, so a retried request queues the same job. Under
+        // `transaction: false` it is released at the call instead, and the
+        // derived id is the attempt's: see `HeldSchedules.atCall`.
         const replaced = replacedKey(actionId, options)
         const canceller =
           replaced === undefined
@@ -2816,7 +2967,7 @@ export class Runtime<A extends App<any> = App<any>> {
           `unschedule "${key}"`,
         )
         const id = `${held.scope}:unschedule:${++held.count}`
-        held.pending.push(Promise.resolve([{ kind: 'cancel', id, runner, runnerName, key }]))
+        await takePlace(held, Promise.resolve([{ kind: 'cancel', id, runner, runnerName, key }]))
       },
 
       event: {
@@ -2828,7 +2979,8 @@ export class Runtime<A extends App<any> = App<any>> {
           const reactions = this.reactionsTo(event)
           const parsed = this.parsePayload(event, payload)
           // One count per emit, and the action in each key: a retried request
-          // records the same jobs even when a deploy between its attempts
+          // (one holding a transaction; under `transaction: false` each attempt
+          // emits anew) records the same jobs even when a deploy between its attempts
           // added a subscriber, and every place is taken now, at the call.
           const emitted = `${held.scope}:event:${++held.count}`
           const places = reactions.map(({ actionId, options }) => {

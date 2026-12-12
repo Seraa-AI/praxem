@@ -65,6 +65,10 @@ A `version` column that every write increments is what lets clients order update
 database, written in that same transaction. An action's writes, the projections that describe them,
 and the jobs it schedules then commit together or not at all.
 
+An interactive transaction times out after 10 seconds by default, and holds a connection until it ends.
+An action that waits on a model or a provider should run without one: see
+[Long work](/docs/concepts#long-work-an-action-without-a-transaction).
+
 Add the outbox models (the same text is exported as `PRAXEM_OUTBOX_MODEL`). The lease holds the one
 process that hands jobs and cancels to their runners, so they reach the queue in the order they were
 recorded:

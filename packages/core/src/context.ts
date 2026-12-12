@@ -90,6 +90,27 @@ export interface InvokeFromActionOptions {
    * step shows nothing despite it having run.
    */
   threadId?: string
+  /**
+   * The intent this call names, for a call that commits on its own: from an
+   * action with `transaction: false`. Once a call under a key has committed, a
+   * second returns its outcome rather than running, so a retried parent does
+   * not repeat a step it already committed; one arriving while the first still
+   * runs is refused as in flight, retryable. Reusing a key with different input
+   * is refused. As with `runtime.invoke`, it needs the runtime's idempotency
+   * store (`createPraxem` has one by default; without one the key is ignored),
+   * and a read is never deduplicated. With a `threadId`, a retried call that
+   * returns its stored outcome still opens an empty turn in that thread.
+   *
+   * Derive it from the work, not from where the call sits:
+   * `${runId}:profile:${document.id}`, never a counter. A retried model call
+   * can take a different path, and a key by position would then name another
+   * step's work. Scoped to the action and the principal, like `requestKey` on
+   * `runtime.invoke`.
+   *
+   * Refused inside a transaction: a call that joins its caller's transaction
+   * commits with it, so there is no outcome of its own to keep.
+   */
+  requestKey?: string
 }
 
 /**
@@ -193,7 +214,8 @@ export interface BaseContext {
    * The transaction this invocation runs in: the handle the app's
    * `TransactionRunner` produced, the same one its store factories receive.
    * Opaque to Praxem, so narrow it the way those factories do. A nested
-   * `ctx.invoke` shares it. `undefined` with no runner.
+   * `ctx.invoke` shares it. `undefined` with no runner, and in an action with
+   * `transaction: false`, whose calls and writes each open their own.
    *
    * For work a resource store doesn't fit: a batched insert, a join across
    * tables, a ledger row. Writes made through it aren't tracked, so nothing is

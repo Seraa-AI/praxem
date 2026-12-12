@@ -27,7 +27,8 @@ const QUEUE_FULL_RETRY_MS = 1_000
  * needs in order to commit. SQLite takes one writer anyway, so queueing costs
  * nothing it wasn't already paying.
  *
- * A nested `ctx.invoke` joins its caller's transaction and never queues. An
+ * A nested `ctx.invoke` from an action that holds a transaction joins it and
+ * never queues. An
  * action that starts a new invocation instead, through `createCaller` or
  * `runtime.invoke`, waits behind its own transaction forever: inside an
  * action, call others with `ctx.invoke`.

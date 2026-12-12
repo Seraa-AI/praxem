@@ -400,6 +400,29 @@ export class ChangeSet {
     this.announce({ kind: 'collection', collection, removed: [ref] })
   }
 
+  /**
+   * Fold in changes another invocation reported, as if made here: a later one
+   * replaces an earlier one for the same record, as `updated` does.
+   *
+   * For an action with `transaction: false`, whose writes commit in many
+   * invocations, one per step or write, yet whose caller expects one account
+   * of what it changed.
+   */
+  absorb(changes: readonly Change[]): void {
+    for (const change of changes) {
+      if (change.kind === 'updated') this.updated(change.ref, change.data, change.version)
+      else if (change.kind === 'deleted') this.deleted(change.ref)
+      else if (change.kind === 'invalidated') {
+        this.resources.set(`${change.ref.type}:${change.ref.id}`, change)
+        this.announce(change)
+      } else if (!change.added && !change.removed) this.invalidated(change.collection)
+      else {
+        for (const entry of change.added ?? []) this.joined(change.collection, entry.ref)
+        for (const ref of change.removed ?? []) this.left(change.collection, ref)
+      }
+    }
+  }
+
   /** Everything the invocation touched, deduplicated by resource. */
   changes(): Change[] {
     const deltas = [...this.memberships].flatMap(([collection, delta]): Change[] => {
@@ -481,6 +504,68 @@ export function trackStores(
   }
 
   return tracked
+}
+
+/**
+ * Stores for an action that runs without a transaction (`transaction: false`):
+ * each write runs alone, in a transaction `write` opens for it, and reads go
+ * to `stores` as they are.
+ *
+ * A write and the projection intent it produces must still commit together,
+ * or a crash between them leaves a record nobody is told about. With no
+ * transaction around the body, the only boundary that can hold them is one
+ * per write, on a transactional outbox. `commit` opens it and runs the write
+ * it is given against tracked stores bound to it, recording what they changed
+ * before it commits.
+ *
+ * Only tracked writes are routed: an untracked store publishes nothing, so it
+ * has no intent to keep atomic and is passed through.
+ */
+export function writesAlone(
+  stores: StoreRecord,
+  commit: (write: (tracked: StoreRecord) => Promise<unknown>) => Promise<unknown>,
+): StoreRecord {
+  const routed: StoreRecord = {}
+  for (const [name, store] of Object.entries(stores)) {
+    const bound = boundStoreOf(store)
+    if (!bound) {
+      routed[name] = store
+      continue
+    }
+    const writeNames = new Set([
+      ...(['create', 'update', 'delete'] as const).filter((write) => bound.impl[write]),
+      ...(bound.writes?.names ?? []),
+    ])
+    routed[name] = new Proxy(store, {
+      get(target, property, receiver) {
+        if (typeof property !== 'string' || !writeNames.has(property)) {
+          return Reflect.get(target, property, receiver)
+        }
+        return (...args: unknown[]) =>
+          commit((tracked) => callWrite(tracked[name], name, property, args))
+      },
+    })
+  }
+  return routed
+}
+
+/**
+ * Make one write on the store opened for its transaction: `store[method](...args)`.
+ * Refused when that store lacks it, as one a factory builds differently per
+ * transaction might.
+ */
+async function callWrite(
+  store: object | undefined,
+  name: string,
+  method: string,
+  args: unknown[],
+): Promise<unknown> {
+  const fn: unknown = store && Reflect.get(store, method)
+  if (typeof fn !== 'function') {
+    throw new Error(`Store "${name}" has no write "${method}" in this transaction.`)
+  }
+  const result: unknown = await Reflect.apply(fn, store, args)
+  return result
 }
 
 function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup): ServedStore<any> {

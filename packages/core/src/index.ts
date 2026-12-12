@@ -148,6 +148,7 @@ export type {
   ContextProvider,
   ExecutionMeta,
   Invoke,
+  InvokeFromActionOptions,
   Principal,
   PrincipalResolver,
   ProvidedBy,

@@ -3,7 +3,8 @@
 Status: **items 1–5 are built.** This was written as one picture before any of it
 existed, so the shape could be judged first; it is now also the record of what
 shipped and where the implementation departed from the sketch. Item 6 — the
-invocation-oriented transaction — remains unbuilt.
+invocation-oriented transaction — is built as a per-action opt-out rather than
+a new default; see its departure below.
 
 Departures are marked inline. The two that matter: `jobs` became `runners`,
 plural and keyed by execution class; and the store/resource relationship is
@@ -324,7 +325,18 @@ Settled since this was written:
 | 3   | The job driver to `defineApp`       | built as `runners`, plural, keyed by execution class                                                           |
 | 4   | Roles                               | built — `start()` / `run()` / `work()`, and `praxem.role`                                                      |
 | 5   | The store/resource relationship     | built at the store, via `serves`                                                                               |
-| 6   | The invocation-oriented transaction | **not built** — decided, see below                                                                             |
+| 6   | The invocation-oriented transaction | **opt-out built** — `action({ transaction: false })`; the default is unchanged, see below                      |
+
+**Departure: an opt-out, not a new default.** What shipped is
+`action({ transaction: false })`: an action whose body holds no transaction,
+whose `ctx.invoke` calls commit on their own, whose store writes commit one at a
+time with their projection, and whose schedules are persisted at the call. The
+default stays one transaction per invocation, nested calls joining it, because
+for short actions that is what makes writes, jobs and projection intent atomic
+through a transactional outbox. A retry is made safe by explicit step keys
+(`ctx.invoke(..., { requestKey })`), not by a journal or replay: those, and any
+workflow engine, remain a separate design. The reasoning is in
+`docs/internals.md`, "An invocation is not a transaction".
 
 Item 6 is last for the reason given when this was written: it changes what the
 runtime promises rather than where a thing is declared, and it wants the

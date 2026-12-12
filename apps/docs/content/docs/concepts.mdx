@@ -268,7 +268,8 @@ await tools.can('notes.archive') // false where a guard allows only people
 ```
 
 Inside an action, use `ctx.invoke` instead. It runs in the action's own transaction and inherits its
-principal and surface.
+principal and surface. An action with `transaction: false` has no transaction to share, so each call
+it makes commits on its own: see [Long work](#long-work-an-action-without-a-transaction).
 
 Some actions exist only for server code to call: a route that stored an upload and registers it by
 the hash it computed, a job's step, a rebuild run at boot. Mark them `exposure: 'server'` and the
@@ -331,6 +332,72 @@ deep; one deeper is refused rather than running until memory runs out, and
 retried, and the server log gets `invoke.depth-exceeded` with the whole chain. An action can see
 what led to it in `ctx.trace.callers`. A tool a model calls through `ctx.tools()` starts a chain of
 its own, so a loop through a model is bounded by the model's turn limit, not this one.
+
+### Long work: an action without a transaction
+
+Every invocation is one transaction, nested calls included, so an action's writes commit or roll
+back together. That's right for work that only touches the database, and wrong for work that waits
+on a model, a provider or a person: a transaction held through a two-minute agent turn times out
+(Prisma's default is seconds), or holds a connection and its locks the whole time. And a run that
+records "started" so watchers see it, and "failed" when it fails, needs those writes to stay put.
+Inside one transaction, nobody sees "started" until the end, and "failed" rolls back with the
+error it records.
+
+`transaction: false` runs the body without one. Everything else about the action stays the same:
+guards, validation, the principal, the request key, tracing, `ctx.thread`.
+
+```ts
+turn: action({
+  transaction: false,
+  input: z.object({ runId: z.string() }),
+  execute: async ({ runId }, ctx) => {
+    await ctx.invoke(start, { runId }, { requestKey: `${runId}:start` })
+    try {
+      const answer = await model.answer(runId) // no transaction is open while this waits
+      await ctx.invoke(complete, { runId, answer }, { requestKey: `${runId}:complete` })
+    } catch (error) {
+      await ctx.invoke(fail, { runId })
+      throw error
+    }
+  },
+}),
+```
+
+- **Each `ctx.invoke` commits on its own**, as a top-level call with its own transaction, and is
+  delivered when it commits, so watchers see `start` while the model works. A child that fails can
+  be caught and the action carries on. A child that isn't caught fails the action, and the
+  children that already committed stay committed.
+- **Each `ctx.store` write commits alone**, together with the projection it produces, as it
+  returns.
+- **`ctx.schedule`, `ctx.unschedule` and `ctx.event.emit` are persisted at the call**, through the
+  outbox where there is one, and kept whatever the action does next. `ctx.tx` is `undefined`.
+- **It can't run inside a transaction.** Called with `ctx.invoke` from an action that has one, it is
+  refused: it would hold that transaction open for as long as it runs. Schedule it, set
+  `transaction: false` on the caller too, or invoke it from outside an action (a route, the client).
+  Not with `createCaller` from inside an action: that call waits behind the caller's own
+  transaction.
+
+A retried action runs its body again from the top. Nothing replays it or resumes where it stopped.
+What keeps a retry from doing a step twice is the step's `requestKey`: a call with a key that
+already committed returns its stored outcome rather than running again, and the same key with
+different input is refused. Derive the key from the work, like `${runId}:profile:${document.id}`,
+never from a counter. A retried model call can take another path, and a key that counts calls
+would then name a different step's work. A `requestKey` needs the call to commit on its own, so it
+is refused on a call that joins its caller's transaction. It also needs the runtime's idempotency
+store, which `createPraxem` gives you by default (a bare `createRuntime` without one ignores the
+key), and a read is never deduplicated.
+
+Keys stop Praxem from running a step twice. They don't stop a provider from acting twice: an email
+the provider accepted just before a crash is sent again by the retry. Pass the step's key on to
+the provider's own idempotency key where it has one. Inside a step called with a `requestKey`,
+`ctx.execution.idempotencyKey` is derived from that key and stable across retries; an action
+called without one has none. Where the provider has no idempotency key, record that the call is
+about to happen and reconcile afterwards.
+
+Likewise, a schedule from a `transaction: false` action is its own intent on each attempt. Give it
+a `key` if a retry must not queue it twice. An emit takes no key, so a retried action emits again.
+And the request key's fence doesn't cover the body: an attempt that lost its lease keeps writing
+and publishing its steps until it notices, so steps keyed by their work matter here too.
 
 ## Connecting a socket
 

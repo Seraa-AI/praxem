@@ -203,7 +203,7 @@ Atomicity across several writes is the application's decision, expressed in the 
 
 An Action that writes A, then writes B, then fails leaves A and B behind. The current design would have rolled both back — in the one configuration where its promise was true. Making the invocation the boundary trades an automatic rollback that mostly did not exist for an explicit compensation that always works.
 
-It also makes a nested invocation being its own atom correct rather than a leak. Today `ctx.invoke` does not propagate `tx`, so every nested Action opens an independent transaction; under a database-oriented boundary that quietly breaks the parent's atomicity, and under an invocation-oriented one it is simply what a nested invocation is.
+It also makes a nested invocation being its own atom correct rather than a leak. ~~Today `ctx.invoke` does not propagate `tx`~~ — since then nested calls join their caller's transaction by default. What shipped from this section is the opt-out: `action({ transaction: false })` holds no transaction, and each call it makes is its own atom (`praxem-api-shape.md`, item 6's departure).
 
 ## Jobs remain application-owned
 
