@@ -285,8 +285,8 @@ importers:
         specifier: ^2.1.8
         version: 2.1.9(@types/node@22.20.1)(happy-dom@20.14.6)(lightningcss@1.33.0)
       ws:
-        specifier: ^8.18.0
-        version: 8.21.3
+        specifier: ^8.23.0
+        version: 8.23.2
 
   examples/nest:
     dependencies:
@@ -358,8 +358,8 @@ importers:
         specifier: ^2.1.8
         version: 2.1.9(@types/node@22.20.1)(happy-dom@20.14.6)(lightningcss@1.33.0)
       ws:
-        specifier: ^8.18.0
-        version: 8.21.3
+        specifier: ^8.23.0
+        version: 8.23.2
 
   examples/shared:
     dependencies:
@@ -581,8 +581,8 @@ importers:
         specifier: ^2.1.8
         version: 2.1.9(@types/node@22.20.1)(happy-dom@20.14.6)(lightningcss@1.33.0)
       ws:
-        specifier: ^8.18.0
-        version: 8.21.3
+        specifier: ^8.23.0
+        version: 8.23.2
       zod:
         specifier: ^3.24.1
         version: 3.25.76
@@ -596,8 +596,8 @@ importers:
         specifier: workspace:*
         version: link:../protocol
       ws:
-        specifier: ^8.18.0
-        version: 8.21.3
+        specifier: ^8.23.0
+        version: 8.23.2
     devDependencies:
       '@praxem/client':
         specifier: workspace:*
@@ -769,8 +769,8 @@ importers:
         specifier: ^2.1.8
         version: 2.1.9(@types/node@22.20.1)(happy-dom@20.14.6)(lightningcss@1.33.0)
       ws:
-        specifier: ^8.18.0
-        version: 8.21.3
+        specifier: ^8.23.0
+        version: 8.23.2
       zod:
         specifier: ^3.24.1
         version: 3.25.76
@@ -803,8 +803,8 @@ importers:
         specifier: ^2.1.8
         version: 2.1.9(@types/node@22.20.1)(happy-dom@20.14.6)(lightningcss@1.33.0)
       ws:
-        specifier: ^8.18.0
-        version: 8.21.3
+        specifier: ^8.23.0
+        version: 8.23.2
       zod:
         specifier: ^3.24.1
         version: 3.25.76
@@ -5932,8 +5932,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@8.21.3:
-    resolution: {integrity: sha512-201TZ/kPWxoPr/OKWjquZR1SWKXcvxdH+e1xrx89b3YbmzLMFCLfnaG1HFIgWzJOEWZ7MvpK++odZufgYR50Rw==}
+  ws@8.23.2:
+    resolution: {integrity: sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -9281,7 +9281,7 @@ snapshots:
       buffer-image-size: 0.6.4
       entities: 7.0.1
       whatwg-mimetype: 3.0.0
-      ws: 8.21.3
+      ws: 8.23.2
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -11265,7 +11265,7 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@8.21.3: {}
+  ws@8.23.2: {}
 
   xmlbuilder2@4.0.3:
     dependencies:
