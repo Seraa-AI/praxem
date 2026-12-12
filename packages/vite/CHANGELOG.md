@@ -1,5 +1,19 @@
 # @praxem/vite
 
+## 0.6.0
+
+### Patch Changes
+
+- 9158709: `praxem({ praxem, onStart })` is generic in the app, so `onStart` is handed the runtime as typed as the one passed in, its runners included, and can pass it to code typed by that app.
+- Updated dependencies [eabe728]
+- Updated dependencies [de11a99]
+- Updated dependencies [4a40e2c]
+- Updated dependencies [9158709]
+- Updated dependencies [c15996d]
+- Updated dependencies [9ab2158]
+  - @praxem/core@0.6.0
+  - @praxem/node-ws@0.6.0
+
 ## 0.5.0
 
 ### Patch Changes

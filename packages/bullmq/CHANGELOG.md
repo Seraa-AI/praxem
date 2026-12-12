@@ -1,5 +1,33 @@
 # @praxem/bullmq
 
+## 0.6.0
+
+### Minor Changes
+
+- 8df3a75: `pause(queue?)` and `resume(queue?)` on the BullMQ runner stop and restart this process's workers, for every queue or one. `pause` resolves once the jobs they were running finish. It lives in the process rather than in Redis, so flushing Redis between tests doesn't clear it, and pausing before the runner consumes opens its workers paused. BullMQ's own `queue.pause()`, the flag in Redis every worker obeys, is unchanged.
+
+  Resuming one queue of a fully paused runner leaves the rest paused, before or after the runner starts. A queue named before start that the app doesn't have is refused when the runner starts.
+
+  Breaking: `BullmqRunner` has two new required members, so a hand-written implementation of it, such as a test double, needs `pause` and `resume`.
+
+### Patch Changes
+
+- eabe728: An action run as a job knows which attempt it is: `ctx.execution.attempt`, from 1. BullMQ passes `attemptsMade + 1`; a wait for a known while, or a redelivery after a stall, keeps the number. The inline runner, which doesn't retry, always passes 1. It's absent for work that isn't a job.
+
+  A runner hands it over as the third argument of the `run` it's given in `consume`, `run(job, jobId, { attempt })`. `runJobOptions(jobId, delivery)` turns that into what `runtime.runJob` takes, leaving the attempt out when the runner gave none. A worker of your own calls `runtime.runJob(job, runJobOptions(jobId, delivery))`. New exports: `runJobOptions`, and the types `RunJob` and `Delivery`.
+
+- c15996d: `runtime.scheduled(key, { runner? })` says where a keyed job stands: `'queued'`, `'running'`, or `undefined` once it finished, failed for good, was taken back, or never existed. A job committed to a transactional outbox but not yet dispatched already reads as `'queued'`, and one with a cancel waiting there as gone, unless it is already running: a cancel never takes back a running job. It's a reading, not a lock.
+
+  A runner reports with a new optional `state(key)`, also on `defineRunner`. The BullMQ runner has one: a repeating rule that stands is `'queued'`, an active job `'running'`. The inline runner has one too. `scheduled` names a runner without one rather than guessing. New exported types: `ScheduledState`, `ScheduledOptions`.
+
+- Updated dependencies [eabe728]
+- Updated dependencies [de11a99]
+- Updated dependencies [4a40e2c]
+- Updated dependencies [9158709]
+- Updated dependencies [c15996d]
+- Updated dependencies [9ab2158]
+  - @praxem/core@0.6.0
+
 ## 0.5.0
 
 ### Patch Changes
