@@ -103,14 +103,22 @@ export interface Outbox {
    * records commit or roll back with the action's writes.
    */
   append(records: OutboxRecord[], tx?: TransactionHandle): Promise<void>
-  pending(limit?: number): Promise<OutboxRecord[]>
+  /**
+   * What is waiting, oldest first. With `projectionsOnly`, only projections: a
+   * process without the lease reads past the jobs it may not hand over. An
+   * outbox that ignores it still works, but its projections can wait behind
+   * a batch of jobs for the holder.
+   */
+  pending(limit?: number, options?: { projectionsOnly?: boolean }): Promise<OutboxRecord[]>
   markDelivered(ids: string[]): Promise<void>
   /**
    * Take, or renew, the right to hand jobs and cancels to their runners, for
    * `ttlMs`; true while `holder` has it. One holder at a time keeps them in
    * the order they were recorded: two processes delivering the same records
-   * could hand over a cancel late, after the job armed behind it. Absent on an
-   * outbox only one process reads (memory), which needs none.
+   * could hand over a cancel late, after the job armed behind it. Needed by a
+   * transactional outbox more than one process drains; absent where only one
+   * process reads (memory), or where jobs never reach the outbox (one that is
+   * not transactional).
    */
   lease?(holder: string, ttlMs: number): Promise<boolean>
   /** Give the lease up, so another process need not wait out its TTL. */
@@ -204,12 +212,13 @@ export function createMemoryOutbox(): Outbox {
     async append(next) {
       for (const record of next) records.set(record.id, record)
     },
-    async pending(limit) {
+    async pending(limit, { projectionsOnly = false } = {}) {
       // Stops at the limit. Copying every record to return the first hundred
       // made each pass cost the whole backlog, and draining it quadratic.
       const found: OutboxRecord[] = []
       for (const record of records.values()) {
         if (limit !== undefined && found.length >= limit) break
+        if (projectionsOnly && (isJobRecord(record) || isCancelRecord(record))) continue
         found.push(record)
       }
       return found
@@ -221,7 +230,7 @@ export function createMemoryOutbox(): Outbox {
 }
 
 /** How long the outbox delivery lease lasts without renewal. */
-export const DELIVERY_LEASE_MS = 30_000
+const DELIVERY_LEASE_MS = 30_000
 
 export interface ProjectionWorkerOptions {
   outbox: Outbox
@@ -235,7 +244,10 @@ export interface ProjectionWorkerOptions {
   enqueue?: (record: JobRecord) => Promise<unknown>
   /** Hand a cancel record to its runner. Without it a cancel record stays pending, as a job does. */
   cancel?: (record: CancelRecord) => Promise<unknown>
-  /** Who this worker is, to the outbox's lease. Defaults to a random id. */
+  /**
+   * Who this worker is, to the outbox's lease: unique to it, or two workers
+   * would both renew one lease. Defaults to a random id.
+   */
   holder?: string
   /**
    * How long the lease lasts without renewal. A pass renews it once a third
@@ -275,20 +287,22 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
   const { outbox, backplane, batchSize = 100, leaseMs = DELIVERY_LEASE_MS } = options
   const onError = options.onError ?? ((error) => console.error('[praxem:projection]', error))
   const holder = options.holder ?? `deliverer_${globalThis.crypto.randomUUID()}`
-  // When this worker last took or renewed the lease; undefined while it has none.
-  let leasedAt: number | undefined
+  // The last answer from the lease, and when it was asked, on a clock that
+  // never steps back. Trusted for a third of the lease, held or refused.
+  let lease: { held: boolean; askedAt: number } | undefined
 
-  const holdsLease = async (): Promise<boolean> => {
+  const holdLease = async (): Promise<boolean> => {
     if (!outbox.lease) return true
-    const now = Date.now()
-    if (leasedAt !== undefined && now - leasedAt < leaseMs / 3) return true
+    const now = performance.now()
+    if (lease && now - lease.askedAt < leaseMs / 3) return lease.held
     try {
-      leasedAt = (await outbox.lease(holder, leaseMs)) ? now : undefined
+      lease = { held: await outbox.lease(holder, leaseMs), askedAt: now }
     } catch (error) {
-      leasedAt = undefined
+      lease = undefined
       onError(error)
+      return false
     }
-    return leasedAt !== undefined
+    return lease.held
   }
 
   let timer: ReturnType<typeof setInterval> | undefined
@@ -296,9 +310,15 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
   let stopped = false
 
   const pass = async (): Promise<number> => {
+    // Jobs and cancels go only from the lease's holder. Any process publishes
+    // projections, so one without the lease reads only those, past the jobs.
+    let handsOverJobs = outbox.lease ? await holdLease() : true
     let records: OutboxRecord[]
     try {
-      records = await outbox.pending(batchSize)
+      records = await outbox.pending(
+        batchSize,
+        handsOverJobs ? undefined : { projectionsOnly: true },
+      )
     } catch (error) {
       // Nothing was read, so nothing is lost; the next pass reads again.
       onError(error)
@@ -306,9 +326,6 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
     }
 
     const delivered: string[] = []
-    // Jobs and cancels go only from the lease's holder; another process's pass
-    // leaves them for it and publishes the projections, which any may send.
-    let handsOverJobs = true
     // A job or cancel that fails holds back what follows it on the same runner
     // and key until the next pass: delivered past it, a job armed to replace
     // another reaches the queue before the cancel that makes way for it.
@@ -320,8 +337,9 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
           ? queueSlot(record.runner, record.key)
           : undefined
       if (slot !== undefined && failed.has(slot)) continue
+      // Renewed as the pass goes; refused, it hands over nothing more.
       if (slot !== undefined) {
-        handsOverJobs &&= await holdsLease()
+        handsOverJobs &&= await holdLease()
         if (!handsOverJobs) continue
       }
       try {
@@ -412,8 +430,8 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
       if (timer) clearInterval(timer)
       timer = undefined
       await running
-      if (leasedAt === undefined || !outbox.release) return
-      leasedAt = undefined
+      if (!lease?.held || !outbox.release) return
+      lease = undefined
       await outbox.release(holder).catch((error: unknown) => onError(error))
     },
   }
@@ -453,7 +471,7 @@ export function createMemoryTransactionalOutbox(): {
       if (held) held.push(...records)
       else await committed.append(records)
     },
-    pending: (limit) => committed.pending(limit),
+    pending: (limit, options) => committed.pending(limit, options),
     markDelivered: (ids) => committed.markDelivered(ids),
   }
   return { outbox, transactions }

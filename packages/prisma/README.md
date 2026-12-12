@@ -62,7 +62,8 @@ store: () => ({ principal, tx }) => ({
 `ctx.schedule(...)` and every projection are written in the same Postgres transaction as the
 action's rows. A rollback takes them with it; a commit cannot happen without them. After the
 commit, the dispatcher hands each job to its runner under the key it was scheduled with, and deletes
-the row. A crash before that is recovered by the next process to drain; a crash after the enqueue
+the row. A crash before that is recovered by the next process to drain: projections at once, jobs
+and cancels once the crashed process's delivery lease lapses (30 s). A crash after the enqueue
 and before the delete enqueues again under the same key, which BullMQ's `jobId` and Temporal's
 `workflowId` make one job.
 

@@ -14,11 +14,12 @@ import type { IoRedis } from './client'
  * store. Keeping them would make this a log nobody reads that grows forever.
  *
  * What this is not: a queue with visibility timeouts. Two processes draining
- * concurrently may both deliver a projection, and that is safe — resource
+ * concurrently may both deliver a record, and that is safe — resource
  * projections carry versions and thread events carry cursors, so a client
- * already refuses what it has seen. Jobs and cancels are another matter: a
- * cancel handed over late can take back the job armed behind it, so they go
- * only from the holder of one lease, a key that expires unless renewed.
+ * already refuses what it has seen. Adding leases here would buy exactly-once
+ * delivery to a client that does not need it. Nor do jobs and cancels need
+ * one here: they never reach this outbox, which cannot join a transaction, so
+ * the process that committed queues them itself.
  */
 
 export interface RedisOutboxOptions {
@@ -49,24 +50,9 @@ const PENDING = `
   return out
 `
 
-/** Take the lease when it is free or lapsed, or renew it for its holder. */
-const LEASE = `
-  local current = redis.call('GET', KEYS[1])
-  if current and current ~= ARGV[1] then return 0 end
-  redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
-  return 1
-`
-
-/** Give the lease up, only if this holder still has it. */
-const RELEASE = `
-  if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('DEL', KEYS[1]) end
-  return 1
-`
-
 export function createRedisOutbox(client: IoRedis, options: RedisOutboxOptions): Outbox {
   const index = options.key('outbox')
   const records = options.key('outbox', 'records')
-  const lease = options.key('outbox', 'lease')
 
   return {
     async append(next) {
@@ -102,14 +88,6 @@ export function createRedisOutbox(client: IoRedis, options: RedisOutboxOptions):
         .zrem(index, ...ids)
         .hdel(records, ...ids)
         .exec()
-    },
-
-    async lease(holder, ttlMs) {
-      return (await client.eval(LEASE, 1, lease, holder, String(ttlMs))) === 1
-    },
-
-    async release(holder) {
-      await client.eval(RELEASE, 1, lease, holder)
     },
   }
 }

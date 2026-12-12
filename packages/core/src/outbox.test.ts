@@ -244,12 +244,14 @@ describe('the delivery lease', () => {
     const outbox = sharedOutbox([job('j1', 'k')])
     const calls: string[] = []
     const holder = deliverer(outbox, 'a', calls)
-    const other = deliverer(outbox, 'b', calls)
+    const other = deliverer(outbox, 'b', calls, { leaseMs: 3 })
 
     await holder.drain()
     await outbox.append([job('j2', 'k2')])
     await other.drain()
     await holder.stop()
+    // A refusal is trusted for a third of the lease before it is asked again.
+    await new Promise((resolve) => setTimeout(resolve, 5))
     await other.drain()
 
     expect(calls).toEqual(['a enqueue j1', 'b enqueue j2'])
@@ -296,5 +298,24 @@ describe('the delivery lease', () => {
     expect(calls).toEqual(['publish'])
     expect(errors).toHaveLength(1)
     expect((await outbox.pending()).map((entry) => entry.id)).toEqual(['j1'])
+  })
+
+  it('publishes projections queued behind a batch of jobs it may not hand over', async () => {
+    const jobs = Array.from({ length: 5 }, (_, i) => job(`j${i}`, `k${i}`))
+    const outbox = sharedOutbox([...jobs, record('p1')])
+    const calls: string[] = []
+    await outbox.lease?.('a', 30_000)
+    const other = createProjectionWorker({
+      outbox,
+      backplane: { ...createMemoryBackplane(), publish: async () => void calls.push('publish') },
+      holder: 'b',
+      batchSize: 5,
+      enqueue: async (record) => void calls.push(`enqueue ${record.id}`),
+      onError: () => {},
+    })
+
+    await other.drain()
+
+    expect(calls).toEqual(['publish'])
   })
 })

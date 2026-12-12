@@ -49,6 +49,7 @@ export interface PraxemOutboxDelegate {
     skipDuplicates?: boolean
   }): PromiseLike<unknown>
   findMany(args: {
+    where?: { kind: string }
     orderBy: { seq: 'asc' }
     take: number
   }): PromiseLike<Array<{ payload: unknown }>>
@@ -104,10 +105,11 @@ export function prismaTransactions(
  * An outbox in your database, written in the invocation's transaction.
  *
  * Pass it as `storage.outbox` with `prismaTransactions` as
- * `storage.transactions`. A projection or a scheduled job then exists if and
- * only if the action's writes committed, and the dispatcher delivers it
- * afterwards: a projection to the backplane, a job to its runner under the
- * key it was scheduled with.
+ * `storage.transactions`. A projection, a scheduled job or a cancel then
+ * exists if and only if the action's writes committed, and the dispatcher
+ * delivers it afterwards: a projection to the backplane from any process, a
+ * job or cancel to its runner from the process holding the lease row, in the
+ * order they were recorded.
  */
 export function prismaOutbox(prisma: PrismaOutboxClient): Outbox {
   return {
@@ -129,8 +131,12 @@ export function prismaOutbox(prisma: PrismaOutboxClient): Outbox {
       })
     },
 
-    async pending(limit = 100) {
-      const rows = await prisma.praxemOutbox.findMany({ orderBy: { seq: 'asc' }, take: limit })
+    async pending(limit = 100, { projectionsOnly = false } = {}) {
+      const rows = await prisma.praxemOutbox.findMany({
+        ...(projectionsOnly ? { where: { kind: 'projection' } } : {}),
+        orderBy: { seq: 'asc' },
+        take: limit,
+      })
       // Checked, not cast: a row another version wrote, or a damaged one, is
       // skipped rather than handed to the dispatcher.
       return rows.flatMap((row) => {

@@ -291,6 +291,34 @@ describe('prismaOutbox, in Postgres', () => {
 // Bug class: two processes both believing they hold delivery, so a cancel one
 // hands over late takes back a job the other queued behind it.
 describe('prismaOutbox delivery lease, in Postgres', () => {
+  it('reads projections past the jobs, for a process without the lease', async () => {
+    const outbox = prismaOutbox(prisma)
+    const createdAt = new Date().toISOString()
+    await outbox.append([
+      {
+        kind: 'job',
+        id: 'job:k',
+        runner: 'background',
+        job: { actionId: 'approvals.remediate', principal },
+        options: { key: 'k' },
+        invocationId: 'inv_1',
+        createdAt,
+      },
+      {
+        kind: 'projection',
+        id: 'p1',
+        topic: 'resource/note/n1',
+        frame: { t: 'resource.invalidated', resource: { type: 'note', id: 'n1' } },
+        invocationId: 'inv_1',
+        createdAt,
+      },
+    ])
+
+    const read = await outbox.pending(1, { projectionsOnly: true })
+
+    expect(read.map((record) => record.id)).toEqual(['p1'])
+  })
+
   it('is held by one process at a time, renewed by its holder', async () => {
     const outbox = prismaOutbox(prisma)
 

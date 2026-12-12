@@ -152,7 +152,8 @@ execute: async ({ rows }, ctx) => {
 
 After the commit the dispatcher publishes each projection, hands each job to its runner under the
 key it was scheduled with, and deletes the row. A crash before that is picked up by the next process
-to drain; a crash between the enqueue and the delete enqueues again under the same key, which the
+to drain: projections at once, jobs and cancels once the crashed process's delivery lease lapses
+(30 s). A crash between the enqueue and the delete enqueues again under the same key, which the
 runner's job id makes one job.
 
 <Callout type="warn">
