@@ -269,20 +269,25 @@ export function bullmq(options: BullmqOptions): BullmqRunner {
 
   // Kept for `queue(name)`, which is read outside any runner method.
   let started: Opened | undefined
-  // What this process holds paused, by queue, and every queue before the app
-  // says which exist. Read when workers open, so a pause can come first.
-  const paused = new Set<string>()
-  let pausedAll = false
-  const isPaused = (name: string) => pausedAll || paused.has(name)
+  // What this process holds paused: with `all`, every queue but those in
+  // `except`; without, the queues in `only`. Exceptions by name rather than a
+  // list of every queue, so it holds before the app says which queues exist.
+  // Read when workers open, so a pause can come before the runner consumes.
+  let all = false
+  const only = new Set<string>()
+  const except = new Set<string>()
+  const isPaused = (name: string) => (all ? !except.has(name) : only.has(name))
   /** This process's workers, by queue, and whether each has begun taking jobs. */
-  const working = new Map<string, { worker: Worker<unknown, unknown>; running: boolean }>()
-  const queueNames = (): string[] => [...(started?.queues.keys() ?? [])]
+  const working = new Map<string, { worker: Worker<unknown, unknown>; begun: boolean }>()
+  const unknownQueue = (method: string, name: string, known: Iterable<string>) =>
+    new Error(
+      `bullmq().${method}("${name}"): no such queue. This app has ${[...known].join(', ')}.`,
+    )
+  // Before the runner starts no queue is known; a name given then is checked
+  // when it does, in `start`.
   const checkQueue = (method: string, name: string) => {
-    if (started && !started.queues.has(name)) {
-      throw new Error(
-        `bullmq().${method}("${name}"): no such queue. This app has ${queueNames().join(', ')}.`,
-      )
-    }
+    if (started && !started.queues.has(name))
+      throw unknownQueue(method, name, started.queues.keys())
   }
   const lastUnreachable = new Map<string, number>()
   /**
@@ -315,6 +320,11 @@ export function bullmq(options: BullmqOptions): BullmqRunner {
     // their queues, so which queues exist is known only once they are installed.
     start: ({ runtime, log }) => {
       const plan = planFrom(runtime.app, checked)
+      // A queue named to `pause` or `resume` before the queues were known,
+      // checked before anything is opened that a refusal would leave open.
+      for (const name of [...only, ...except]) {
+        if (!plan.queues.has(name)) throw unknownQueue('pause', name, plan.queues.keys())
+      }
       const opened = new Map<string, Queue<unknown, unknown>>()
       for (const [name, { settings }] of plan.queues) {
         const producer = new Queue(name, { ...base, defaultJobOptions: jobDefaults(settings) })
@@ -379,6 +389,7 @@ export function bullmq(options: BullmqOptions): BullmqRunner {
         if (!planned) return []
         const { settings, handlers, on } = planned
         const context: QueueContext = { runtime, queue: name, log }
+        const begins = !isPaused(name)
         const notify = (event: keyof QueueEvents, call: (hooks: QueueEvents) => unknown) =>
           Promise.all(on.map((hooks) => safely(log, name, event, () => call(hooks))))
 
@@ -395,10 +406,10 @@ export function bullmq(options: BullmqOptions): BullmqRunner {
             concurrency: settings.concurrency ?? 1,
             ...spreadIf('limiter', settings.limiter),
             // Paused before it opened: it waits for `resume` to take a job.
-            autorun: !isPaused(name),
+            autorun: begins,
           },
         )
-        working.set(name, { worker, running: !isPaused(name) })
+        working.set(name, { worker, begun: begins })
         worker.on('error', (error) => report(log, name, 'worker', error))
         worker.on('completed', (job) => {
           void notify('completed', (hooks) => hooks.completed?.({ ...context, job }))
@@ -487,16 +498,17 @@ export function bullmq(options: BullmqOptions): BullmqRunner {
     },
   })
 
-  /** Start, or carry on, one queue's worker in this process. */
-  const run = (name: string) => {
+  /** Start one queue's worker in this process, or let a paused one carry on. */
+  const startOrResume = (name: string) => {
     const held = working.get(name)
     if (!held) return
-    if (held.running) {
+    if (held.begun) {
       held.worker.resume()
       return
     }
-    held.running = true
-    // Settles when the worker closes; a failure to run is the worker's error.
+    held.begun = true
+    // Settles when the worker first pauses or closes; after a pause, BullMQ's
+    // `resume` restarts its loop itself. So this sees a failure to begin.
     held.worker.run().catch((error: unknown) => {
       if (started && error instanceof Error) report(started.log, name, 'worker', error)
     })
@@ -504,31 +516,37 @@ export function bullmq(options: BullmqOptions): BullmqRunner {
 
   return Object.assign(runner, {
     pause: async (name?: string): Promise<void> => {
-      if (name !== undefined) checkQueue('pause', name)
-      const names = name !== undefined ? [name] : queueNames()
-      if (name === undefined) pausedAll = true
-      for (const each of names) paused.add(each)
+      if (name === undefined) {
+        all = true
+        only.clear()
+        except.clear()
+      } else {
+        checkQueue('pause', name)
+        if (all) except.delete(name)
+        else only.add(name)
+      }
+      const names = name === undefined ? [...working.keys()] : [name]
       await Promise.all(
         names.map(async (each) => {
           const held = working.get(each)
           // Not yet taking jobs: there is nothing to stop.
-          if (held?.running) await held.worker.pause()
+          if (held?.begun) await held.worker.pause()
         }),
       )
     },
     resume: async (name?: string): Promise<void> => {
-      if (name !== undefined) checkQueue('resume', name)
       if (name === undefined) {
-        pausedAll = false
-        paused.clear()
+        all = false
+        only.clear()
+        except.clear()
       } else {
+        checkQueue('resume', name)
         // Every queue paused at once, one resumed: the rest stay paused.
-        if (pausedAll) for (const each of queueNames()) paused.add(each)
-        pausedAll = false
-        paused.delete(name)
+        if (all) except.add(name)
+        else only.delete(name)
       }
-      for (const each of name !== undefined ? [name] : [...working.keys()]) {
-        if (!isPaused(each)) run(each)
+      for (const each of name === undefined ? [...working.keys()] : [name]) {
+        if (!isPaused(each)) startOrResume(each)
       }
     },
     queue: (name: string): Queue<unknown, unknown> => {

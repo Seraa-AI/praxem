@@ -20,7 +20,7 @@ import { jobIdOf } from './keys'
 import { queues, type JobFailure } from './queues'
 import type { BullmqOptions } from './plan'
 import type { BullmqJobOptions } from './queues'
-import { bullmq, connectionFromUrl } from './runner'
+import { bullmq, connectionFromUrl, type BullmqRunner } from './runner'
 
 // What an app declares to offer BullMQ's own options at its schedule calls.
 declare module '@praxem/core' {
@@ -49,7 +49,12 @@ async function waitFor(check: () => Promise<boolean>, timeoutMs = 5_000): Promis
  * A runtime on a real BullMQ, under a prefix of its own so tests never see
  * each other's jobs, and a way to look at each queue as BullMQ holds it.
  */
-async function boot(plugins: readonly AnyPlugin[], options: Partial<BullmqOptions> = {}) {
+async function boot(
+  plugins: readonly AnyPlugin[],
+  options: Partial<BullmqOptions> = {},
+  /** Runs before the runner starts, as a harness pausing ahead of the app does. */
+  beforeStart?: (runner: BullmqRunner) => Promise<void>,
+) {
   const prefix = `praxem-test-${randomUUID()}`
   const runner = bullmq({ connection: url, prefix, ...options })
   const runtime = createRuntime({
@@ -62,6 +67,7 @@ async function boot(plugins: readonly AnyPlugin[], options: Partial<BullmqOption
     log: silentSink,
   })
   const context = { runtime, log: runtime.log, signal: new AbortController().signal }
+  await beforeStart?.(runner)
   await runner.onStart?.(context)
 
   const inspected = new Map<string, Queue>()
@@ -741,6 +747,30 @@ describe('bullmq runner pause and resume', () => {
 
     await runner.resume()
     await waitFor(async () => ran.length === 1)
+  })
+
+  it('resumes one queue of an all-paused runner, the rest held, before it starts', async () => {
+    const ran: string[] = []
+    // Both before the runner knows which queues exist.
+    const { runtime, consume } = await boot(plugins(ran), {}, async (runner) => {
+      await runner.pause()
+      await runner.resume('email')
+    })
+    await consume()
+
+    await runtime.schedule('mail.send', { to: 'ana' }, { key: 'mail' }, { principal })
+    await runtime.schedule('todos.run', undefined, { key: 'todo' }, { principal })
+    await waitFor(async () => ran.includes('send:ana'))
+    await settle()
+    expect(ran).toEqual(['send:ana'])
+  })
+
+  it('refuses at start a queue named before it, misspelt', async () => {
+    await expect(
+      boot(plugins([]), {}, async (runner) => {
+        await runner.pause('emails')
+      }),
+    ).rejects.toThrow(/bullmq\(\)\.pause\("emails"\): no such queue\. This app has/)
   })
 
   it('names the queues it has when asked to pause one it does not', async () => {

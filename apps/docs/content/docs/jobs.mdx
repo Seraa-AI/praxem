@@ -263,11 +263,13 @@ const counts = await praxem.runners.background.queue('email').getJobCounts()
 `pause('email')`. `pause` resolves once the jobs they were running finish. It lives in the process,
 not in Redis: BullMQ's own `queue.pause()` is a flag every worker everywhere obeys, which flushing
 Redis clears. So a test harness can pause before the app starts consuming (its workers then open
-paused), flush Redis between tests, and resume the queue a test is about:
+paused), flush Redis between tests, and resume the queue a test is about. Resuming one queue of a
+fully paused runner leaves the rest paused, before or after it starts, and a queue named before
+start that the app doesn't have is refused when it starts:
 
 ```ts
 await background.pause()
-await praxem.start()
+await praxem.startCombined() // serves and consumes; `start()` consumes nothing
 // in a test about the email worker:
 await background.resume('email')
 ```
