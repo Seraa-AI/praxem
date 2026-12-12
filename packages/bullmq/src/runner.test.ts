@@ -11,6 +11,8 @@ import {
   defineApp,
   definePlugin,
   silentSink,
+  defineEvent,
+  subscribe,
   type AnyPlugin,
   type JobConsumer,
 } from '@praxem/core'
@@ -646,4 +648,45 @@ describe('bullmq without Redis', () => {
     // And it stops: BullMQ's own close would wait on Redis for ever.
     expect(events).toContain('runner.close-abandoned')
   }, 15_000)
+})
+
+// Bug class: an event's reaction refused by BullMQ for the shape of the key
+// Praxem gives it, or sent to a queue other than the one its action names.
+describe('bullmq and events', () => {
+  it('queues an event’s reactions on their actions’ queues, and runs them', async () => {
+    const ran: string[] = []
+    const completed = defineEvent({ payload: z.object({ to: z.string() }) })
+    const todos = definePlugin({
+      id: 'todos',
+      events: { completed },
+      actions: (action) => ({
+        finish: action({
+          input: z.object({ to: z.string() }),
+          execute: async ({ to }, ctx) => {
+            await ctx.event.emit(completed, { to })
+          },
+        }),
+      }),
+    })
+    const mail = definePlugin({
+      id: 'mail',
+      extensions: [queues({ queues: { email: {} }, default: 'email' })],
+      actions: (action) => ({
+        notify: action({
+          input: z.object({ to: z.string() }),
+          execute: ({ to }) => void ran.push(to),
+        }),
+      }),
+      on: (plugin) => [subscribe(completed, plugin.actions.notify)],
+    })
+    const { runtime, inspect, consume } = await boot([todos, mail])
+
+    // A request key, so the reaction's key is `<request>:event:1:mail.notify`.
+    await runtime.invoke('todos.finish', { to: 'ana' }, { principal, requestKey: 'req-1' })
+
+    expect((await inspect('email').getJobCounts('waiting')).waiting).toBe(1)
+    await consume()
+    await waitFor(async () => ran.length === 1)
+    expect(ran).toEqual(['ana'])
+  })
 })
