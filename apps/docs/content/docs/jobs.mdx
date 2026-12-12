@@ -116,6 +116,17 @@ error, so cancelling twice, or after the job ran, is the same as once. A running
 back. A runner takes work back with an optional `cancel(key)`; `unschedule` and `replace` refuse
 when the runner has none, rather than reporting a cancel that did nothing.
 
+`runtime.scheduled(key)` says where a keyed job stands: `'queued'` (waiting, delayed, or a
+repeating rule that still stands), `'running'`, or `undefined` once it finished, failed for good,
+was taken back, or never existed. A job an action recorded in a transactional outbox, committed but
+not yet handed to its runner, already reads as `'queued'`, and one with a cancel waiting there as
+gone. It's a reading, not a lock: to keep one job per intent, schedule under its key. A runner says
+what it holds with an optional `state(key)`; `scheduled` names the runner when it has none.
+
+```ts
+const live = (await praxem.runtime.scheduled(`generation:${dossierId}`)) !== undefined
+```
+
 A key is the runner's job id, so a runner whose queue restricts ids encodes it. `@praxem/bullmq`
 does ([how](#how-jobs-are-handled)); a driver of your own on BullMQ needs to do the same.
 

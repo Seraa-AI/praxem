@@ -806,3 +806,51 @@ describe('bullmq runner pause and resume', () => {
     )
   })
 })
+
+// Bug class: "is this generation still live?" answered from a job that
+// finished, or a repeating rule read as absent between its runs.
+describe('bullmq runner state', () => {
+  it('says whether a keyed job is queued, running, or gone', async () => {
+    let release: () => void = () => {}
+    const released = new Promise<void>((resolve) => (release = resolve))
+    let started = false
+    const slow = definePlugin({
+      id: 'slow',
+      actions: (action) => ({
+        build: action({
+          execute: async () => {
+            started = true
+            await released
+          },
+        }),
+      }),
+    })
+    const { runtime, consume } = await boot([slow])
+
+    expect(await runtime.scheduled('build')).toBeUndefined()
+    await runtime.schedule('slow.build', undefined, { key: 'build' }, { principal })
+    expect(await runtime.scheduled('build')).toBe('queued')
+
+    await consume()
+    await waitFor(async () => started)
+    expect(await runtime.scheduled('build')).toBe('running')
+
+    release()
+    await waitFor(async () => (await runtime.scheduled('build')) === undefined)
+  })
+
+  it('counts a repeating job as queued while its rule stands', async () => {
+    const { runtime } = await boot(plugins([]))
+
+    await runtime.schedule(
+      'todos.run',
+      undefined,
+      { key: 'nightly', runner: 'background', repeat: { every: 60_000 } },
+      { principal },
+    )
+    expect(await runtime.scheduled('nightly')).toBe('queued')
+
+    await runtime.unschedule('nightly')
+    expect(await runtime.scheduled('nightly')).toBeUndefined()
+  })
+})

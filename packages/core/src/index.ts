@@ -300,6 +300,7 @@ export type {
   Runner,
   RunnerDefinition,
   RunJob,
+  ScheduledState,
   Schedule,
   Unschedule,
   UnscheduleOptions,
