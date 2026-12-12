@@ -1,5 +1,11 @@
 # @praxem/prisma
 
+## 0.6.1
+
+### Patch Changes
+
+- @praxem/core@0.6.1
+
 ## 0.6.0
 
 ### Patch Changes

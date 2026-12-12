@@ -1,5 +1,13 @@
 # @praxem/vite
 
+## 0.6.1
+
+### Patch Changes
+
+- Updated dependencies [d87c9fd]
+  - @praxem/node-ws@0.6.1
+  - @praxem/core@0.6.1
+
 ## 0.6.0
 
 ### Patch Changes

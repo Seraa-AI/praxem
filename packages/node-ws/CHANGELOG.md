@@ -1,5 +1,13 @@
 # @praxem/node-ws
 
+## 0.6.1
+
+### Patch Changes
+
+- d87c9fd: `ws` is required at `^8.23.0`, so an app can no longer resolve a version affected by GHSA-37g9-w4hg-h9qr, where a client flooding pings could exhaust the server's memory with queued pongs. If your lockfile pins an older `ws` 8.x, updating `@praxem/node-ws` brings it up to the fixed version.
+  - @praxem/core@0.6.1
+  - @praxem/protocol@0.6.1
+
 ## 0.6.0
 
 ### Patch Changes
