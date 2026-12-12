@@ -1,6 +1,7 @@
 import type { Action, ActionInputOf, ActionRef, NoInput, RefInputOf } from './action'
 import type { Principal, TraceMeta } from './context'
 import type { Surface } from './guard'
+import { spreadIf } from './optional'
 import { unrefIfPossible } from './timers'
 import { defineService } from './service'
 import type { ServiceKind } from './service'
@@ -256,11 +257,25 @@ export interface Runner extends LifecycleHooks {
  */
 export type RunJob = (job: Job, jobId: string, delivery?: Delivery) => Promise<void>
 
+/**
+ * What `runtime.runJob` takes, from what a runner hands its `run`: the job id,
+ * and the attempt when the runner counts one, left out when it doesn't.
+ *
+ * ```ts
+ * runner.consume?.((job, jobId, delivery) => runtime.runJob(job, runJobOptions(jobId, delivery)))
+ * ```
+ */
+export function runJobOptions(jobId: string, delivery?: Delivery): { jobId: string } & Delivery {
+  return { jobId, ...spreadIf('attempt', delivery?.attempt) }
+}
+
 /** What a runner knows about one delivery of a job. */
 export interface Delivery {
   /**
-   * Which delivery this is, from 1, as the runner counts them: BullMQ's
-   * `attemptsMade + 1`. Reaches the action as `ctx.execution.attempt`.
+   * Which attempt this is, from 1, as the runner counts them: BullMQ's
+   * `attemptsMade + 1`. A deferral, or a redelivery after a stall, keeps the
+   * number. Reaches the action as `ctx.execution.attempt`. Absent when the
+   * runner doesn't count; `runJobOptions` keeps it absent.
    */
   attempt?: number
 }

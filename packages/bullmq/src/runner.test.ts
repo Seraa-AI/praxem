@@ -12,6 +12,7 @@ import {
   definePlugin,
   silentSink,
   defineEvent,
+  runJobOptions,
   subscribe,
   type AnyPlugin,
   type JobConsumer,
@@ -93,10 +94,7 @@ async function boot(
     inspect,
     consume: async () => {
       consumer = await runner.consume?.(async (job, jobId, delivery) => {
-        await runtime.runJob(job, {
-          jobId,
-          ...(delivery?.attempt ? { attempt: delivery.attempt } : {}),
-        })
+        await runtime.runJob(job, runJobOptions(jobId, delivery))
       })
     },
   }

@@ -4,7 +4,7 @@ import type { App } from './plugin'
 import { silentSink } from './logger'
 import { createPraxem, memoryStorage } from './praxem'
 import type { Praxem } from './praxem'
-import { defineRunner, inlineRunner } from './jobs'
+import { defineRunner, inlineRunner, runJobOptions } from './jobs'
 import type { Job, RunJob, Runner } from './jobs'
 import { defineService } from './service'
 
@@ -618,7 +618,7 @@ describe('ctx.execution.attempt', () => {
   it('reaches the action from a runner consumed by the process', async () => {
     const seen: Array<number | undefined> = []
     let deliver: RunJob | undefined
-    const counting: Runner = {
+    const capturing: Runner = {
       enqueue: async (_job, options) => options.key ?? 'unkeyed',
       consume: (run) => {
         deliver = run
@@ -635,7 +635,7 @@ describe('ctx.execution.attempt', () => {
             }),
           }),
         ],
-        runners: { background: counting },
+        runners: { background: capturing },
       }),
     )
     const running = praxem.run({ signals: [], signal: new AbortController().signal })
@@ -646,5 +646,40 @@ describe('ctx.execution.attempt', () => {
     expect(seen).toEqual([2])
     await praxem.close()
     await running
+  })
+
+  it('is 1 for a job the inline runner delivers, which never retries', async () => {
+    const seen: Array<number | undefined> = []
+    const praxem = runtimeFor(
+      defineApp({
+        plugins: [
+          definePlugin({
+            id: 'notes',
+            actions: (action) => ({
+              touch: action({ execute: (_input, ctx) => void seen.push(ctx.execution.attempt) }),
+            }),
+          }),
+        ],
+        runners: { background: inlineRunner() },
+      }),
+    )
+    const running = praxem.run({ signals: [], signal: new AbortController().signal })
+    while (!praxem.running) await new Promise((resolve) => setTimeout(resolve, 1))
+
+    await praxem.runtime.schedule('notes.touch', undefined, { key: 'once' }, { principal })
+    while (seen.length === 0) await new Promise((resolve) => setTimeout(resolve, 1))
+
+    expect(seen).toEqual([1])
+    await praxem.close()
+    await running
+  })
+})
+
+describe('runJobOptions', () => {
+  it('passes the attempt on when the runner counts one, and leaves it out when not', () => {
+    expect(runJobOptions('j', { attempt: 2 })).toEqual({ jobId: 'j', attempt: 2 })
+    // Absent, not `attempt: undefined`: the action reads no attempt at all.
+    expect(Object.keys(runJobOptions('j'))).toEqual(['jobId'])
+    expect(Object.keys(runJobOptions('j', {}))).toEqual(['jobId'])
   })
 })

@@ -72,19 +72,21 @@ export interface TraceMeta {
  * value an application may pass to an external system's idempotency API.
  * `attemptId` names one Praxem-owned claim and changes when another process takes
  * over; it is useful for diagnostics, never as an external idempotency key.
- * `attempt` says which delivery of a job this is, from 1.
+ * `attempt` says which attempt at a job this is, from 1.
  */
 export interface ExecutionMeta {
   idempotencyKey?: string
   attemptId?: string
   /**
-   * Which delivery of a job this is, from 1, for a runner that counts them
-   * (BullMQ does; the inline runner has no retries, so always 1). Absent for
-   * work that is not a job: a call, a click, a nested `ctx.invoke`.
+   * Which attempt at a job this is, from 1, for a runner that counts them
+   * (BullMQ does; the inline runner has no retries, so always 1). A deferral,
+   * or a redelivery after a stall, keeps the number. Absent for work that is
+   * not a job: a call, a click, a nested `ctx.invoke`.
    *
-   * For what a last attempt does differently. To act once a job has failed
-   * for good, prefer the runner's `dead` hook, which also covers a refusal
-   * no retry would fix.
+   * For code that does something different on a retry; compare it with the
+   * attempts you configured to treat the last one differently. To act once a
+   * job has failed for good, prefer a runner's own failure hook, such as
+   * BullMQ's `dead`, which also covers a refusal no retry would fix.
    */
   attempt?: number
 }

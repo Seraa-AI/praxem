@@ -16,6 +16,7 @@ import type { HttpHandlerOptions, RouteHandlers, RouteInput } from './http'
 import { createMemoryIdempotencyStore } from './idempotency'
 import type { IdempotencyStore } from './idempotency'
 import type { JobConsumer, Runner } from './jobs'
+import { runJobOptions } from './jobs'
 import type { AllowedOrigins } from './origin'
 import { createMemoryOutbox } from './outbox'
 import type { Outbox } from './outbox'
@@ -591,9 +592,7 @@ export function createPraxem<A extends App<any>>(options: PraxemOptions<A>): Pra
         name: `consumer ${className}`,
         onStart: async () => {
           const consumer = await runner.consume?.((job, jobId, delivery) =>
-            runtime
-              .runJob(job, { jobId, ...spreadIf('attempt', delivery?.attempt) })
-              .then(() => undefined),
+            runtime.runJob(job, runJobOptions(jobId, delivery)).then(() => undefined),
           )
           if (consumer) consumers.set(className, consumer)
         },

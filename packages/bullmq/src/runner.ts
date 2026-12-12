@@ -82,7 +82,7 @@ function isQueued(data: unknown): data is Queued {
  *
  * `bullmq()` calls it for every Praxem job. Exported for a `Worker` of your
  * own, built with options this package does not offer; its `run` is
- * `(job, jobId, delivery) => runtime.runJob(job, { jobId, attempt: delivery?.attempt })`.
+ * `(job, jobId, delivery) => runtime.runJob(job, runJobOptions(jobId, delivery))`.
  */
 export async function deliver(
   run: (job: Job, jobId: string, delivery?: Delivery) => Promise<unknown>,
