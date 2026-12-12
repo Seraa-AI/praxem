@@ -206,6 +206,19 @@ export interface BullmqRunner extends Runner {
    * stored under an encoding of their key, so look them up through Praxem.
    */
   queue(name: string): Queue<unknown, unknown>
+  /**
+   * Stop this process's workers taking new jobs: one queue's, or every
+   * queue's. Resolves once the jobs they were running have finished.
+   *
+   * In the process, not in Redis: BullMQ's `queue.pause()` is a flag in Redis
+   * that every worker everywhere obeys, and that a flush clears. This one is
+   * for a test harness that pauses before the app starts and flushes between
+   * tests, or a process draining before it stops. Called before the runner
+   * consumes, its workers open paused.
+   */
+  pause(queue?: string): Promise<void>
+  /** Let this process's workers take jobs again: one queue's, or every queue's. */
+  resume(queue?: string): Promise<void>
 }
 
 /** Calls one hook, so a hook that throws is reported and the worker carries on. */
@@ -256,6 +269,21 @@ export function bullmq(options: BullmqOptions): BullmqRunner {
 
   // Kept for `queue(name)`, which is read outside any runner method.
   let started: Opened | undefined
+  // What this process holds paused, by queue, and every queue before the app
+  // says which exist. Read when workers open, so a pause can come first.
+  const paused = new Set<string>()
+  let pausedAll = false
+  const isPaused = (name: string) => pausedAll || paused.has(name)
+  /** This process's workers, by queue, and whether each has begun taking jobs. */
+  const working = new Map<string, { worker: Worker<unknown, unknown>; running: boolean }>()
+  const queueNames = (): string[] => [...(started?.queues.keys() ?? [])]
+  const checkQueue = (method: string, name: string) => {
+    if (started && !started.queues.has(name)) {
+      throw new Error(
+        `bullmq().${method}("${name}"): no such queue. This app has ${queueNames().join(', ')}.`,
+      )
+    }
+  }
   const lastUnreachable = new Map<string, number>()
   /**
    * One line a minute per queue while Redis is out of reach, and every other
@@ -366,8 +394,11 @@ export function bullmq(options: BullmqOptions): BullmqRunner {
             ...base,
             concurrency: settings.concurrency ?? 1,
             ...spreadIf('limiter', settings.limiter),
+            // Paused before it opened: it waits for `resume` to take a job.
+            autorun: !isPaused(name),
           },
         )
+        working.set(name, { worker, running: !isPaused(name) })
         worker.on('error', (error) => report(log, name, 'worker', error))
         worker.on('completed', (job) => {
           void notify('completed', (hooks) => hooks.completed?.({ ...context, job }))
@@ -410,6 +441,7 @@ export function bullmq(options: BullmqOptions): BullmqRunner {
       const closeTimeoutMs = options.closeTimeoutMs ?? 30_000
       return {
         close: async () => {
+          for (const worker of workers) working.delete(worker.name)
           await Promise.all(
             workers.map(async (worker) => {
               let timer: ReturnType<typeof setTimeout> | undefined
@@ -455,7 +487,50 @@ export function bullmq(options: BullmqOptions): BullmqRunner {
     },
   })
 
+  /** Start, or carry on, one queue's worker in this process. */
+  const run = (name: string) => {
+    const held = working.get(name)
+    if (!held) return
+    if (held.running) {
+      held.worker.resume()
+      return
+    }
+    held.running = true
+    // Settles when the worker closes; a failure to run is the worker's error.
+    held.worker.run().catch((error: unknown) => {
+      if (started && error instanceof Error) report(started.log, name, 'worker', error)
+    })
+  }
+
   return Object.assign(runner, {
+    pause: async (name?: string): Promise<void> => {
+      if (name !== undefined) checkQueue('pause', name)
+      const names = name !== undefined ? [name] : queueNames()
+      if (name === undefined) pausedAll = true
+      for (const each of names) paused.add(each)
+      await Promise.all(
+        names.map(async (each) => {
+          const held = working.get(each)
+          // Not yet taking jobs: there is nothing to stop.
+          if (held?.running) await held.worker.pause()
+        }),
+      )
+    },
+    resume: async (name?: string): Promise<void> => {
+      if (name !== undefined) checkQueue('resume', name)
+      if (name === undefined) {
+        pausedAll = false
+        paused.clear()
+      } else {
+        // Every queue paused at once, one resumed: the rest stay paused.
+        if (pausedAll) for (const each of queueNames()) paused.add(each)
+        pausedAll = false
+        paused.delete(name)
+      }
+      for (const each of name !== undefined ? [name] : [...working.keys()]) {
+        if (!isPaused(each)) run(each)
+      }
+    },
     queue: (name: string): Queue<unknown, unknown> => {
       if (!started) throw new Error(`bullmq().queue("${name}") was read before the runner started.`)
       const opened = started.queues.get(name)

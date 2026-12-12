@@ -259,6 +259,19 @@ with its own type, so a test harness or a health check needs no reference of its
 const counts = await praxem.runners.background.queue('email').getJobCounts()
 ```
 
+`pause()` and `resume()` stop and restart this process's workers: every queue's, or one's, as
+`pause('email')`. `pause` resolves once the jobs they were running finish. It lives in the process,
+not in Redis: BullMQ's own `queue.pause()` is a flag every worker everywhere obeys, which flushing
+Redis clears. So a test harness can pause before the app starts consuming (its workers then open
+paused), flush Redis between tests, and resume the queue a test is about:
+
+```ts
+await background.pause()
+await praxem.start()
+// in a test about the email worker:
+await background.resume('email')
+```
+
 A worker of your own, built with BullMQ options this package doesn't offer, runs Praxem's jobs
 the same way through `deliver(run, job, token, { maxDeferrals })`. Its `run` is the one a runner's
 `consume` is handed, `(job, jobId) => runtime.runJob(job, { jobId })`.

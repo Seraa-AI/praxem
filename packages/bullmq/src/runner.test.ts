@@ -690,3 +690,64 @@ describe('bullmq and events', () => {
     expect(ran).toEqual(['ana'])
   })
 })
+
+// Bug class: a harness that paused the queues finds jobs running anyway,
+// because a flush between tests cleared a pause that lived in Redis.
+describe('bullmq runner pause and resume', () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 300))
+
+  it('opens its workers paused when paused before it consumes', async () => {
+    const ran: string[] = []
+    const { runtime, runner, consume } = await boot(plugins(ran))
+    await runner.pause()
+
+    await consume()
+    await runtime.schedule('mail.send', { to: 'ana' }, { key: 'held' }, { principal })
+    await settle()
+    expect(ran).toEqual([])
+
+    await runner.resume()
+    await waitFor(async () => ran.length === 1)
+    expect(ran).toEqual(['send:ana'])
+  })
+
+  it('pauses one queue and leaves the others working', async () => {
+    const ran: string[] = []
+    const { runtime, runner, consume } = await boot(plugins(ran))
+    await consume()
+    await runner.pause('email')
+
+    await runtime.schedule('mail.send', { to: 'ana' }, { key: 'mail' }, { principal })
+    await runtime.schedule('todos.run', undefined, { key: 'todo' }, { principal })
+    await waitFor(async () => ran.includes('run'))
+    await settle()
+    expect(ran).toEqual(['run'])
+
+    await runner.resume('email')
+    await waitFor(async () => ran.includes('send:ana'))
+  })
+
+  it('stays paused when the pause BullMQ keeps in Redis is cleared, as a flush does', async () => {
+    const ran: string[] = []
+    const { runtime, runner, inspect, consume } = await boot(plugins(ran))
+    await consume()
+    await runner.pause()
+
+    // BullMQ's own pause is a flag in Redis; clearing it must not resume this.
+    await inspect('email').resume()
+    await runtime.schedule('mail.send', { to: 'ana' }, { key: 'flushed' }, { principal })
+    await settle()
+    expect(ran).toEqual([])
+
+    await runner.resume()
+    await waitFor(async () => ran.length === 1)
+  })
+
+  it('names the queues it has when asked to pause one it does not', async () => {
+    const { runner } = await boot(plugins([]))
+
+    await expect(runner.pause('emails')).rejects.toThrow(
+      /bullmq\(\)\.pause\("emails"\): no such queue\. This app has/,
+    )
+  })
+})
