@@ -286,9 +286,10 @@ export { DEFAULT_MAX_QUEUED_TRANSACTIONS, serialTransactions } from './serial-tr
 export type { SerialTransactionsOptions } from './serial-transactions'
 export type { TransactionHandle, TransactionRunner } from './transaction'
 
-export { defineRunner, inlineRunner } from './jobs'
+export { defineRunner, inlineRunner, runJobOptions } from './jobs'
 export type {
   BuiltinEnqueueOptions,
+  Delivery,
   EnqueueOptions,
   Job,
   JobConsumer,
@@ -298,6 +299,7 @@ export type {
   RunnerOptionsOf,
   Runner,
   RunnerDefinition,
+  RunJob,
   Schedule,
   Unschedule,
   UnscheduleOptions,

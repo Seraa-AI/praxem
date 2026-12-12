@@ -1,7 +1,7 @@
 // Through the package's entry, so an export dropped from it fails here.
 import { z } from 'zod'
 import type { Job as BullJob } from 'bullmq'
-import { definePlugin, type Runtime, type Service } from '@praxem/core'
+import { definePlugin, runJobOptions, type Runtime, type Service } from '@praxem/core'
 import {
   bullmq,
   deliver,
@@ -38,7 +38,11 @@ const runner: BullmqRunner = bullmq({ connection: 'redis://127.0.0.1:6379' })
 // A Worker of your own runs Praxem's jobs with the runtime's own `runJob`.
 declare const runtime: Runtime
 declare const bullJob: BullJob<unknown, unknown>
-void deliver((job, jobId) => runtime.runJob(job, { jobId }), bullJob, undefined)
+void deliver(
+  (job, jobId, delivery) => runtime.runJob(job, runJobOptions(jobId, delivery)),
+  bullJob,
+  undefined,
+)
 // @ts-expect-error what reaches a worker is unknown until checked
 const notAString: string = bullJob.data
 

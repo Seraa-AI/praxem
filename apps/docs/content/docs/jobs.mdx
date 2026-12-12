@@ -13,7 +13,10 @@ interface Runner {
   // Called by ctx.schedule. Returns the job's id.
   enqueue(job: Job, options: { delayMs?; key?; threadId? }): Promise<string>
   // Called in processes that consume. `run` executes the job's action.
-  consume?(run: (job: Job, jobId: string) => Promise<void>): JobConsumer
+  // `delivery.attempt`, from 1 when the runner counts, reaches the action as ctx.execution.attempt.
+  consume?(
+    run: (job: Job, jobId: string, delivery?: { attempt?: number }) => Promise<void>,
+  ): JobConsumer
   // Called by ctx.unschedule. Removes the job queued under `key`, if it has not started.
   cancel?(key: string): Promise<void>
 }
@@ -203,6 +206,10 @@ worker, and the other queues wait for theirs.
   attempt holding the request key, or a job from a newer plugin version. It waits up to
   `maxDeferrals` times (5), then fails like any other error.
 - **Anything else** fails the attempt, and the queue's backoff decides the next.
+- The action knows which attempt it is: `ctx.execution.attempt`, from 1. A wait for a known while,
+  or a redelivery after a stall, keeps the number. Compare it with the `attempts` you configured to
+  treat the last one differently; to act once a job has failed for good, use the queue's `dead`
+  hook instead, which also covers a refusal no retry would fix.
 - The job's BullMQ name is its action id, so a dashboard reads in the app's own words.
 
 ### Hooks and named handlers
@@ -277,7 +284,9 @@ await background.resume('email')
 
 A worker of your own, built with BullMQ options this package doesn't offer, runs Praxem's jobs
 the same way through `deliver(run, job, token, { maxDeferrals })`. Its `run` is the one a runner's
-`consume` is handed, `(job, jobId) => runtime.runJob(job, { jobId })`.
+`consume` is handed, `(job, jobId, delivery) => runtime.runJob(job, runJobOptions(jobId, delivery))`.
+`runJobOptions` passes the attempt on as `ctx.execution.attempt`, and leaves it out when the runner
+gave none.
 
 While Redis is out of reach, each queue says so as `runner.unreachable` at most once a minute,
 whether its queue or its worker noticed. Every other failure BullMQ reports (a lost lock, a result
@@ -349,15 +358,16 @@ export async function praxemJob(job: Job, jobId: string): Promise<void> {
 
 ```ts
 // src/temporal/activities.ts
-import { ApplicationFailure } from '@temporalio/activity'
-import { isTerminal, retryAfterOf, type Job } from '@praxem/core'
+import { ApplicationFailure, Context } from '@temporalio/activity'
+import { isTerminal, retryAfterOf, type Job, type RunJob } from '@praxem/core'
 
-export function praxemActivities(run: (job: Job, jobId: string) => Promise<void>) {
+export function praxemActivities(run: RunJob) {
   return {
     async runPraxemJob(job: Job, jobId: string): Promise<void> {
       try {
-        // jobId is the workflow id: the same on every activity retry.
-        await run(job, jobId)
+        // jobId is the workflow id: the same on every activity retry. Temporal
+        // counts attempts from 1, as ctx.execution.attempt does.
+        await run(job, jobId, { attempt: Context.current().info.attempt })
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         if (isTerminal(error)) throw ApplicationFailure.nonRetryable(message, 'PraxemTerminal')

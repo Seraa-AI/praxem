@@ -11,6 +11,7 @@ import {
 import { RuntimeError, defineRunner, isJob, isTerminal, retryAfterOf, spreadIf } from '@praxem/core'
 import type {
   BuiltinEnqueueOptions,
+  Delivery,
   Job,
   Logger,
   Runner,
@@ -81,10 +82,10 @@ function isQueued(data: unknown): data is Queued {
  *
  * `bullmq()` calls it for every Praxem job. Exported for a `Worker` of your
  * own, built with options this package does not offer; its `run` is
- * `(job, jobId) => runtime.runJob(job, { jobId })`.
+ * `(job, jobId, delivery) => runtime.runJob(job, runJobOptions(jobId, delivery))`.
  */
 export async function deliver(
-  run: (job: Job, jobId: string) => Promise<unknown>,
+  run: (job: Job, jobId: string, delivery?: Delivery) => Promise<unknown>,
   bullJob: BullJob<unknown, unknown>,
   token: string | undefined,
   options: { maxDeferrals?: number } = {},
@@ -98,7 +99,8 @@ export async function deliver(
   const { deferrals = 0, ...job } = data
   try {
     // The key the runtime chose, so the request key matches every other runner's.
-    await run(job, keyOf(bullJob.id))
+    // BullMQ counts an attempt once it ends, so this one is the next.
+    await run(job, keyOf(bullJob.id), { attempt: bullJob.attemptsMade + 1 })
   } catch (error) {
     if (isTerminal(error)) {
       throw new UnrecoverableError(error instanceof Error ? error.message : String(error))

@@ -12,6 +12,7 @@ import {
   definePlugin,
   silentSink,
   defineEvent,
+  runJobOptions,
   subscribe,
   type AnyPlugin,
   type JobConsumer,
@@ -92,8 +93,8 @@ async function boot(
     runner,
     inspect,
     consume: async () => {
-      consumer = await runner.consume?.(async (job, jobId) => {
-        await runtime.runJob(job, { jobId })
+      consumer = await runner.consume?.(async (job, jobId, delivery) => {
+        await runtime.runJob(job, runJobOptions(jobId, delivery))
       })
     },
   }
@@ -460,6 +461,30 @@ describe('bullmq jobs at the seams', () => {
 
     await waitFor(async () => outcomes.includes('dead'))
     expect(outcomes).toEqual(['failed', 'dead'])
+  })
+
+  it('tells the action which attempt this is', async () => {
+    const attempts: Array<number | undefined> = []
+    const flaky = definePlugin({
+      id: 'flaky',
+      actions: (action) => ({
+        call: action({
+          execute: (_input, ctx) => {
+            attempts.push(ctx.execution.attempt)
+            if (attempts.length === 1) throw new Error('down the first time')
+          },
+        }),
+      }),
+    })
+    const { runtime, consume } = await boot([flaky], {
+      queues: { praxem: { attempts: 3, backoff: { type: 'fixed', delay: 10 } } },
+    })
+
+    await runtime.schedule('flaky.call', undefined, { key: 'flaky' }, { principal })
+    await consume()
+
+    await waitFor(async () => attempts.length === 2)
+    expect(attempts).toEqual([1, 2])
   })
 
   it('stops waiting out a refusal after maxDeferrals, and spends an attempt', async () => {

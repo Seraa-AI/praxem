@@ -1,6 +1,7 @@
 import type { Action, ActionInputOf, ActionRef, NoInput, RefInputOf } from './action'
 import type { Principal, TraceMeta } from './context'
 import type { Surface } from './guard'
+import { spreadIf } from './optional'
 import { unrefIfPossible } from './timers'
 import { defineService } from './service'
 import type { ServiceKind } from './service'
@@ -235,7 +236,7 @@ export interface Runner extends LifecycleHooks {
    * Optional because a driver may be enqueue-only — a queue whose consumer is
    * a different system entirely.
    */
-  consume?(run: (job: Job, jobId: string) => Promise<void>): JobConsumer | Promise<JobConsumer>
+  consume?(run: RunJob): JobConsumer | Promise<JobConsumer>
   /**
    * Take back the job queued under `key`, if it has not started: a delayed job
    * is removed, and a repeating one stops repeating. Nothing queued under it is
@@ -248,6 +249,35 @@ export interface Runner extends LifecycleHooks {
    * runner when one cannot, rather than reporting a cancel that did nothing.
    */
   cancel?(key: string): Promise<void>
+}
+
+/**
+ * How a runner hands Praxem a job: the job, the id it is stored under, and
+ * what the runner knows about this delivery.
+ */
+export type RunJob = (job: Job, jobId: string, delivery?: Delivery) => Promise<void>
+
+/**
+ * What `runtime.runJob` takes, from what a runner hands its `run`: the job id,
+ * and the attempt when the runner counts one, left out when it doesn't.
+ *
+ * ```ts
+ * runner.consume?.((job, jobId, delivery) => runtime.runJob(job, runJobOptions(jobId, delivery)))
+ * ```
+ */
+export function runJobOptions(jobId: string, delivery?: Delivery): { jobId: string } & Delivery {
+  return { jobId, ...spreadIf('attempt', delivery?.attempt) }
+}
+
+/** What a runner knows about one delivery of a job. */
+export interface Delivery {
+  /**
+   * Which attempt this is, from 1, as the runner counts them: BullMQ's
+   * `attemptsMade + 1`. A deferral, or a redelivery after a stall, keeps the
+   * number. Reaches the action as `ctx.execution.attempt`. Absent when the
+   * runner doesn't count; `runJobOptions` keeps it absent.
+   */
+  attempt?: number
 }
 
 /**
@@ -281,10 +311,7 @@ export interface RunnerDefinition<Value, Options extends object = EnqueueOptions
    * options every runner accepts.
    */
   enqueue(value: Value, job: Job, options: Options): Promise<string>
-  consume?(
-    value: Value,
-    run: (job: Job, jobId: string) => Promise<void>,
-  ): JobConsumer | Promise<JobConsumer>
+  consume?(value: Value, run: RunJob): JobConsumer | Promise<JobConsumer>
   /** See `Runner.cancel`. */
   cancel?(value: Value, key: string): Promise<void>
   stop?(value: Value, context: LifecycleContext): void | Promise<void>
@@ -391,7 +418,7 @@ export type Unschedule = (key: string, options?: UnscheduleOptions) => Promise<v
  */
 export function inlineRunner(): Runner {
   let counter = 0
-  let runner: ((job: Job, jobId: string) => Promise<void>) | undefined
+  let runner: RunJob | undefined
   // Jobs whose timer fired before anything was consuming. Held rather than
   // dropped: one process owns both sides here, so the only way to reach this
   // is an ordering accident, and a silently discarded job is the worst
@@ -405,7 +432,8 @@ export function inlineRunner(): Runner {
       waiting.push({ job, jobId })
       return
     }
-    void runner(job, jobId).catch(() => {
+    // In memory, with no retry: every delivery is the first.
+    void runner(job, jobId, { attempt: 1 }).catch(() => {
       // Delivery failures belong to the driver. This one has no retry, and
       // says so rather than pretending.
     })

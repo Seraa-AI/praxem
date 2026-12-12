@@ -46,7 +46,7 @@ import { createMemoryOutbox, createProjectionWorker } from './outbox'
 import { queueSlot, type CancelRecord, type JobRecord, type ProjectionRecord } from './outbox'
 import type { Outbox, ProjectionWorker } from './outbox'
 import type { IdempotencyStore } from './idempotency'
-import type { EnqueueOptions, Job, Runner, Schedule, UnscheduleOptions } from './jobs'
+import type { Delivery, EnqueueOptions, Job, Runner, Schedule, UnscheduleOptions } from './jobs'
 import type { EmitOptions, EventBuilder, EventInputOf, SubscribeOptions } from './events'
 import { noTransactions } from './transaction'
 import type { TransactionHandle, TransactionRunner } from './transaction'
@@ -332,6 +332,11 @@ export interface InvokeOptions {
    * is refused once rather than run again and again.
    */
   readOnly?: boolean
+  /**
+   * Which attempt at a job this is, from 1, as its runner counts. Set by
+   * `runJob`; becomes `ctx.execution.attempt`.
+   */
+  attempt?: number
 }
 
 /** How long a job from a newer plugin version waits before it is offered again. */
@@ -1326,7 +1331,7 @@ export class Runtime<A extends App<any> = App<any>> {
    * safe to point at a mutating action: a redelivery replays the first
    * outcome instead of running it twice.
    */
-  async runJob(job: Job, options: { jobId: string }): Promise<InvokeResult> {
+  async runJob(job: Job, options: { jobId: string } & Delivery): Promise<InvokeResult> {
     const plugin = this.app.pluginOf[job.actionId]
     const recorded = job.pluginVersion ?? 1
     if (plugin && recorded > plugin.version) {
@@ -1345,6 +1350,7 @@ export class Runtime<A extends App<any> = App<any>> {
       // A redelivery of a replacement replays its first outcome; another
       // replacement under the same key runs.
       requestKey: job.arming ? `${options.jobId}:${job.arming}` : options.jobId,
+      ...spreadIf('attempt', options.attempt),
       ...spreadIf('surface', job.surface),
       ...(job.trace ? { trace: job.trace } : {}),
     }
@@ -1843,6 +1849,7 @@ export class Runtime<A extends App<any> = App<any>> {
           execution: {
             ...spreadIf('idempotencyKey', idempotencyKey),
             ...spreadIf('attemptId', claim?.token),
+            ...spreadIf('attempt', options.attempt),
           },
           ...spreadIf('requestKey', options.requestKey),
           ...spreadIf('attemptId', claim?.token),

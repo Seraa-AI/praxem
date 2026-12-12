@@ -771,7 +771,7 @@ countdown disappears because the Todo changed, not because a component knew
 about a timer. Anything a user can observe about a resource belongs to the
 resource.
 
-The worker contract is `runtime.runJob(job, { jobId })`. The reference app runs
+The worker contract is `runtime.runJob(job, runJobOptions(jobId, delivery))`: the job id, and the attempt as the runner counts it, absent when it doesn't. The reference app runs
 it inside the web process, which is what lets the in-memory backplane reach
 browsers watching a Todo — a scheduled run turns the row `running` in a window
 nobody is touching. **A separate worker process needs a backplane both processes

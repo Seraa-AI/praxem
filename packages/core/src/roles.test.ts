@@ -4,8 +4,8 @@ import type { App } from './plugin'
 import { silentSink } from './logger'
 import { createPraxem, memoryStorage } from './praxem'
 import type { Praxem } from './praxem'
-import { defineRunner, inlineRunner } from './jobs'
-import type { Job, Runner } from './jobs'
+import { defineRunner, inlineRunner, runJobOptions } from './jobs'
+import type { Job, RunJob, Runner } from './jobs'
 import { defineService } from './service'
 
 const principal = { orgId: 'org_1', userId: 'u1' }
@@ -588,5 +588,98 @@ describe('praxem.runners', () => {
 
     // The one a host pauses or counts must be the one the runtime schedules on.
     expect(praxem.runners.background).toBe(background)
+  })
+})
+
+describe('ctx.execution.attempt', () => {
+  it('says which delivery of a job this is, and is absent for a call', async () => {
+    const seen: Array<number | undefined> = []
+    const app = defineApp({
+      plugins: [
+        definePlugin({
+          id: 'notes',
+          actions: (action) => ({
+            touch: action({ execute: (_input, ctx) => void seen.push(ctx.execution.attempt) }),
+          }),
+        }),
+      ],
+      runners: { background: inlineRunner() },
+    })
+    const praxem = runtimeFor(app)
+    await praxem.start()
+
+    await praxem.runtime.runJob({ actionId: 'notes.touch', principal }, { jobId: 'j1', attempt: 3 })
+    await praxem.runtime.invoke('notes.touch', undefined, { principal })
+
+    expect(seen).toEqual([3, undefined])
+    await praxem.close()
+  })
+
+  it('reaches the action from a runner consumed by the process', async () => {
+    const seen: Array<number | undefined> = []
+    let deliver: RunJob | undefined
+    const capturing: Runner = {
+      enqueue: async (_job, options) => options.key ?? 'unkeyed',
+      consume: (run) => {
+        deliver = run
+        return { close: async () => {} }
+      },
+    }
+    const praxem = runtimeFor(
+      defineApp({
+        plugins: [
+          definePlugin({
+            id: 'notes',
+            actions: (action) => ({
+              touch: action({ execute: (_input, ctx) => void seen.push(ctx.execution.attempt) }),
+            }),
+          }),
+        ],
+        runners: { background: capturing },
+      }),
+    )
+    const running = praxem.run({ signals: [], signal: new AbortController().signal })
+    while (!praxem.running) await new Promise((resolve) => setTimeout(resolve, 1))
+
+    await deliver?.({ actionId: 'notes.touch', principal }, 'j2', { attempt: 2 })
+
+    expect(seen).toEqual([2])
+    await praxem.close()
+    await running
+  })
+
+  it('is 1 for a job the inline runner delivers, which never retries', async () => {
+    const seen: Array<number | undefined> = []
+    const praxem = runtimeFor(
+      defineApp({
+        plugins: [
+          definePlugin({
+            id: 'notes',
+            actions: (action) => ({
+              touch: action({ execute: (_input, ctx) => void seen.push(ctx.execution.attempt) }),
+            }),
+          }),
+        ],
+        runners: { background: inlineRunner() },
+      }),
+    )
+    const running = praxem.run({ signals: [], signal: new AbortController().signal })
+    while (!praxem.running) await new Promise((resolve) => setTimeout(resolve, 1))
+
+    await praxem.runtime.schedule('notes.touch', undefined, { key: 'once' }, { principal })
+    while (seen.length === 0) await new Promise((resolve) => setTimeout(resolve, 1))
+
+    expect(seen).toEqual([1])
+    await praxem.close()
+    await running
+  })
+})
+
+describe('runJobOptions', () => {
+  it('passes the attempt on when the runner counts one, and leaves it out when not', () => {
+    expect(runJobOptions('j', { attempt: 2 })).toEqual({ jobId: 'j', attempt: 2 })
+    // Absent, not `attempt: undefined`: the action reads no attempt at all.
+    expect(Object.keys(runJobOptions('j'))).toEqual(['jobId'])
+    expect(Object.keys(runJobOptions('j', {}))).toEqual(['jobId'])
   })
 })
