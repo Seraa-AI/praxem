@@ -170,9 +170,7 @@ export interface PraxemOptions<A extends App<any> = App<any>> {
  * here because an upgrade is negotiated on a server object rather than a
  * request — `@praxem/node-ws` takes this object and does that part.
  */
-// A bare `Praxem` is any app's, its runners included: a host that takes one
-// (`@praxem/vite`'s `onStart`) hands it to code typed by a specific app.
-export interface Praxem<A extends App<any> = App<any, any, any>> {
+export interface Praxem<A extends App<any> = App<any>> {
   readonly runtime: Runtime<A>
   readonly threads: ThreadRuntime
   readonly routes: RouteHandlers
