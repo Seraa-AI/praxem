@@ -5,7 +5,8 @@ description: Running ctx.schedule on BullMQ or Temporal instead of in-process ti
 
 `ctx.schedule(action, input, options)` hands a job to a **runner**. The default, `inlineRunner()`,
 keeps jobs in memory and runs them on a timer in the same process: enough to develop against, gone
-on restart. A runner is two functions, so putting the same jobs on a durable queue is a small file:
+on restart. A runner is two functions, and a third if it can take work back, so putting the same jobs
+on a durable queue is a small file:
 
 ```ts
 interface Runner {
@@ -13,6 +14,8 @@ interface Runner {
   enqueue(job: Job, options: { delayMs?; key?; threadId? }): Promise<string>
   // Called in processes that consume. `run` executes the job's action.
   consume?(run: (job: Job, jobId: string) => Promise<void>): JobConsumer
+  // Called by ctx.unschedule. Removes the job queued under `key`, if it has not started.
+  cancel?(key: string): Promise<void>
 }
 ```
 
@@ -20,9 +23,9 @@ interface Runner {
 runners })` registers it. Three rules make any runner correct:
 
 1. **The job id is the request key.** `run(job, jobId)` invokes the action with `jobId` as its
-   idempotency key, so a redelivery of the same id returns the first outcome instead of running
-   again. Use `options.key`, when given, as the queue's job id: scheduling the same intent twice
-   then queues it once.
+   idempotency key (with the job's `arming` when it is a [replacement](#taking-a-job-back)), so a
+   redelivery returns the first outcome instead of running again. Use `options.key`, when given, as
+   the queue's job id: scheduling the same intent twice then queues it once, and runs it once.
 2. **Terminal errors are not retried.** `isTerminal(error)` is true for refusals that a retry
    cannot fix (validation, forbidden, not found). Tell the queue not to retry them.
 3. **`retryAfterOf(error)`** is the delay the action asked for (an overloaded service, a rate limit).
@@ -51,6 +54,53 @@ the intent in your own data:
    records the outcome on the intent, or marks it for reconciliation if it cannot tell.
 
 Every step then tolerates being repeated, and none needs a transaction across two systems.
+
+## Taking a job back
+
+`ctx.unschedule(key)` takes back the job queued under `key` before it runs: a delayed job is
+removed, and a repeating one stops. To put another in its place, schedule it with `replace`, which
+takes back what is queued under the key and queues the new job as one step:
+
+```ts
+execute: async ({ reminderId, at }, ctx) => {
+  await ctx.schedule(
+    remind,
+    { reminderId },
+    { key: `remind-${reminderId}`, delayMs: at - Date.now(), replace: true },
+  )
+}
+```
+
+A plain schedule of a key keeps one meaning: the key is the intent, queued once and run once,
+however many requests schedule it. A replacement is a new intent under the same key, so it runs
+even when the job it replaces already ran, while a redelivery of it still replays. `replace` needs a
+`key`.
+
+What makes a replacement hold:
+
+- **Order.** Inside an action, schedules, replacements and cancels wait for the commit, so an action
+  that rolls back changes nothing, and reach the runner in the order the action called them, awaited
+  or not. With a transactional outbox they are written with the action's data, each replacement its
+  own record, and a failed cancel holds back what follows it under the same key until it is
+  delivered. Without one they are handed over after the commit, best effort: a failure is logged
+  (`schedule.cancel-failed`, `schedule.enqueue-failed`), and a job behind a cancel that failed is
+  dropped (`schedule.dropped`) rather than queued beside the job it was meant to replace.
+- **One process delivers a key's records.** Every process drains the outbox after it commits. If
+  two deliver the same records, one can hand over a cancel late, after the other queued the
+  replacement behind it, and take the replacement back. Until outbox delivery claims what it
+  delivers, rely on replacement only where one process delivers.
+- **The runner's `cancel` also removes a finished job**, so the replacement's id is free. BullMQ's
+  `queue.remove` does; a queue that keeps a finished job under its id ignores the replacement.
+
+Outside an action, `runtime.schedule(..., { replace: true })` and `runtime.unschedule(key)` act at
+once; they are not ordered against jobs an action recorded that are still waiting to be delivered.
+A replacement whose cancel fails throws and queues nothing. Cancelling what is not queued is not an
+error, so cancelling twice, or after the job ran, is the same as once. A running job is not taken
+back. A runner takes work back with an optional `cancel(key)`; `unschedule` and `replace` refuse
+when the runner has none, rather than reporting a cancel that did nothing.
+
+A key is the runner's job id, so it must be one the queue accepts: BullMQ refuses a custom id with
+a `:` in it.
 
 These examples are written against BullMQ 5 and the Temporal TypeScript SDK 1.x. They are not
 installed or run by this repository's tests; the reference app's BullMQ runner is
@@ -103,6 +153,13 @@ export const bullmq = defineRunner({
     return { close: () => worker.close() }
   },
 
+  // A delayed job is removed by its id, which is its key; a repeating one by its scheduler.
+  // A job already running is not removed.
+  cancel: async ({ queue }, key) => {
+    await queue.removeJobScheduler(key)
+    await queue.remove(key)
+  },
+
   stop: ({ queue }) => queue.close(),
 })
 ```
@@ -110,6 +167,31 @@ export const bullmq = defineRunner({
 ```ts
 defineApp({ plugins, runners: { background: bullmq } })
 ```
+
+### Repeating jobs
+
+A queue that keeps time, as BullMQ does, can own a recurring job: Praxem runs each firing as the
+action it names, with its own job id, so each firing is its own intent. Declare the option on the
+runner and read it in `enqueue`:
+
+```ts
+declare module '@praxem/core' {
+  interface RunnerOptions {
+    background: { repeat?: { pattern: string; tz?: string } }
+  }
+}
+
+enqueue: async ({ queue }, job, options) => {
+  if (options.repeat && options.key) {
+    // One scheduler per key: scheduling the same key again replaces its rule.
+    await queue.upsertJobScheduler(options.key, options.repeat, { name: job.actionId, data: job })
+    return options.key
+  }
+  // ... a one-off job, as above
+}
+```
+
+`ctx.unschedule(key)` then stops it, through the runner's `cancel`.
 
 A web process that only enqueues starts with `praxem.start()`; a worker that consumes starts with
 `praxem.startCombined()`, from the same app.

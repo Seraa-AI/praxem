@@ -1,5 +1,5 @@
 import type { Logger } from './logger'
-import type { Schedule } from './jobs'
+import type { Schedule, Unschedule } from './jobs'
 import type {
   Action,
   ActionInputOf,
@@ -134,6 +134,8 @@ export interface RuntimeEnv {
   invoke: Invoke
   /** Run an action later. Beside `invoke`, because that is what it is. */
   schedule: Schedule
+  /** Take back what `schedule` queued, before it runs. */
+  unschedule: Unschedule
   /**
    * This app's actions, described for a model and bound to this invocation.
    *
@@ -163,6 +165,7 @@ export interface BaseContext {
   execution: ExecutionMeta
   invoke: Invoke
   schedule: Schedule
+  unschedule: Unschedule
   tools: RuntimeEnv['tools']
   transcript: RuntimeEnv['transcript']
   /**
@@ -294,6 +297,7 @@ export function baseContext(env: RuntimeEnv): BaseContext {
     execution: env.execution,
     invoke: env.invoke,
     schedule: env.schedule,
+    unschedule: env.unschedule,
     tools: env.tools,
     transcript: env.transcript,
     log: env.log,

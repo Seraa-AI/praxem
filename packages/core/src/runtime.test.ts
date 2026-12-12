@@ -2339,6 +2339,7 @@ describe('context composition', () => {
           'trace',
           'transcript',
           'tx',
+          'unschedule',
         ])
         return true
       },

@@ -35,7 +35,11 @@ export interface ProjectionRecord {
  */
 export interface JobRecord {
   kind: 'job'
-  /** `job:<key>`, so a retried request's job is one record, not two. */
+  /**
+   * `job:<key>`, so scheduling one intent twice is one record. A replacement's
+   * is `job:<request>:replace:<n>`, the call that asked for it, so two
+   * replacements of one key stay two records behind their cancels.
+   */
   id: string
   /** The runner's name in `defineApp({ runners })`. Records outlive processes. */
   runner: string
@@ -45,16 +49,48 @@ export interface JobRecord {
   createdAt: string
 }
 
-export type OutboxRecord = ProjectionRecord | JobRecord
+/**
+ * A job an action took back, waiting to be handed to its runner. Recorded with
+ * the action's writes, like a job, so an action that rolls back cancels nothing;
+ * delivered in the order it was recorded, a failure holding back what follows
+ * it under the same key, so a replacement reaches the queue after the cancel
+ * that makes way for it.
+ */
+export interface CancelRecord {
+  kind: 'cancel'
+  /**
+   * `cancel:<request>:unschedule:<n>`, or `cancel:<request>:replace:<n>`
+   * beside the replacement's job. Delivering it twice is harmless; delivering it late, after a job
+   * armed behind it under the same key, is not, which is why a pass holds back
+   * what follows a failed record.
+   */
+  id: string
+  /** The runner's name in `defineApp({ runners })`. */
+  runner: string
+  key: string
+  invocationId: string
+  createdAt: string
+}
+
+export type OutboxRecord = ProjectionRecord | JobRecord | CancelRecord
 
 export function isJobRecord(record: OutboxRecord): record is JobRecord {
   return record.kind === 'job'
 }
 
+export function isCancelRecord(record: OutboxRecord): record is CancelRecord {
+  return record.kind === 'cancel'
+}
+
+/** What jobs and cancels are ordered against: one key on one runner. */
+export function queueSlot(runner: string, key: string): string {
+  return `${runner}\u0000${key}`
+}
+
 /**
- * What must happen because an action committed: projections to publish, and
- * jobs to enqueue. Recorded before delivery, so a failure after the commit is
- * retried rather than lost.
+ * What must happen because an action committed: projections to publish, jobs
+ * to enqueue and jobs to take back. Recorded before delivery, so a failure
+ * after the commit is retried rather than lost.
  *
  * An outbox that can join the invocation's transaction (`transactional`)
  * makes that intent atomic with the domain write: a rollback takes it with
@@ -99,6 +135,19 @@ export function parseOutboxRecord(value: unknown): OutboxRecord | undefined {
     }
   }
 
+  if (kind === 'cancel') {
+    if (!('runner' in value) || typeof value.runner !== 'string') return undefined
+    if (!('key' in value) || typeof value.key !== 'string') return undefined
+    return {
+      kind: 'cancel',
+      id: value.id,
+      runner: value.runner,
+      key: value.key,
+      invocationId: value.invocationId,
+      createdAt: value.createdAt,
+    }
+  }
+
   if (kind !== undefined && kind !== 'projection') return undefined
   if (!('topic' in value) || typeof value.topic !== 'string') return undefined
   if (!('frame' in value) || !isFrame(value.frame)) return undefined
@@ -122,7 +171,9 @@ function isJob(value: unknown): value is Job {
     typeof value.principal === 'object' &&
     value.principal !== null &&
     'orgId' in value.principal &&
-    typeof value.principal.orgId === 'string'
+    typeof value.principal.orgId === 'string' &&
+    // Joins the request key when the job runs, so it must be a string or absent.
+    (!('arming' in value) || value.arming === undefined || typeof value.arming === 'string')
   )
 }
 
@@ -169,6 +220,8 @@ export interface ProjectionWorkerOptions {
    * and is reported, rather than being marked delivered unsent.
    */
   enqueue?: (record: JobRecord) => Promise<unknown>
+  /** Hand a cancel record to its runner. Without it a cancel record stays pending, as a job does. */
+  cancel?: (record: CancelRecord) => Promise<unknown>
   /**
    * A pass could not finish. `record` is the record that failed to deliver,
    * or absent when the outbox itself failed — reading what is pending, or
@@ -190,7 +243,7 @@ export interface ProjectionWorker {
 }
 
 /**
- * Drains the outbox: projections into the backplane, jobs into their runners.
+ * Drains the outbox: projections into the backplane, jobs and cancels into their runners.
  *
  * Delivery is at least once: a record is marked delivered only after publish
  * resolves, so a crash between the two redelivers it. That is safe because
@@ -216,19 +269,33 @@ export function createProjectionWorker(options: ProjectionWorkerOptions): Projec
     }
 
     const delivered: string[] = []
+    // A job or cancel that fails holds back what follows it on the same runner
+    // and key until the next pass: delivered past it, a job armed to replace
+    // another reaches the queue before the cancel that makes way for it.
+    const failed = new Set<string>()
     for (const record of records) {
+      const slot = isJobRecord(record)
+        ? queueSlot(record.runner, record.options.key)
+        : isCancelRecord(record)
+          ? queueSlot(record.runner, record.key)
+          : undefined
+      if (slot !== undefined && failed.has(slot)) continue
       try {
         if (isJobRecord(record)) {
           if (!options.enqueue) throw new Error(`No runner can take job ${record.id}`)
           // Under its key, so a second enqueue after a crash before the mark
           // below is the same job, not another.
           await options.enqueue(record)
+        } else if (isCancelRecord(record)) {
+          if (!options.cancel) throw new Error(`No runner can take cancel ${record.id}`)
+          await options.cancel(record)
         } else {
           await backplane.publish(record.topic, record.frame)
         }
         delivered.push(record.id)
       } catch (error) {
         // Leave it pending; the next pass tries again.
+        if (slot !== undefined) failed.add(slot)
         onError(error, record)
       }
     }
