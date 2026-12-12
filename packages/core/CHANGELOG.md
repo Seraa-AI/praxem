@@ -1,5 +1,41 @@
 # @praxem/core
 
+## 0.4.0
+
+### Minor Changes
+
+- e529b47: A scheduled job can be taken back, or replaced.
+
+  - `ctx.unschedule(key)` and `runtime.unschedule(key)` take back the job queued under `key` before it runs: a delayed job is removed, a repeating one stops.
+  - `schedule(action, input, { key, replace: true })` takes back what is queued under `key` and queues the new job, as one step. The job carries an `arming`, which `runJob` adds to the request key, so a replacement runs even when its key already ran, while a redelivery of it still replays. A plain schedule is unchanged: one key, one intent, run once.
+  - Inside an action both wait for the commit, so an action that rolls back changes nothing, and reach the runner in the order the action called them. With a transactional outbox they are recorded with the action's writes, as `cancel` records and one `job` record per replacement, and a failed cancel holds back what follows it under the same key. Without one, a replacement whose cancel failed is dropped and logged as `schedule.dropped`.
+  - A runner takes work back with an optional `cancel(key)`. `defineRunner` passes it through, and `inlineRunner` implements it. `unschedule` and `replace` refuse when the runner has none.
+  - Nested calls name their scheduling by the outermost request, so a retried request records the same jobs.
+
+  Breaking:
+
+  - `OutboxRecord` has a new `kind: 'cancel'` member (`CancelRecord`), so an exhaustive `switch` over it needs a case.
+  - `RuntimeEnv` and `BaseContext` have a required `unschedule`, so code that builds either by hand, such as a test fake, needs one.
+  - `inlineRunner` treats an enqueue of a key it already holds as the same job, as BullMQ does. Before, a second enqueue under a held key set a second timer, and both ran.
+  - A job a nested call schedules without a `key` gets a different default key than before, derived from the outermost request.
+  - In a deploy that mixes versions, an older process skips a `cancel` record it cannot read and delivers what follows it, and claims a replacement under its key alone, so a replacement whose key already ran replays there. Deploy the new version to every process before relying on `unschedule` or `replace`.
+
+- e723b24: Jobs and cancels in a transactional outbox reach their runners from one process at a time. Every process drains the outbox, and two delivering the same records could hand a cancel over late, after the job armed behind it, and take that job back.
+
+  - The `Outbox` port has optional `lease(holder, ttlMs)` and `release(holder)`. The projection worker hands jobs and cancels over only while it holds the lease, renewing it once a third has passed, and gives it up when it stops. Projections still go from every process, at once: a process without the lease reads them with `pending(limit, { projectionsOnly: true })`, past the jobs it may not hand over.
+  - `prismaOutbox` keeps the lease in a `PraxemOutboxLease` row. An outbox without a lease delivers everything, as before; one that is not transactional (memory, Redis) never carries jobs, so it needs none.
+  - A job another process recorded waits for the holder's next pass: its next commit, or the outbox poll (`projectionRetryMs`, 1 s by default). After a crash, the next process takes over once the crashed one's lease lapses (30 s).
+
+  Breaking:
+
+  - `prismaOutbox` needs the `PraxemOutboxLease` model (in `PRAXEM_OUTBOX_MODEL`). Add it and migrate before upgrading.
+  - `PrismaOutboxClient` has a required `praxemOutboxLease` delegate.
+  - `Outbox.pending` takes an optional second argument. An outbox of your own that ignores it still works, but its projections can wait behind a batch of jobs for the lease holder.
+
+### Patch Changes
+
+- @praxem/protocol@0.4.0
+
 ## 0.3.1
 
 ### Patch Changes
