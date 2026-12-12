@@ -590,8 +590,10 @@ export function createPraxem<A extends App<any>>(options: PraxemOptions<A>): Pra
       .map(([className, runner]) => ({
         name: `consumer ${className}`,
         onStart: async () => {
-          const consumer = await runner.consume?.((job, jobId) =>
-            runtime.runJob(job, { jobId }).then(() => undefined),
+          const consumer = await runner.consume?.((job, jobId, delivery) =>
+            runtime
+              .runJob(job, { jobId, ...spreadIf('attempt', delivery?.attempt) })
+              .then(() => undefined),
           )
           if (consumer) consumers.set(className, consumer)
         },

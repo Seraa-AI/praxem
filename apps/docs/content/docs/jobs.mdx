@@ -203,6 +203,9 @@ worker, and the other queues wait for theirs.
   attempt holding the request key, or a job from a newer plugin version. It waits up to
   `maxDeferrals` times (5), then fails like any other error.
 - **Anything else** fails the attempt, and the queue's backoff decides the next.
+- The action knows which attempt it is: `ctx.execution.attempt`, from 1 (a wait for a known while
+  doesn't count). For what a last attempt does differently. To act once a job has failed for good,
+  use the queue's `dead` hook instead, which also covers a refusal no retry would fix.
 - The job's BullMQ name is its action id, so a dashboard reads in the app's own words.
 
 ### Hooks and named handlers
