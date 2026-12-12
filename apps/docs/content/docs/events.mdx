@@ -1,0 +1,126 @@
+---
+title: Events
+description: Saying something happened with ctx.event.emit, and reacting to it from another plugin.
+---
+
+An event is a fact one plugin states and other plugins react to: `todos.completed`, not
+`mail.sendDigest`. The plugin that emits it doesn't know who listens. Without events, todos would
+have to invoke mail itself, import it, and be edited every time a new plugin wanted to react.
+
+A plugin declares the events it emits. Each one is named by its key and the plugin's id
+(`todos.completed`), so two plugins can both have a `completed`:
+
+```ts
+import { defineEvent, definePlugin } from '@praxem/core'
+
+export const completed = defineEvent({ payload: z.object({ todoId: z.string() }) })
+
+export const todos = definePlugin({
+  id: 'todos',
+  events: { completed, cleared: defineEvent() }, // `cleared` carries nothing
+  actions: (action) => ({
+    complete: action({
+      input: z.object({ todoId: z.string() }),
+      execute: async ({ todoId }, ctx) => {
+        await ctx.store.todos.complete(todoId)
+        await ctx.event.emit(completed, { todoId })
+      },
+    }),
+  }),
+})
+```
+
+Another plugin subscribes one of its actions with `on`:
+
+```ts
+import { subscribe } from '@praxem/core'
+
+export const mail = definePlugin({
+  id: 'mail',
+  actions: { notify: defineAction({ input: z.object({ todoId: z.string() }), execute: … }) },
+  on: (plugin) => [subscribe(todos.events.completed, plugin.actions.notify)],
+})
+```
+
+The payload has to satisfy the subscriber's input, and `subscribe` checks this at compile time. An
+event with no payload can only go to an action that takes no input, or takes it optionally. An
+action that takes no input can't subscribe to an event that has a payload; give it an input schema
+for the fields it reads. When the subscriber lives in a
+plugin you can't import, subscribe its [contract](/docs/concepts) (`actionRef`) instead.
+
+## Each reaction is a job
+
+`emit` checks the payload against the event's schema, then
+[schedules](/docs/jobs#scheduled-from-an-action) each subscribed action with that payload. A reaction
+therefore follows the same rules as `ctx.schedule`:
+
+- **It waits for the commit.** If the emitting action throws or its transaction fails, nothing
+  runs. With a transactional outbox, the reactions are recorded with the action's writes. This holds
+  even when the `emit` isn't awaited.
+- **It runs as whoever caused it.** The job carries the emitter's principal and surface, so the
+  subscriber's guards see the same caller the emitting action saw. The emitter's trace is the job's
+  parent.
+- **A retry emits the same jobs, when the request has a request key.** Each reaction is keyed
+  `<request>:event:<n>:<action>`, from the request's key, the emit's place in it and the subscribed
+  action, so a retried request records the same jobs and the runner drops the duplicates. A request
+  without a key is a new intent on every attempt, as it is for `ctx.schedule`.
+- **It runs on a runner.** Name one per subscription, with that runner's own
+  [options](/docs/jobs#options-per-runner): `subscribe(event, action, { runner: 'background',
+attempts: 3 })`. Leave it out and the app's default runner is used.
+
+`emit` resolves once the reactions are held. It doesn't wait for them to run. If nothing is
+subscribed, `emit` still checks the payload, so a bad one is caught before the first subscriber
+exists. An `emit` you don't await still commits its reactions, but if its payload is refused the
+action commits without them and the rejection goes unhandled, so await it unless the payload can't
+fail.
+
+## From a webhook
+
+Outside an action, for example in a webhook a provider calls, use `runtime.emit`. You pass who the
+reactions run as, since there's no caller to take it from:
+
+```ts
+export const POST = praxem.route(async (request) => {
+  const event = await verifyStripeSignature(request)
+  const orgId = await orgOfStripeAccount(event.account)
+
+  await praxem.runtime.emit(
+    billing.events.paymentReceived,
+    { invoiceId: event.data.object.id },
+    { principal: { orgId }, key: event.id },
+  )
+  return new Response(null, { status: 204 })
+})
+```
+
+Pass the delivery's own id as `key`. Providers redeliver until they get a 2xx, and each reaction is
+queued under `${key}:event:${eventName}:${actionId}`. On a runner that uses the key as its job id, as
+the [runner rules](/docs/jobs) ask, a redelivery is queued once. If one reaction failed to queue, the
+retry queues it without doubling the others. One delivery can emit several events under its id; to
+emit the same event twice, give each its own key (`${event.id}:${i}`). Without a `key`, every
+delivery queues the reactions again.
+
+Every reaction checks the payload against its action's input before any is queued, so a subscriber
+that refuses it fails the call with nothing queued, rather than queuing its siblings on every
+redelivery. Reactions run as the `principal` you pass, on the `ui` surface, as
+`runtime.schedule`'s jobs do.
+
+There is no transaction outside an action, so the reactions are queued immediately. If the webhook
+also changes state, such as marking the invoice paid, do that in an action that writes and calls
+`ctx.event.emit`, and invoke that action from the route instead. The write and its reactions then
+commit together. Using `runtime.emit` after a separate write means a crash in between keeps the
+write and loses the reactions.
+
+## What boot refuses
+
+A subscription that boots is one every emit can queue:
+
+- `defineApp` rejects a subscription to an event whose plugin isn't installed, since it would never
+  fire.
+- It rejects an action the app doesn't register, an Action instance other than the registered one,
+  and a contract declared again rather than imported from the one the action implements.
+- It rejects the same action subscribed to one event twice.
+- The runtime refuses to start when a subscription's runner can't be found: none passed, a named
+  runner it doesn't have, or no default for a subscription that names none.
+
+At run time, `emit` rejects an event that isn't this app's, even one with the same name.
