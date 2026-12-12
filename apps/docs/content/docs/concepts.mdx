@@ -114,6 +114,47 @@ board: defineTopic({
 A guard sees no input. A rule that depends on the input, such as "an admin of the organization this
 input names", belongs in middleware, which runs once the input is validated.
 
+### A rule per resource
+
+Guards also cover discovery reads: a resource's `list` and `resolve`, and watching one of its records
+or lists. For those, a guard sees the `resource` the read targets, with its extensions, and when the
+read is a watch of a list, the `collection` by name. An action has neither. So a rule can be declared
+per resource, rather than per plugin, and one guard decides it:
+
+```ts
+const audience = definePluginExtension({
+  id: 'app.audience',
+  targets: ['resource'],
+  schema: z.enum(['members', 'parties']),
+})
+
+const membersUnlessOpened: Guard = ({ principal, resource, collection }) => {
+  if (principal.kind === 'member') return true
+  if (!resource) return true // an action: its own guards decide
+  if (collection?.name.startsWith('filed:')) return false // the firm's own lists
+  return audience.get(resource) === 'parties'
+}
+
+definePlugin({
+  id: 'notes',
+  guards: [membersUnlessOpened],
+  resources: (resource) => ({
+    note: resource({ schema: Note, extensions: [audience('parties')], ... }),
+    participant: resource({ schema: Participant, ... }), // members only
+  }),
+})
+```
+
+A party lists and watches notes, but not participants, and not the `filed:` lists notes own. Because
+it's a guard, `can`, `manifest` and `projectExtensions` answer the same way.
+
+| Read                                | `resource` | `collection`           |
+| ----------------------------------- | ---------- | ---------------------- |
+| An action                           | absent     | absent                 |
+| `list` or `resolve` of `note`       | `note`     | absent                 |
+| Watching one note                   | `note`     | absent                 |
+| Watching `filed:42`, owned by notes | `note`     | `{ name: 'filed:42' }` |
+
 ## Watching is reading
 
 Joining a topic over the socket is authorized the way an HTTP read is, because a resource topic

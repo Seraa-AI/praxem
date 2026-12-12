@@ -2,6 +2,7 @@ import type { Action } from './action'
 import type { Principal } from './context'
 import type { InvocationMeta } from './middleware'
 import type { AnyPlugin } from './plugin'
+import type { Resource } from './resource'
 
 /**
  * Who is pressing the button: a person through an interface, or a model
@@ -23,6 +24,20 @@ export interface GuardContext {
   action: Action | undefined
   /** The plugin that declared it, so a guard can read the plugin's extensions. */
   plugin: AnyPlugin
+  /**
+   * The resource a discovery read targets: a `list`, a `resolve`, or a watch
+   * of one of its records or lists. Absent for an action. With it a rule can
+   * be declared per resource, as an extension a guard reads, rather than per
+   * plugin: a plugin whose notes are open to parties need not open its
+   * participants with them.
+   */
+  resource?: Resource
+  /**
+   * The list a watch targets, by the name its owning resource claimed:
+   * `filed:42`, or `note.list` for the type's own list. Absent for anything
+   * but a watch of a list.
+   */
+  collection?: { name: string; key?: string }
 }
 
 /**
