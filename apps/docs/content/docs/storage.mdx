@@ -43,6 +43,6 @@ createPraxem({
 ```
 
 Past 256 waiting transactions (`maxQueued`), a request is refused with `overloaded`, retryable,
-rather than queued until it times out. A nested `ctx.invoke` joins its caller's transaction and
-never queues. An action that starts a new invocation through `createCaller` instead would wait
+rather than queued until it times out. A nested `ctx.invoke` from an action that holds a transaction
+joins it and never queues. An action that starts a new invocation through `createCaller` instead would wait
 behind its own transaction for good: inside an action, call other actions with `ctx.invoke`.

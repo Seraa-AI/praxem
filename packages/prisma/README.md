@@ -1,6 +1,6 @@
 # @praxem/prisma
 
-Praxem on Prisma: one transaction per invocation, and an outbox in your database, so an action's
+Praxem on Prisma: one transaction per invocation by default, and an outbox in your database, so an action's
 projections and the jobs it schedules commit with its writes and roll back with them.
 
 ```bash

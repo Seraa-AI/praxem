@@ -82,15 +82,15 @@ export interface PrismaTransactionClient extends PrismaOutboxClient {
 }
 
 /**
- * One interactive transaction per invocation.
+ * One interactive transaction per invocation, by default.
  *
  * Every store the action uses reads the handle (`env.tx` in a store factory)
  * and writes through it, and so does `prismaOutbox`: the action's writes, its
  * projections and the jobs it scheduled commit together or not at all.
  *
- * The transaction holds a connection for as long as the action runs. Keep
- * actions that wait on a model or a provider out of it: split them into short
- * actions that each commit.
+ * The transaction holds a connection for as long as the action runs. An
+ * action that waits on a model or a provider sets `transaction: false`: its
+ * body holds none, and each call and write it makes commits on its own.
  */
 export function prismaTransactions(
   prisma: PrismaTransactionClient,

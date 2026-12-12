@@ -54,7 +54,8 @@ export type TodoStores = {
  * Atomicity across several writes is expressed where it can be honoured, which
  * for this plugin is compensation: `todos.execute` invokes `todos.start` and
  * `todos.fail` as separate invocations precisely so their writes commit
- * independently of the long run between them.
+ * independently of the long run between them, and sets `transaction: false`
+ * so that holds under a runner too.
  *
  * And there is no `orgId` at any call site. It is bound once, here, from the
  * principal the factory is given. A store that leaves scoping to each caller is

@@ -42,7 +42,8 @@ export function createTodosPlugin({ inference, agent }: TodosPluginOptions) {
     // seconds on a model, and a runner spanning the invocation would hold a
     // Postgres connection for all of it. This plugin compensates instead —
     // `todos.start` and `todos.fail` are separate invocations for exactly that
-    // reason.
+    // reason, and `todos.execute` sets `transaction: false` so they stay
+    // separate under an app that does supply a runner.
     store: (services: { db: Service<PrismaClient> }) => createTodoStore(services.db),
 
     // `resource` knows this plugin's stores too, which is what lets a resource
@@ -133,6 +134,9 @@ export function createTodosPlugin({ inference, agent }: TodosPluginOptions) {
 
       const execute = action.with(threadContext(todoParts)).with(inference)({
         describe: 'Execute a Todo and narrate the work as it happens.',
+        // It waits on a model. Without this, `start` and `fail` would join one
+        // transaction held for the whole run, and roll back with its failure.
+        transaction: false,
         input: z.object({ todo: resourceRef('todo') }),
         output: z.object({ todo: TodoSchema, summary: z.string() }),
         returns: { todo: 'todo' },

@@ -12,8 +12,8 @@
  * see the old one — and it still cannot make the projection intent atomic with
  * the data, which is the other half of the problem.
  *
- * So the runtime asks the application to run the whole invocation inside its own
- * transaction. What that buys is worth stating exactly, because the obvious
+ * So, by default, the runtime asks the application to run the whole invocation
+ * inside its own transaction (an action with `transaction: false` opts out). What that buys is worth stating exactly, because the obvious
  * reading is stronger than the truth:
  *
  * | Guarantee | Condition |

@@ -45,6 +45,35 @@ export interface ActionDefinition<
    */
   effect?: ActionEffect
   /**
+   * `false` runs this action without a transaction around its body, for work
+   * that waits on something outside the database: a model, a provider, a
+   * human. The rest of the invocation is unchanged: guards, validation, the
+   * principal, the request key, tracing.
+   *
+   * - Each `ctx.invoke` it makes commits on its own, as a top-level call, and
+   *   is delivered when it does. A child that fails can be caught and the
+   *   action carry on; one not caught fails it.
+   * - Each `ctx.store` write commits alone, with the projection intent it
+   *   produces, as it returns.
+   * - `ctx.schedule`, `ctx.unschedule` and `ctx.event.emit` are persisted at
+   *   the call, through the outbox where there is one, rather than held for a
+   *   commit that will not come, and before the action's outcome, failed or
+   *   not. One that cannot be persisted fails the action. Each attempt is its
+   *   own intent: give a `ctx.schedule` its own `key` if a retry must not
+   *   queue it twice. An emit has none, so a retried action emits again.
+   * - `ctx.tx` is `undefined`.
+   *
+   * By default every invocation is one transaction, nested calls included. An
+   * action with `transaction: false` cannot run inside one: called through
+   * `ctx.invoke` from an action that has a transaction, it is refused. Schedule
+   * it instead, or call it from an action that also sets `transaction: false`.
+   *
+   * Nothing here makes a retry resume where an attempt stopped. A retried
+   * action runs its body again; a child it calls with a `requestKey` returns
+   * the outcome it already committed instead of running twice.
+   */
+  transaction?: false
+  /**
    * Who may call this action. `'public'`, the default, is any caller its
    * guards admit, over HTTP and sockets included. `'server'` is server code
    * only: `createCaller`, `ctx.invoke`, jobs and lifecycle hooks. A call from
