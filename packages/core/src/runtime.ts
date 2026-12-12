@@ -31,7 +31,7 @@ import type {
   TraceMeta,
 } from './context'
 import type { Thread, ThreadStore, ThreadWrite, ThreadWriter, TurnLease } from './thread'
-import type { TopicScheme } from './topics'
+import type { CollectionRef, TopicScheme } from './topics'
 import {
   ChangeSet,
   trackStores,
@@ -781,11 +781,13 @@ export class Runtime<A extends App<any> = App<any>> {
     const actions = new Set((await this.admittedActions(principal, options)).map((a) => a.id))
     const resources = new Set<string>()
     for (const [type, plugin] of Object.entries(this.app.pluginOfResource)) {
-      const context = {
+      const resource = this.app.resources[type]
+      const context: GuardContext = {
         principal,
-        invocation: discoveryOf(type, 'list', plugin, this.app.resources[type]?.describe, surface),
+        invocation: discoveryOf(type, 'list', plugin, resource?.describe, surface),
         action: undefined,
         plugin,
+        ...spreadIf('resource', resource),
       }
       if (await this.answers(context, this.guardsOf(plugin))) resources.add(type)
     }
@@ -982,6 +984,8 @@ export class Runtime<A extends App<any> = App<any>> {
           collection,
           async () => (canWatch ? canWatch(collection, ctx) : true),
           { principal },
+          // As the input middleware sees, and as the target guards see.
+          collection,
         )
         if (admitted !== true) return false
       } catch (error) {
@@ -2321,6 +2325,8 @@ export class Runtime<A extends App<any> = App<any>> {
     input: unknown,
     run: () => Promise<unknown>,
     options: InvokeOptions,
+    /** The list, when this read is a watch of one, for the guards to see. */
+    collection?: CollectionRef,
   ): Promise<unknown> {
     const plugin = this.app.pluginOfResource[type]
     if (!plugin) throw new RuntimeError('not_found', `Unknown resource: ${type}`)
@@ -2334,7 +2340,15 @@ export class Runtime<A extends App<any> = App<any>> {
 
     // The app's and the plugin's guards cover discovery as they cover actions;
     // there is no action here for an action's guards to belong to.
-    const context = { principal: options.principal, invocation, action: undefined, plugin }
+    const context: GuardContext = {
+      principal: options.principal,
+      invocation,
+      action: undefined,
+      plugin,
+      // What the read is about, so a rule can be per resource or per list.
+      ...spreadIf('resource', this.app.resources[type]),
+      ...spreadIf('collection', collection),
+    }
     await this.refuseUnless(context, this.guardsOf(plugin), invocation.id)
 
     return chainMiddleware(
