@@ -26,6 +26,7 @@ const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: TEST
 afterAll(() => prisma.$disconnect())
 beforeEach(async () => {
   await prisma.praxemOutbox.deleteMany()
+  await prisma.praxemOutboxLease.deleteMany()
   await prisma.approval.deleteMany()
 })
 
@@ -250,6 +251,8 @@ describe('prismaOutbox, in Postgres', () => {
       'remediate:apr_1',
     ])
 
+    // The crashed process still holds the delivery lease until it lapses.
+    await prisma.praxemOutboxLease.updateMany({ data: { expiresAt: new Date(0) } })
     setQueueDown(false)
     await process().drainProjections()
     expect(queued.map((entry) => entry.options.key)).toEqual(['remediate:apr_1'])
@@ -282,5 +285,61 @@ describe('prismaOutbox, in Postgres', () => {
     expect((await outbox.pending()).map((entry) => entry.id)).toEqual(['p2', 'p1', 'p3'])
     await outbox.markDelivered(['p1'])
     expect((await outbox.pending()).map((entry) => entry.id)).toEqual(['p2', 'p3'])
+  })
+})
+
+// Bug class: two processes both believing they hold delivery, so a cancel one
+// hands over late takes back a job the other queued behind it.
+describe('prismaOutbox delivery lease, in Postgres', () => {
+  it('reads projections past the jobs, for a process without the lease', async () => {
+    const outbox = prismaOutbox(prisma)
+    const createdAt = new Date().toISOString()
+    await outbox.append([
+      {
+        kind: 'job',
+        id: 'job:k',
+        runner: 'background',
+        job: { actionId: 'approvals.remediate', principal },
+        options: { key: 'k' },
+        invocationId: 'inv_1',
+        createdAt,
+      },
+      {
+        kind: 'projection',
+        id: 'p1',
+        topic: 'resource/note/n1',
+        frame: { t: 'resource.invalidated', resource: { type: 'note', id: 'n1' } },
+        invocationId: 'inv_1',
+        createdAt,
+      },
+    ])
+
+    const read = await outbox.pending(1, { projectionsOnly: true })
+
+    expect(read.map((record) => record.id)).toEqual(['p1'])
+  })
+
+  it('is held by one process at a time, renewed by its holder', async () => {
+    const outbox = prismaOutbox(prisma)
+
+    const taken = await Promise.all([outbox.lease?.('a', 30_000), outbox.lease?.('b', 30_000)])
+
+    expect(taken.filter(Boolean)).toHaveLength(1)
+    const holder = taken[0] ? 'a' : 'b'
+    expect(await outbox.lease?.(holder, 30_000)).toBe(true)
+    expect(await outbox.lease?.(holder === 'a' ? 'b' : 'a', 30_000)).toBe(false)
+  })
+
+  it('passes to another once it lapses, or once its holder releases it', async () => {
+    const outbox = prismaOutbox(prisma)
+
+    await outbox.lease?.('a', 1)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(await outbox.lease?.('b', 30_000)).toBe(true)
+
+    await outbox.release?.('a')
+    expect(await outbox.lease?.('a', 30_000)).toBe(false)
+    await outbox.release?.('b')
+    expect(await outbox.lease?.('a', 30_000)).toBe(true)
   })
 })

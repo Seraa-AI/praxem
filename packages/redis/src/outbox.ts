@@ -17,7 +17,9 @@ import type { IoRedis } from './client'
  * concurrently may both deliver a record, and that is safe — resource
  * projections carry versions and thread events carry cursors, so a client
  * already refuses what it has seen. Adding leases here would buy exactly-once
- * delivery to a client that does not need it.
+ * delivery to a client that does not need it. Nor do jobs and cancels need
+ * one here: they never reach this outbox, which cannot join a transaction, so
+ * the process that committed queues them itself.
  */
 
 export interface RedisOutboxOptions {

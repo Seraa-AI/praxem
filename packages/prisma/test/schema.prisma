@@ -18,6 +18,12 @@ model PraxemOutbox {
   createdAt DateTime @default(now())
 }
 
+model PraxemOutboxLease {
+  name      String   @id
+  holder    String
+  expiresAt DateTime
+}
+
 model Approval {
   id     String @id
   status String

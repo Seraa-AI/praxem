@@ -65,7 +65,9 @@ A `version` column that every write increments is what lets clients order update
 database, written in that same transaction. An action's writes, the projections that describe them,
 and the jobs it schedules then commit together or not at all.
 
-Add the outbox model (the same text is exported as `PRAXEM_OUTBOX_MODEL`):
+Add the outbox models (the same text is exported as `PRAXEM_OUTBOX_MODEL`). The lease holds the one
+process that hands jobs and cancels to their runners, so they reach the queue in the order they were
+recorded:
 
 ```prisma
 model PraxemOutbox {
@@ -74,6 +76,12 @@ model PraxemOutbox {
   kind      String
   payload   Json
   createdAt DateTime @default(now())
+}
+
+model PraxemOutboxLease {
+  name      String   @id
+  holder    String
+  expiresAt DateTime
 }
 ```
 
@@ -144,7 +152,8 @@ execute: async ({ rows }, ctx) => {
 
 After the commit the dispatcher publishes each projection, hands each job to its runner under the
 key it was scheduled with, and deletes the row. A crash before that is picked up by the next process
-to drain; a crash between the enqueue and the delete enqueues again under the same key, which the
+to drain: projections at once, jobs and cancels once the crashed process's delivery lease lapses
+(30 s). A crash between the enqueue and the delete enqueues again under the same key, which the
 runner's job id makes one job.
 
 <Callout type="warn">

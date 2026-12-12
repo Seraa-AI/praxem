@@ -136,8 +136,10 @@ export interface PraxemOptions<A extends App<any> = App<any>> {
   /** How long a turn waits for another process to release its lease. Defaults to 30s. */
   turnWaitMs?: ThreadRuntimeOptions['turnWaitMs']
   /**
-   * How often to retry projections a delivery failure left pending. Set `0` to
-   * drain only at invocation boundaries.
+   * How often to drain the outbox: projections a delivery failure left pending,
+   * and, on the process holding a transactional outbox's lease, jobs other
+   * processes recorded. Set `0` to drain only at invocation boundaries; such a
+   * job then waits for the holder's next commit.
    */
   projectionRetryMs?: number
   /**

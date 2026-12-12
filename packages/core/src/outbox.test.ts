@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createMemoryBackplane } from './backplane'
 import { createMemoryOutbox, createProjectionWorker } from './outbox'
-import type { Outbox, ProjectionRecord } from './outbox'
+import type { CancelRecord, JobRecord, Outbox, OutboxRecord, ProjectionRecord } from './outbox'
 
 const record = (id: string): ProjectionRecord => ({
   id,
@@ -160,5 +160,162 @@ describe('memory outbox', () => {
     const large = await perRead(200_000)
     // Copying the backlog made the larger read about two hundred times slower.
     expect(large).toBeLessThan(Math.max(small, 0.002) * 20)
+  })
+})
+
+const job = (id: string, key: string): JobRecord => ({
+  kind: 'job',
+  id,
+  runner: 'background',
+  job: { actionId: 'reminders.remind', principal: { orgId: 'acme' } },
+  options: { key },
+  invocationId: 'inv_1',
+  createdAt: new Date(0).toISOString(),
+})
+
+const cancel = (id: string, key: string): CancelRecord => ({
+  kind: 'cancel',
+  id,
+  runner: 'background',
+  key,
+  invocationId: 'inv_1',
+  createdAt: new Date(0).toISOString(),
+})
+
+/** One outbox two processes share, with a lease kept as storage would keep it. */
+function sharedOutbox(records: OutboxRecord[]) {
+  const inner = createMemoryOutbox()
+  void inner.append(records)
+  let held: { holder: string; until: number } | undefined
+  const outbox: Outbox = {
+    ...inner,
+    async lease(holder, ttlMs) {
+      const now = Date.now()
+      if (held && held.holder !== holder && now < held.until) return false
+      held = { holder, until: now + ttlMs }
+      return true
+    },
+    async release(holder) {
+      if (held?.holder === holder) held = undefined
+    },
+  }
+  return outbox
+}
+
+function deliverer(
+  outbox: Outbox,
+  holder: string,
+  calls: string[],
+  options: { leaseMs?: number } = {},
+) {
+  const backplane = createMemoryBackplane()
+  return createProjectionWorker({
+    outbox,
+    backplane: {
+      ...backplane,
+      publish: async (topic) => void calls.push(`${holder} publish ${topic}`),
+    },
+    holder,
+    ...options,
+    enqueue: async (record) => void calls.push(`${holder} enqueue ${record.id}`),
+    cancel: async (record) => void calls.push(`${holder} cancel ${record.id}`),
+    onError: () => {},
+  })
+}
+
+// Bug class: two processes draining one outbox hand a cancel over late, after
+// the job armed behind it, and take that job back.
+describe('the delivery lease', () => {
+  it('hands jobs and cancels over from one holder only, while any process publishes', async () => {
+    const outbox = sharedOutbox([cancel('c1', 'k'), job('j1', 'k')])
+    const calls: string[] = []
+    const holder = deliverer(outbox, 'a', calls)
+    const other = deliverer(outbox, 'b', calls)
+
+    await outbox.lease?.('a', 30_000)
+    await outbox.append([record('p1')])
+    await other.drain()
+    await holder.drain()
+
+    expect(calls).toEqual(['b publish collection/item.list', 'a cancel c1', 'a enqueue j1'])
+  })
+
+  it('passes the lease on when its holder stops', async () => {
+    const outbox = sharedOutbox([job('j1', 'k')])
+    const calls: string[] = []
+    const holder = deliverer(outbox, 'a', calls)
+    const other = deliverer(outbox, 'b', calls, { leaseMs: 3 })
+
+    await holder.drain()
+    await outbox.append([job('j2', 'k2')])
+    await other.drain()
+    await holder.stop()
+    // A refusal is trusted for a third of the lease before it is asked again.
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await other.drain()
+
+    expect(calls).toEqual(['a enqueue j1', 'b enqueue j2'])
+  })
+
+  it('stops handing over within a pass once a renewal is refused', async () => {
+    const outbox = sharedOutbox([job('j1', 'k1'), job('j2', 'k2')])
+    const calls: string[] = []
+    const slow = createProjectionWorker({
+      outbox: { ...outbox, lease: async () => calls.length === 0 },
+      backplane: createMemoryBackplane(),
+      holder: 'a',
+      leaseMs: 3,
+      enqueue: async (record) => {
+        calls.push(`a enqueue ${record.id}`)
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      },
+      onError: () => {},
+    })
+
+    await slow.drain()
+
+    expect(calls).toEqual(['a enqueue j1'])
+  })
+
+  it('leaves jobs pending when the lease cannot be read, and still publishes', async () => {
+    const outbox = sharedOutbox([job('j1', 'k'), record('p1')])
+    const calls: string[] = []
+    const errors: unknown[] = []
+    const worker = createProjectionWorker({
+      outbox: {
+        ...outbox,
+        lease: async () => {
+          throw new Error('lease store down')
+        },
+      },
+      backplane: { ...createMemoryBackplane(), publish: async () => void calls.push('publish') },
+      enqueue: async (record) => void calls.push(`enqueue ${record.id}`),
+      onError: (error) => void errors.push(error),
+    })
+
+    await worker.drain()
+
+    expect(calls).toEqual(['publish'])
+    expect(errors).toHaveLength(1)
+    expect((await outbox.pending()).map((entry) => entry.id)).toEqual(['j1'])
+  })
+
+  it('publishes projections queued behind a batch of jobs it may not hand over', async () => {
+    const jobs = Array.from({ length: 5 }, (_, i) => job(`j${i}`, `k${i}`))
+    const outbox = sharedOutbox([...jobs, record('p1')])
+    const calls: string[] = []
+    await outbox.lease?.('a', 30_000)
+    const other = createProjectionWorker({
+      outbox,
+      backplane: { ...createMemoryBackplane(), publish: async () => void calls.push('publish') },
+      holder: 'b',
+      batchSize: 5,
+      enqueue: async (record) => void calls.push(`enqueue ${record.id}`),
+      onError: () => {},
+    })
+
+    await other.drain()
+
+    expect(calls).toEqual(['publish'])
   })
 })
