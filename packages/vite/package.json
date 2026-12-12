@@ -1,6 +1,6 @@
 {
   "name": "@praxem/vite",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Vite dev-server plugin: runs a Praxem app inside vite dev, mounts its routes and takes the socket upgrade.",
   "keywords": [
     "praxem",
