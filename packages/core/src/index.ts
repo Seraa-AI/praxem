@@ -251,6 +251,7 @@ export type {
   ReadDependency,
   CanOptions,
   InvokeOptions,
+  ScheduledOptions,
   InvokeResult,
   ResourceEnvelope,
   RuntimeOptions,

@@ -494,7 +494,8 @@ export function bullmq(options: BullmqOptions): BullmqRunner {
     },
 
     // Asked of every queue, as a cancel is: the key's queue isn't recorded.
-    // One key is one job id, so at most one queue holds it.
+    // A key names one intent, so normally one queue holds it; the first live
+    // job found answers.
     state: async ({ queues: opened }, key) => {
       const id = jobIdOf(key)
       for (const producer of opened.values()) {

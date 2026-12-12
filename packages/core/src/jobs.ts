@@ -443,21 +443,27 @@ export function inlineRunner(): Runner {
   // What is queued and not yet due, by id, so it can be taken back.
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   // What is running now, by id, so `state` can tell it from what is waiting.
-  const running = new Set<string>()
+  // Counted: a key enqueued again while it runs is dispatched again, and the
+  // first run to finish must not clear the one still going.
+  const running = new Map<string, number>()
 
   const dispatch = (job: Job, jobId: string): void => {
     if (!runner) {
       waiting.push({ job, jobId })
       return
     }
-    running.add(jobId)
+    running.set(jobId, (running.get(jobId) ?? 0) + 1)
     // In memory, with no retry: every delivery is the first.
     void runner(job, jobId, { attempt: 1 })
       .catch(() => {
         // Delivery failures belong to the driver. This one has no retry, and
         // says so rather than pretending.
       })
-      .finally(() => running.delete(jobId))
+      .finally(() => {
+        const left = (running.get(jobId) ?? 1) - 1
+        if (left > 0) running.set(jobId, left)
+        else running.delete(jobId)
+      })
   }
 
   return {

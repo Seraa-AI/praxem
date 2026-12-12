@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import { inlineRunner } from './jobs'
-import type { Runner } from './jobs'
+import type { Runner, ScheduledState } from './jobs'
 import { silentSink } from './logger'
 import { createMemoryTransactionalOutbox } from './outbox'
 import { defineApp, definePlugin } from './plugin'
@@ -20,7 +20,7 @@ function gate() {
  * A runner that takes every job and never finishes handing it over, so what
  * was recorded stays waiting in the outbox. `holds` is what it says it has.
  */
-function stuckRunner(holds: 'queued' | undefined = undefined): Runner {
+function stuckRunner(holds: ScheduledState | undefined = undefined): Runner {
   return {
     enqueue: () => new Promise<string>(() => {}),
     cancel: () => new Promise<void>(() => {}),
@@ -28,7 +28,7 @@ function stuckRunner(holds: 'queued' | undefined = undefined): Runner {
   }
 }
 
-function setup(runner: Runner, withOutbox = false) {
+function setup(runner: Runner, { outbox: withOutbox = false } = {}) {
   const started = gate()
   const release = gate()
   const reports = definePlugin({
@@ -99,7 +99,7 @@ describe('runtime.scheduled', () => {
 
   it('counts a job still in the outbox, committed but not yet dispatched, as queued', async () => {
     // The runner never takes it, so the record stays waiting in the outbox.
-    const { runtime } = setup(stuckRunner(), true)
+    const { runtime } = setup(stuckRunner(), { outbox: true })
 
     await runtime.invoke('reports.request', { id: 'r2' }, { principal })
 
@@ -108,7 +108,7 @@ describe('runtime.scheduled', () => {
 
   it('counts a job with a cancel waiting in the outbox as gone', async () => {
     // The runner still says it holds the job; the waiting cancel decides.
-    const { runtime } = setup(stuckRunner('queued'), true)
+    const { runtime } = setup(stuckRunner('queued'), { outbox: true })
 
     await runtime.invoke('reports.request', { id: 'r3' }, { principal })
     await runtime.invoke('reports.withdraw', { id: 'r3' }, { principal })
@@ -122,5 +122,91 @@ describe('runtime.scheduled', () => {
     await expect(runtime.scheduled('report:r4')).rejects.toThrow(
       /runner "background" cannot say what it holds/,
     )
+  })
+
+  it('still reports a running job as running while a cancel for it waits', async () => {
+    // A cancel takes back what is queued, never what is running.
+    const { runtime } = setup(stuckRunner('running'), { outbox: true })
+
+    await runtime.invoke('reports.request', { id: 'r5' }, { principal })
+    await runtime.invoke('reports.withdraw', { id: 'r5' }, { principal })
+
+    expect(await runtime.scheduled('report:r5')).toBe('running')
+  })
+
+  it('reads only the records of the runner it asks', async () => {
+    const { outbox, transactions } = createMemoryTransactionalOutbox()
+    const reports = definePlugin({
+      id: 'reports',
+      actions: (action) => {
+        const build = action({ input: z.object({ id: z.string() }), execute: () => undefined })
+        return {
+          build,
+          // Scheduled on the other runner, under the same key.
+          request: action({
+            input: z.object({ id: z.string() }),
+            execute: (input, ctx) =>
+              ctx.schedule(build, input, { key: `report:${input.id}`, runner: 'durable' }),
+          }),
+        }
+      },
+    })
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [reports] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      runners: { background: stuckRunner(), durable: stuckRunner() },
+      defaultRunner: 'background',
+      outbox,
+      transactions,
+      log: silentSink,
+    })
+
+    await runtime.invoke('reports.request', { id: 'r6' }, { principal })
+
+    expect(await runtime.scheduled('report:r6')).toBeUndefined()
+    expect(await runtime.scheduled('report:r6', { runner: 'durable' })).toBe('queued')
+  })
+
+  it('keeps a key running while a second run of it still is, on the inline runner', async () => {
+    const releases: Array<() => void> = []
+    const runner = inlineRunner()
+    const slow = definePlugin({
+      id: 'slow',
+      actions: (action) => ({
+        build: action({
+          execute: () => new Promise<void>((resolve) => void releases.push(resolve)),
+        }),
+      }),
+    })
+    const runtime = createRuntime({
+      app: defineApp({ plugins: [slow] }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      runners: { background: runner },
+      defaultRunner: 'background',
+      log: silentSink,
+    })
+    const consumer = runner.consume?.((job, jobId) =>
+      runtime.runJob(job, { jobId }).then(() => undefined),
+    )
+    const runs = async (count: number) => {
+      while (releases.length < count) await new Promise((resolve) => setTimeout(resolve, 1))
+    }
+
+    // Enqueued again while running: the inline runner dispatches it again.
+    await runtime.schedule('slow.build', undefined, { key: 'twice' }, { principal })
+    await runs(1)
+    await runtime.schedule('slow.build', undefined, { key: 'twice', replace: true }, { principal })
+    await runs(2)
+
+    releases[0]?.()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(await runtime.scheduled('twice')).toBe('running')
+
+    releases[1]?.()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(await runtime.scheduled('twice')).toBeUndefined()
+    await (await consumer)?.close()
   })
 })

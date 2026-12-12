@@ -347,6 +347,9 @@ export interface InvokeOptions {
   attempt?: number
 }
 
+/** Which runner `scheduled` asks: one the app declared, once it declares any. */
+export type ScheduledOptions = UnscheduleOptions
+
 /** How many waiting outbox records `scheduled` reads for a job not yet dispatched. */
 export const SCHEDULED_OUTBOX_WINDOW = 1_000
 
@@ -1112,9 +1115,10 @@ export class Runtime<A extends App<any> = App<any>> {
    * Asks the runner, after the outbox: a job an action scheduled waits in a
    * transactional outbox between its commit and its dispatch, and is queued
    * as far as anyone asking is concerned; a cancel waiting there means it is
-   * going. The last such record for the key decides. Only the oldest 1,000
-   * waiting records are read, so a backlog deeper than that answers as the
-   * runner sees it.
+   * no longer queued, though a job already running carries on, so the runner
+   * is still asked about that. The last such record for the key decides. Only
+   * the oldest 1,000 waiting records are read, so in a backlog deeper than that
+   * the answer can come from part of what is waiting.
    *
    * A reading, not a lock: the answer can change as soon as it is given. To
    * keep one job per intent, schedule under its key, which a runner holds
@@ -1122,10 +1126,10 @@ export class Runtime<A extends App<any> = App<any>> {
    */
   async scheduled(
     key: string,
-    options: UnscheduleOptions = {},
+    options: ScheduledOptions = {},
   ): Promise<ScheduledState | undefined> {
-    this.assertStorageOpen(`read the schedule "${key}"`)
     const subject = `read the schedule "${key}"`
+    this.assertStorageOpen(subject)
     const { runner, name } = this.runnerFor(subject, options.runner)
     if (!runner.state) {
       throw new RuntimeError(
@@ -1140,13 +1144,16 @@ export class Runtime<A extends App<any> = App<any>> {
       const last = waiting
         .filter(
           (record): record is JobRecord | CancelRecord =>
-            (isJobRecord(record) && record.options.key === key) ||
-            (isCancelRecord(record) && record.key === key),
+            ((isJobRecord(record) && record.options.key === key) ||
+              (isCancelRecord(record) && record.key === key)) &&
+            record.runner === name,
         )
-        .filter((record) => record.runner === name)
         .at(-1)
       if (last?.kind === 'job') return 'queued'
-      if (last?.kind === 'cancel') return undefined
+      // Not queued any more, but a cancel never takes back a running job.
+      if (last?.kind === 'cancel') {
+        return (await runner.state(key)) === 'running' ? 'running' : undefined
+      }
     }
     return runner.state(key)
   }
