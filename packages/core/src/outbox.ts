@@ -179,19 +179,61 @@ export function parseOutboxRecord(value: unknown): OutboxRecord | undefined {
   }
 }
 
-function isJob(value: unknown): value is Job {
+/**
+ * A job read back from a queue, checked rather than trusted. For drivers: what
+ * a queue stores comes back as `unknown`, and anyone with access can add to it.
+ */
+export function isJob(value: unknown): value is Job {
+  if (typeof value !== 'object' || value === null) return false
+  if (!('actionId' in value) || typeof value.actionId !== 'string') return false
+  if (!('principal' in value) || !isPrincipal(value.principal)) return false
+  // Each optional field is absent or what it claims: a job runs as its
+  // surface, joins its thread, is refused by its plugin version, and its
+  // arming joins the request key, so none of them can be taken on trust.
+  if ('surface' in value && !absentOr(value.surface, (s) => s === 'ui' || s === 'agent')) {
+    return false
+  }
+  if ('thread' in value && !absentOr(value.thread, isThread)) return false
+  if ('trace' in value && !absentOr(value.trace, isTrace)) return false
+  if (
+    'pluginVersion' in value &&
+    !absentOr(value.pluginVersion, (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1)
+  ) {
+    return false
+  }
+  return !('arming' in value) || absentOr(value.arming, (a) => typeof a === 'string')
+}
+
+function absentOr(value: unknown, check: (value: unknown) => boolean): boolean {
+  return value === undefined || check(value)
+}
+
+/** Only the fields core reads: an app widens `Principal` with its own. */
+function isPrincipal(value: unknown): boolean {
   return (
     typeof value === 'object' &&
     value !== null &&
-    'actionId' in value &&
-    typeof value.actionId === 'string' &&
-    'principal' in value &&
-    typeof value.principal === 'object' &&
-    value.principal !== null &&
-    'orgId' in value.principal &&
-    typeof value.principal.orgId === 'string' &&
-    // Joins the request key when the job runs, so it must be a string or absent.
-    (!('arming' in value) || value.arming === undefined || typeof value.arming === 'string')
+    'orgId' in value &&
+    typeof value.orgId === 'string' &&
+    (!('userId' in value) || absentOr(value.userId, (id) => typeof id === 'string'))
+  )
+}
+
+function isThread(value: unknown): boolean {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'threadId' in value &&
+    typeof value.threadId === 'string'
+  )
+}
+
+function isTrace(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  if (!('traceId' in value) || typeof value.traceId !== 'string') return false
+  return (
+    !('parentInvocationId' in value) ||
+    absentOr(value.parentInvocationId, (id) => typeof id === 'string')
   )
 }
 

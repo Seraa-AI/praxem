@@ -31,6 +31,15 @@ runners })` registers it. Three rules make any runner correct:
 3. **`retryAfterOf(error)`** is the delay the action asked for (an overloaded service, a rate limit).
    Honour it rather than the queue's own backoff when it is set.
 
+What a queue hands back is `unknown`, and anything with access to the queue can add to it. Check it
+with `isJob(data)` before passing it to `run`: it refuses a job whose surface, thread, trace, plugin
+version or arming is not what a job carries.
+
+A runner may refuse a job it can never queue, options it can't take for instance, by throwing a
+terminal `RuntimeError` (`retryable: false`) from `enqueue`. Recorded by a transactional outbox, such
+a job is dropped and logged as `schedule.refused`, not offered again on every pass, where it would
+hold back every job and cancel behind it under the same key.
+
 Side effects still need their own keys: pass `ctx.execution.idempotencyKey` (stable across retries
 of one job) to the provider. See [Guarantees](/docs/guarantees#external-effects).
 
@@ -104,99 +113,192 @@ error, so cancelling twice, or after the job ran, is the same as once. A running
 back. A runner takes work back with an optional `cancel(key)`; `unschedule` and `replace` refuse
 when the runner has none, rather than reporting a cancel that did nothing.
 
-A key is the runner's job id, so it must be one the queue accepts: BullMQ refuses a custom id with
-a `:` in it.
+A key is the runner's job id, so a runner whose queue restricts ids encodes it. `@praxem/bullmq`
+does ([how](#how-jobs-are-handled)); a driver of your own on BullMQ needs to do the same.
 
-These examples are written against BullMQ 5 and the Temporal TypeScript SDK 1.x. They are not
-installed or run by this repository's tests; the reference app's BullMQ runner is
-(`apps/todo-start/src/server/jobs.ts`).
+`@praxem/bullmq` is tested against BullMQ 6 and a real Redis. The Temporal example below is written
+against the Temporal TypeScript SDK 1.x and isn't run by this repository's tests.
 
 ## BullMQ
 
+`@praxem/bullmq` runs jobs on BullMQ, with as many queues as the app needs. The app registers one
+runner, the connection and the worker. Plugins declare the queues their work runs on:
+
+```sh
+pnpm add @praxem/bullmq bullmq ioredis
+```
+
 ```ts
-// src/server/runner.ts
-import { DelayedError, Queue, UnrecoverableError, Worker, type Job as BullJob } from 'bullmq'
-import { defineRunner, isTerminal, retryAfterOf, spreadIf, type Job } from '@praxem/core'
+import { bullmq } from '@praxem/bullmq'
 
-const QUEUE = 'praxem-jobs'
-const connection = { url: process.env.REDIS_URL }
-
-export const bullmq = defineRunner({
-  name: 'bullmq',
-  start: () => ({ queue: new Queue(QUEUE, { connection }) }),
-
-  enqueue: async ({ queue }, job, options) => {
-    const added = await queue.add(job.actionId, job, {
-      ...spreadIf('delay', options.delayMs),
-      // Same key, same BullMQ job: scheduling an intent twice queues it once.
-      ...spreadIf('jobId', options.key),
-      attempts: 5,
-      backoff: { type: 'exponential', delay: 1_000 },
-    })
-    return String(added.id)
+defineApp({
+  plugins: [todos, mail],
+  runners: {
+    background: bullmq({
+      connection: process.env.REDIS_URL ?? 'redis://127.0.0.1:6379',
+      // The deployment's word: tune a plugin's queue, or route actions yourself.
+      queues: { email: { concurrency: 4 } },
+    }),
   },
-
-  consume: (_opened, run) => {
-    const worker = new Worker<Job>(
-      QUEUE,
-      async (job: BullJob<Job>, token) => {
-        try {
-          // The BullMQ id is stable across retries, so a retry is idempotent.
-          await run(job.data, String(job.id))
-        } catch (error) {
-          if (isTerminal(error)) throw new UnrecoverableError(String(error))
-          const retryAfterMs = retryAfterOf(error)
-          if (retryAfterMs !== undefined && token) {
-            await job.moveToDelayed(Date.now() + retryAfterMs, token)
-            throw new DelayedError()
-          }
-          throw error
-        }
-      },
-      { connection, concurrency: 4 },
-    )
-    return { close: () => worker.close() }
-  },
-
-  // A delayed job is removed by its id, which is its key; a repeating one by its scheduler.
-  // A job already running is not removed.
-  cancel: async ({ queue }, key) => {
-    await queue.removeJobScheduler(key)
-    await queue.remove(key)
-  },
-
-  stop: ({ queue }) => queue.close(),
 })
 ```
 
 ```ts
-defineApp({ plugins, runners: { background: bullmq } })
+import { queue, queues } from '@praxem/bullmq'
+
+export const mail = definePlugin({
+  id: 'mail',
+  extensions: [
+    queues({
+      queues: { email: { concurrency: 2, limiter: { max: 10, duration: 1_000 } }, digests: {} },
+      default: 'email', // where this plugin's actions go
+    }),
+  ],
+  actions: (action) => ({
+    send: action({ input, execute }),
+    digest: action({ extensions: [queue('digests')], execute }), // this one goes elsewhere
+  }),
+})
 ```
 
-### Repeating jobs
+Call sites never name a queue: `ctx.schedule(mail.send, input)` goes wherever the action is routed.
+The first match wins:
 
-A queue that keeps time, as BullMQ does, can own a recurring job: Praxem runs each firing as the
-action it names, with its own job id, so each firing is its own intent. Declare the option on the
-runner and read it in `enqueue`:
+1. an app queue's `actions` (`bullmq({ queues: { urgent: { actions: [mail.actions.send] } } })`),
+2. the action's `queue(...)` extension,
+3. its plugin's `default`,
+4. `defaultQueue` (`praxem` unless set).
+
+Each queue has its own worker, `concurrency`, `limiter`, `attempts`, `backoff` and retention.
+Settings layer from the package defaults (3 attempts, exponential backoff from 1 s, completed jobs
+kept an hour and at most 1,000, failed ones a week) through `defaults`, the plugin, and the app's
+`queues`. Only settings actually given count: one written as `undefined` leaves the layer below it
+standing. A misspelt setting, or an unknown field inside one, is refused where it is written: by
+`bullmq()`, or by `definePlugin`. Everything that could send a job nowhere is refused when the
+runner starts: a route to a queue nobody declares, or a queue two plugins declare without the app
+settling it.
+
+A process can work only some queues: `bullmq({ connection, consume: ['email'] })` makes a mail
+worker, and the other queues wait for theirs.
+
+### How jobs are handled
+
+- **The key is the job id.** BullMQ refuses an id that is an integer, or that contains `:` unless it
+  splits into exactly three parts. A key can be any string, and Praxem's own are built with colons,
+  so each one is encoded into an id BullMQ accepts, and the action still runs under the key the
+  runtime chose. Look a Praxem job up through Praxem, not by its key on the BullMQ queue.
+- **Every job has a key.** Inside an action the runtime always gives one (`<request>:schedule:<n>`
+  unless you pass your own). A `runtime.schedule` outside an action without one is given
+  `job_<uuid>`, which it returns and `unschedule` takes. BullMQ's own counter is never used: it
+  restarts on each queue, and two queues' job 1 would share a request key.
+- **A replacement lands, or says why.** `schedule(..., { replace: true })` cancels the job under its
+  key, then queues the new one. If the old job finished in between, it is cleared. If it is still
+  running, BullMQ can't take it back, and the enqueue fails rather than quietly keeping the old job:
+  outside an action the call throws; inside one, a transactional outbox delivers the replacement
+  again on its next pass, once the old job is done, and without one the failure is logged as
+  `schedule.enqueue-failed` and the replacement dropped. Two processes replacing one key at once
+  leave one of the replacements standing.
+- **A terminal refusal fails for good**, on its first attempt: validation, forbidden, not found.
+- **A refusal with a known while waits it out** without spending an attempt, for example another
+  attempt holding the request key, or a job from a newer plugin version. It waits up to
+  `maxDeferrals` times (5), then fails like any other error.
+- **Anything else** fails the attempt, and the queue's backoff decides the next.
+- The job's BullMQ name is its action id, so a dashboard reads in the app's own words.
+
+### Hooks and named handlers
+
+A queue can react to its jobs, as Nest's `@OnWorkerEvent` does, and run jobs by name with code of
+its own, as a Nest `@Processor` does. A plugin gives them as the server half of `queues`, built from
+the app's services. The app gives them in `bullmq({ queues })`, and both run:
 
 ```ts
-declare module '@praxem/core' {
-  interface RunnerOptions {
-    background: { repeat?: { pattern: string; tz?: string } }
-  }
-}
-
-enqueue: async ({ queue }, job, options) => {
-  if (options.repeat && options.key) {
-    // One scheduler per key: scheduling the same key again replaces its rule.
-    await queue.upsertJobScheduler(options.key, options.repeat, { name: job.actionId, data: job })
-    return options.key
-  }
-  // ... a one-off job, as above
-}
+queues(
+  { queues: { email: {} }, default: 'email' },
+  {
+    server: ({ alerts }: { alerts: Service<Alerts> }) => ({
+      email: {
+        on: {
+          dead: ({ job, error }) => alerts().page(`${job.name} failed for good`, error),
+          failed: ({ job, error, log }) =>
+            log.warn('mail.retrying', error.message, { job: job.id }),
+        },
+        handlers: {
+          // A job another system puts on the queue, by name.
+          // Its data is `unknown`: anything can put a job on a queue.
+          'ses.bounce': async (job, { runtime }) => {
+            await runtime.invoke('mail.recordBounce', job.data, { principal: { orgId: 'mail' } })
+          },
+        },
+      },
+    }),
+  },
+)
 ```
 
-`ctx.unschedule(key)` then stops it, through the runner's `cancel`.
+| Hook        | When                                                                |
+| ----------- | ------------------------------------------------------------------- |
+| `completed` | The job finished                                                    |
+| `failed`    | An attempt failed, and the job will be tried again                  |
+| `dead`      | It failed for good: out of attempts, or refused in a way none fixes |
+| `stalled`   | It lost its worker mid-run and is offered again                     |
+
+A hook that throws is logged as `runner.hook-failed`, and the worker carries on. A handler's name
+can't be an action's id, since the queue couldn't tell which to run. Add a job for a handler through
+the opened queue, the equivalent of Nest's `@InjectQueue`:
+
+```ts
+const background = bullmq({ connection })
+// once started:
+await background.queue('email').add('ses.bounce', payload)
+```
+
+A worker of your own, built with BullMQ options this package doesn't offer, runs Praxem's jobs
+the same way through `deliver(run, job, token, { maxDeferrals })`. Its `run` is the one a runner's
+`consume` is handed, `(job, jobId) => runtime.runJob(job, { jobId })`.
+
+While Redis is out of reach, each queue says so as `runner.unreachable` at most once a minute,
+whether its queue or its worker noticed. Every other failure BullMQ reports (a lost lock, a result
+it couldn't store, a repeating job it couldn't schedule again) is logged as `runner.worker-error`,
+every time.
+
+Stopping waits for each worker to finish the jobs it holds, for up to `closeTimeoutMs` (30 seconds).
+Past that, or while Redis is out of reach, when BullMQ's own close never returns, it goes on without
+the worker, logged as `runner.close-abandoned`. A job left that way is offered again once BullMQ
+sees its worker gone, and runs under the same request key.
+
+### Per-job options and repeating jobs
+
+Declare `BullmqJobOptions` on the runner to offer BullMQ's options at each call site:
+
+```ts
+import type { BullmqJobOptions } from '@praxem/bullmq'
+
+declare module '@praxem/core' {
+  interface RunnerOptions {
+    background: BullmqJobOptions // priority, attempts, backoff, lifo, repeat
+  }
+}
+
+// Lower runs sooner among prioritised jobs, and every job without a priority runs before any
+// job with one: to make a job urgent, give the rest a higher number.
+await ctx.schedule(nightlyExport, input, { runner: 'background', priority: 10 })
+await ctx.schedule(digest, input, {
+  runner: 'background',
+  key: `digest-${userId}`,
+  repeat: { pattern: '0 8 * * *', tz: 'Europe/London' },
+})
+```
+
+A schedule's options are checked when the job is queued, and one BullMQ would misread is refused as
+terminal: a misspelt field of a `repeat` rule, a `repeat` without a key or with a `delayMs`, a
+priority past 2,097,151. Outside an action the call throws. Inside one that happens after the
+commit: a transactional outbox drops the job and logs `schedule.refused`, and without one it is
+logged as `schedule.enqueue-failed`.
+
+A repeating job needs a `key`: it names the schedule, scheduling the key again replaces its rule,
+and `ctx.unschedule(key)` stops it. Each firing runs as its own intent. `unschedule` looks for the
+key in every queue, so it works without knowing where the action was routed. A job that is already
+running is not taken back.
 
 A web process that only enqueues starts with `praxem.start()`; a worker that consumes starts with
 `praxem.startCombined()`, from the same app.
@@ -335,20 +437,19 @@ await ctx.schedule(remediate, input, { runner: 'nightly' })
 Without a runner a call is offered only what every runner accepts. That's `delayMs`, `key` and
 `threadId`, plus anything in `JobOptions`, the interface for options every runner understands.
 
-The driver reads its own options, typed:
+A driver of your own reads its options typed. This one is for a queue that keys jobs as given, so
+it encodes nothing; on BullMQ, use `@praxem/bullmq`, which does:
 
 ```ts
-export const bullmq = defineRunner<{ queue: Queue }, RunnerOptionsOf<'background'>>({
-  name: 'bullmq',
-  start: () => ({ queue: new Queue(QUEUE, { connection }) }),
-  enqueue: async ({ queue }, job, options) => {
-    const added = await queue.add(job.actionId, job, {
+export const background = defineRunner<{ queue: TaskQueue }, RunnerOptionsOf<'background'>>({
+  name: 'tasks',
+  start: () => ({ queue: openTaskQueue() }),
+  enqueue: async ({ queue }, job, options) =>
+    queue.push(job, {
       ...spreadIf('priority', options.priority),
       ...spreadIf('attempts', options.attempts),
-      ...spreadIf('jobId', options.key),
-    })
-    return String(added.id)
-  },
+      ...spreadIf('id', options.key),
+    }),
 })
 ```
 

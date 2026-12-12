@@ -2365,7 +2365,14 @@ export class Runtime<A extends App<any> = App<any>> {
     return [...matches.values()]
   }
 
-  /** Hand a recorded job to its runner, under the key it was scheduled with. */
+  /**
+   * Hand a recorded job to its runner, under the key it was scheduled with.
+   *
+   * A runner that refuses the job as terminal (options it can never take, say)
+   * has said no pass will go better, so the record is dropped, loudly. Left
+   * pending, it would be offered every pass for ever and hold back every job
+   * and cancel recorded after it under the same key.
+   */
   private async enqueueRecorded(record: JobRecord): Promise<void> {
     const runner = this.options.runners?.[record.runner]
     if (!runner) {
@@ -2373,7 +2380,17 @@ export class Runtime<A extends App<any> = App<any>> {
         `Job ${record.id} names runner "${record.runner}", which this app does not declare`,
       )
     }
-    await runner.enqueue(record.job, record.options)
+    try {
+      await runner.enqueue(record.job, record.options)
+    } catch (error) {
+      if (!isTerminal(error)) throw error
+      this.log.error(
+        'schedule.refused',
+        `Runner "${record.runner}" refused the job "${record.job.actionId}" scheduled, and no ` +
+          'retry would change that: it is dropped.',
+        { error, jobId: record.id, invocationId: record.invocationId },
+      )
+    }
   }
 
   /** Hand a recorded cancel to its runner. */

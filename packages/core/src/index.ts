@@ -206,6 +206,7 @@ export type {
 export {
   createMemoryTransactionalOutbox,
   isCancelRecord,
+  isJob,
   isJobRecord,
   parseOutboxRecord,
 } from './outbox'
