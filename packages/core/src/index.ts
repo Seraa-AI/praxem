@@ -83,6 +83,8 @@ export type {
   Plugin,
   PluginDefinition,
   PluginActions,
+  PluginFacilities,
+  ServiceBindings,
   PluginResources,
   ResourceRecord,
   StoreFactory,
@@ -111,8 +113,17 @@ export type {
   ServicesSource,
 } from './extension'
 
-export { defineService } from './service'
-export type { AnyService, Service, ServiceDefinition, ServiceKind, ServiceRecord } from './service'
+export { defineService, service } from './service'
+export type {
+  AnyService,
+  RequirementRecord,
+  Service,
+  ServiceDefinition,
+  ServiceKind,
+  ServiceRecord,
+  ServiceRequirement,
+  ServiceValues,
+} from './service'
 
 // Middleware (auth and every other check that wraps an invocation)
 export { chainMiddleware, scope, unless, when } from './middleware'

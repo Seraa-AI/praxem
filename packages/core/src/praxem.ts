@@ -23,7 +23,7 @@ import type { AnyPlugin, App } from './plugin'
 import { Lifecycle } from './lifecycle'
 import type { LifecycleHooks } from './lifecycle'
 import { createRuntime, Runtime } from './runtime'
-import { serviceHooks } from './service'
+import { serviceHooks, servicesToOpen } from './service'
 import { consoleSink, createLogger } from './logger'
 import type { LogSink } from './logger'
 import type { Logger } from './logger'
@@ -509,7 +509,7 @@ export function createPraxem<A extends App<any>>(options: PraxemOptions<A>): Pra
   // one: a runner is a service that also has somewhere to put work and
   // somewhere to take it from. A plugin hook that schedules must find it open.
   const appHooks = [
-    ...serviceHooks(options.app.services),
+    ...serviceHooks(servicesToOpen(options.app)),
     ...runners.map(([className, runner]) => ({
       name: `runner ${className}`,
       ...hooksOf(runner),

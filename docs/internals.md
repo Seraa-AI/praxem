@@ -140,7 +140,7 @@ actions: (action) => ({
 })
 ```
 
-`action` is an `ActionFactory<{ store: Stores }>` (`action.ts:86`). `.with()` returns a _new_ factory whose `Facilities` is the intersection, and whose provider is a closure that awaits both and merges (`action.ts:114`). By the time `execute` is checked, `Facilities` is already concrete.
+`action` is an `ActionFactory<PluginFacilities<Stores, Needs>>`: the plugin's stores, plus `services` when it `requires` any (`plugin.ts`). `.with()` returns a _new_ factory whose `Facilities` is the intersection, and whose provider is a closure that awaits both and merges (`action.ts:114`). By the time `execute` is checked, `Facilities` is already concrete.
 
 `packages/core/src/context.test-d.ts` guards this end to end, and is mutation-checked: degrade the intersection to a union, or collapse the composed return to `ContextProvider<object>`, and the build goes red.
 
@@ -188,11 +188,14 @@ const ctx = {
   trace,
   invoke,
   ...(plugin.store ? { store: env.stores.forCurrentPlugin() } : {}),
+  ...(plugin requires anything ? { services: servicesFor(plugin) } : {}),
   ...facilities,
 }
 ```
 
-`runtime.ts:136`. The plugin's own stores are base context; composed facilities layer on top.
+`runtime.ts:136`. The plugin's own stores and services are base context; composed facilities layer on top.
+
+**`ctx.services` is not a service bag.** The thesis says context is "composed, never a service bag", and this looks like one. It isn't one in the sense that matters: a plugin names each key it uses, typed by its own interface (`requires: { analytics: service<Analytics>() }`), and `defineApp` refuses an app that can't provide one that fits. The view is narrowed to the plugin's declared keys, so an app's other services stay out of reach. It is base context rather than a `.with()` facility for the reason stores are: it is declared once per plugin and no action varies in whether it has it. The view is built once per plugin (`serviceView`) out of getters, so one object serves every invocation and a read before `start()` fails with the service's own message. `bind` resolves per plugin, a binding first and the app's service second; a bound service opens with the app's, once per instance, named `${pluginId}.${key}` in lifecycle errors (`servicesToOpen`). What the compiler can't see, a plugin widened to `AnyPlugin` or composed in JavaScript, `defineApp` checks at boot: each required key provided, each binding naming an installed plugin and a key it requires.
 
 10. Run `execute`. A throw is wrapped by `asRuntimeError` (`runtime.ts:319`) and nothing is published — though see the caveat in §5.
 11. Validate output if a schema was declared. A read that fails its own schema throws; a mutation that fails after committing is reported through `onWarning` and still returns, because discarding a successful write to punish a schema mismatch loses more than it protects.

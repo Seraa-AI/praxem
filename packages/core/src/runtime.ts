@@ -21,6 +21,7 @@ import { consoleSink, createLogger } from './logger'
 import type { Logger, LogSink } from './logger'
 import type { PartRecord } from './part'
 import { baseContext } from './context'
+import { serviceView } from './service'
 import type {
   ActionContext,
   Invoke,
@@ -493,6 +494,7 @@ export class Runtime<A extends App<any> = App<any>> {
    */
   readonly log: Logger
   private readonly storeFactories = new Map<string, StoreFactory<StoreRecord>>()
+  private readonly serviceViews = new Map<string, object>()
   /** What each event runs, by its name. See `bindReactions`. */
   private readonly reactions: ReadonlyMap<string, readonly Reaction[]>
 
@@ -1765,7 +1767,9 @@ export class Runtime<A extends App<any> = App<any>> {
           ...baseContext(env),
           // A plugin's own stores are base context, not a composed facility: the
           // plugin declared them once, and no action varies in whether it has them.
+          // Its services likewise.
           ...(plugin.store ? { store: env.stores.forCurrentPlugin() } : {}),
+          ...this.servicesFor(plugin),
           ...facilities,
         }
 
@@ -2180,8 +2184,8 @@ export class Runtime<A extends App<any> = App<any>> {
 
   /**
    * Discovery runs with the same facilities an action would get — the plugin's
-   * stores and the caller's principal — but records no changes, because it
-   * reads.
+   * stores and services and the caller's principal — but records no changes,
+   * because it reads.
    */
   private async discoveryContext(
     type: string,
@@ -2207,6 +2211,7 @@ export class Runtime<A extends App<any> = App<any>> {
       ctx: {
         ...baseContext(env),
         ...(plugin.store ? { store: env.stores.forCurrentPlugin() } : {}),
+        ...this.servicesFor(plugin),
       },
     }
   }
@@ -2592,6 +2597,26 @@ export class Runtime<A extends App<any> = App<any>> {
     const factory = plugin.store(this.app.services) as StoreFactory<StoreRecord>
     this.storeFactories.set(plugin.id, factory)
     return factory
+  }
+
+  /**
+   * `{ services }` for a plugin's context, or nothing when it requires none —
+   * the way `store` is there only for a plugin that declared one. One view per
+   * plugin, reading the app's services when used.
+   */
+  private servicesFor(plugin: AnyPlugin): { services?: object } {
+    if (Object.keys(plugin.requires).length === 0) return {}
+
+    const cached = this.serviceViews.get(plugin.id)
+    if (cached) return { services: cached }
+
+    // What was bound for this plugin first, then the app's default.
+    const view = serviceView(plugin.requires, {
+      ...this.app.services,
+      ...this.app.bind[plugin.id],
+    })
+    this.serviceViews.set(plugin.id, view)
+    return { services: view }
   }
 
   private envFor(
