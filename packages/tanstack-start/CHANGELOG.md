@@ -1,5 +1,14 @@
 # @praxem/tanstack-start
 
+## 0.5.0
+
+### Patch Changes
+
+- Updated dependencies [0c7286f]
+- Updated dependencies [4129819]
+  - @praxem/core@0.5.0
+  - @praxem/node-ws@0.5.0
+
 ## 0.4.0
 
 ### Patch Changes
