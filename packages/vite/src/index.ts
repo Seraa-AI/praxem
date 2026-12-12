@@ -1,6 +1,6 @@
 import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
-import type { Praxem, ProcessRole } from '@praxem/core'
+import type { App, Praxem, ProcessRole } from '@praxem/core'
 import {
   attachNodeSockets,
   createNodeMiddleware,
@@ -16,7 +16,11 @@ import type { Plugin } from 'vite'
 const ACTIVE = Symbol.for('praxem.vite.active')
 type ActiveHost = typeof globalThis & { [ACTIVE]?: () => Promise<void> }
 
-export interface PraxemViteOptions {
+/**
+ * Generic in the app, so `onStart` is handed the runtime as typed as the one
+ * passed in: its runners, its actions, its callers.
+ */
+export interface PraxemViteOptions<A extends App<any> = App<any>> {
   /**
    * The runtime, or a function returning it. Pass a function.
    *
@@ -27,7 +31,7 @@ export interface PraxemViteOptions {
    * restart is before the previous dev server has closed it, so it can only
    * serve the first start.
    */
-  praxem: Praxem | (() => Praxem | Promise<Praxem>)
+  praxem: Praxem<A> | (() => Praxem<A> | Promise<Praxem<A>>)
   /**
    * Serve Praxem's HTTP routes from the dev server under this path, such as
    * `'/api'`. Pass the same value as `createPraxem({ prefix })`.
@@ -44,7 +48,7 @@ export interface PraxemViteOptions {
    */
   role?: Extract<ProcessRole, 'combined' | 'server'>
   /** Runs once the runtime has started, before the first request: seed data, for instance. */
-  onStart?: (praxem: Praxem) => void | Promise<void>
+  onStart?: (praxem: Praxem<A>) => void | Promise<void>
   /** Passed to `attachNodeSockets`: the socket path, frame limits, session revalidation. */
   sockets?: NodeWebSocketOptions
 }
@@ -71,8 +75,8 @@ export interface PraxemViteOptions {
  * `@praxem/node-ws`, `praxem.mount` for a fetch-style server entry, or the Nest
  * module.
  */
-export function praxem(options: PraxemViteOptions): Plugin {
-  let runtime: Praxem | undefined
+export function praxem<A extends App<any>>(options: PraxemViteOptions<A>): Plugin {
+  let runtime: Praxem<A> | undefined
   let sockets: NodeWebSocketAdapter | undefined
   let detach: (() => void) | undefined
   let closing: Promise<void> | undefined

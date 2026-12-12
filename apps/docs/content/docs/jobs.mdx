@@ -252,6 +252,13 @@ const background = bullmq({ connection })
 await background.queue('email').add('ses.bounce', payload)
 ```
 
+Code that didn't build the runner reaches it through the Praxem object, as the app declared it and
+with its own type, so a test harness or a health check needs no reference of its own:
+
+```ts
+const counts = await praxem.runners.background.queue('email').getJobCounts()
+```
+
 A worker of your own, built with BullMQ options this package doesn't offer, runs Praxem's jobs
 the same way through `deliver(run, job, token, { maxDeferrals })`. Its `run` is the one a runner's
 `consume` is handed, `(job, jobId) => runtime.runJob(job, { jobId })`.

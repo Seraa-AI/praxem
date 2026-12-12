@@ -210,6 +210,17 @@ export interface Praxem<A extends App<any> = App<any>> {
    */
   readonly log: Logger
   /**
+   * The app's runners, as `defineApp` was given them, each with its own type:
+   * `praxem.runners.background.queue('email')` on a BullMQ runner. For what
+   * belongs to the host rather than to an action: a test harness pausing
+   * queues, a health check reading counts.
+   *
+   * Scheduling still goes through `ctx.schedule` and `runtime.schedule`, which
+   * route, key and hold the work; a job added to a queue by hand is none of
+   * those.
+   */
+  readonly runners: A['runners']
+  /**
    * Open Praxem alongside an embedded HTTP host and return that host unchanged.
    *
    * Framework server entries use this instead of reproducing lifecycle and
@@ -784,6 +795,7 @@ export function createPraxem<A extends App<any>>(options: PraxemOptions<A>): Pra
         (request, principal) => handler(request, callerFor(runtime, principal)),
       ),
     log,
+    runners: options.app.runners,
     async mount(host, mountOptions = {}) {
       const processHost = globalThis as {
         process?: {

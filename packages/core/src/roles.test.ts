@@ -580,3 +580,13 @@ describe('An embedded host in a split deployment', () => {
     await praxem.close()
   })
 })
+
+describe('praxem.runners', () => {
+  it('is the runners the app declared, the same instances', () => {
+    const background = inlineRunner()
+    const praxem = runtimeFor(defineApp({ plugins: [], runners: { background } }))
+
+    // The one a host pauses or counts must be the one the runtime schedules on.
+    expect(praxem.runners.background).toBe(background)
+  })
+})
