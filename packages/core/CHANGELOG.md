@@ -1,5 +1,57 @@
 # @praxem/core
 
+## 0.6.0
+
+### Minor Changes
+
+- 4a40e2c: Plugins can use the host's services, such as PostHog or S3, through `requires` and `ctx.services`, and an app can give one plugin its own with `bind`.
+
+  - `requires: { analytics: service<Analytics>() }` on `definePlugin` names each service a plugin uses by the interface it needs, not the vendor client that provides it.
+  - `ctx.services.analytics` holds that service, already opened. It's there in actions built through the plugin's `actions` factory, its resources' `list` and `resolve`, and its middleware, however the action runs: called, scheduled or on an event. It holds only what the plugin declared, and is absent when the plugin requires nothing.
+  - `defineApp` needs a service under each required key whose value fits the interface. A missing or mismatched service is a compile error. For a plugin the compiler can't see, such as one typed `AnyPlugin`, a missing service is refused when `defineApp` runs.
+  - `defineApp({ bind: { billing: { files: receipts } } })` gives one plugin its own service in place of the app's, by plugin id and required key. A bound service must fit the plugin's interface. When every plugin requiring a key is bound, the app needs no default for it. Binding a plugin that isn't installed, or a key it doesn't require, is a compile error, and is refused again when `defineApp` runs. Bound services open and close with the app's, once per instance.
+  - A store's `(services) => …` parameter is still checked as before, and `bind` doesn't reach it. A plugin can use both.
+  - New exports: `service`, `ServiceRequirement`, `RequirementRecord`, `ServiceValues`, `PluginFacilities`, `ServiceBindings`.
+
+  Breaking:
+
+  - `Plugin` has a required `requires`, and `App` a required `bind`, so code that builds either by hand needs one (`{}` will do).
+  - `Plugin` has a tenth type parameter, `Needs`, and `AnyPlugin` passes `any` for it. Code that matches `Plugin<…>` by position may need updating, and a value typed as plain `Plugin` no longer accepts a plugin that uses `requires`: type it `AnyPlugin` to accept any plugin.
+
+- 9158709: `praxem.runners` gives the app's runners to the host, each with its own type: `praxem.runners.background.queue('email')` on a BullMQ runner, for a test harness or a health check, with no reference kept on the side.
+
+  `defineApp` keeps each runner's type, and `App` has a third type parameter, `Runners`, defaulting to `Record<string, Runner>`.
+
+  Breaking: an app's `runners` is now typed exactly, so indexing it with an arbitrary string (`app.runners[name]`) no longer compiles. Name the runner, or widen with a `Record<string, Runner>` annotation where the name is dynamic.
+
+  Also breaking, for the same reason: a bare `Praxem` (typed as any app's) can no longer be passed where a `Praxem<typeof app>` of an app with named runners is expected. Keep the app's own type where the runtime is created and passed around; `@praxem/vite` now does (below).
+
+### Patch Changes
+
+- eabe728: An action run as a job knows which attempt it is: `ctx.execution.attempt`, from 1. BullMQ passes `attemptsMade + 1`; a wait for a known while, or a redelivery after a stall, keeps the number. The inline runner, which doesn't retry, always passes 1. It's absent for work that isn't a job.
+
+  A runner hands it over as the third argument of the `run` it's given in `consume`, `run(job, jobId, { attempt })`. `runJobOptions(jobId, delivery)` turns that into what `runtime.runJob` takes, leaving the attempt out when the runner gave none. A worker of your own calls `runtime.runJob(job, runJobOptions(jobId, delivery))`. New exports: `runJobOptions`, and the types `RunJob` and `Delivery`.
+
+- de11a99: A guard sees what a discovery read targets: `resource` for a `list`, a `resolve`, or a watch of a record or list, and `collection`, by name, for a watch of a list. Both are absent for an action. A rule can then be declared per resource, as an extension a guard reads, rather than per plugin, so a plugin can open one resource to a kind of caller and keep another closed. `projectExtensions` asks the same guards with the same `resource`, so a caller is shown only the resources it may read; `can` and `manifest`, which ask about actions, see neither. A list claimed by several resources is asked of each, with its own. New exported type: `CollectionRef`.
+- c15996d: `runtime.scheduled(key, { runner? })` says where a keyed job stands: `'queued'`, `'running'`, or `undefined` once it finished, failed for good, was taken back, or never existed. A job committed to a transactional outbox but not yet dispatched already reads as `'queued'`, and one with a cancel waiting there as gone, unless it is already running: a cancel never takes back a running job. It's a reading, not a lock.
+
+  A runner reports with a new optional `state(key)`, also on `defineRunner`. The BullMQ runner has one: a repeating rule that stands is `'queued'`, an active job `'running'`. The inline runner has one too. `scheduled` names a runner without one rather than guessing. New exported types: `ScheduledState`, `ScheduledOptions`.
+
+- 9ab2158: An action can run without a transaction, for work that waits on a model, a provider or a person: `action({ transaction: false })`.
+
+  - Its body holds no transaction. Each `ctx.invoke` it makes commits on its own and is delivered when it does, so a long run shows its progress while it waits. A failed step can be caught and the action carries on. One that isn't caught fails the action, and the steps that committed stay committed.
+  - Each `ctx.store` write commits alone, together with its projection.
+  - `ctx.schedule`, `ctx.unschedule` and `ctx.event.emit` are persisted at the call, through the outbox where there is one, before the action's outcome, failed or not, and kept whatever the action does next. One that can't be persisted fails the action. Each attempt is its own intent: give a schedule its own `key` if a retry must not queue it twice. An emit takes none, so a retried action emits again. `ctx.tx` is `undefined`.
+  - Its result's `changes`, and its error's `invalidate`, name everything its steps and writes committed, once each, a failed step's included, so a client without a socket stays current.
+  - Guards, validation, the principal, the request key and tracing are unchanged.
+  - Called with `ctx.invoke` from an action that has a transaction, it is refused, before any thread turn opens for it: schedule it, or set `transaction: false` on the caller too.
+  - `ctx.invoke(action, input, { requestKey })` names a step's work, from a `transaction: false` action. A retried action runs its body again, and a step whose key already committed returns its stored outcome instead of running twice. The same key with different input is refused. It needs the idempotency store `createPraxem` has by default. A `requestKey` on a call that joins its caller's transaction is refused.
+
+  `InvokeFromActionOptions` is now exported.
+
+  Nothing replays or resumes a retried action, and keys don't make a provider's side effect happen once: pass the step's key to the provider's own idempotency API where it has one.
+  - @praxem/protocol@0.6.0
+
 ## 0.5.0
 
 ### Minor Changes
