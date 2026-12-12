@@ -13,7 +13,8 @@
       "@praxem/vite",
       "@praxem/nest",
       "@praxem/tanstack-start",
-      "@praxem/prisma"
+      "@praxem/prisma",
+      "@praxem/bullmq"
     ]
   ],
   "linked": [],

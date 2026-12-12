@@ -26,6 +26,7 @@
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.41",
+    "@praxem/bullmq": "workspace:*",
     "@praxem/client": "workspace:*",
     "@praxem/core": "workspace:*",
     "@praxem/node-ws": "workspace:*",
