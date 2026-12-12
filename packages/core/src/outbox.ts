@@ -37,8 +37,8 @@ export interface JobRecord {
   kind: 'job'
   /**
    * `job:<key>`, so scheduling one intent twice is one record. A replacement's
-   * is `job:<request>:<n>`, the call that asked for it, so two replacements of
-   * one key stay two records behind their cancels.
+   * is `job:<request>:replace:<n>`, the call that asked for it, so two
+   * replacements of one key stay two records behind their cancels.
    */
   id: string
   /** The runner's name in `defineApp({ runners })`. Records outlive processes. */
@@ -59,8 +59,8 @@ export interface JobRecord {
 export interface CancelRecord {
   kind: 'cancel'
   /**
-   * `cancel:<request>:<n>`, the call that asked for it; a replacement's job
-   * shares it. Delivering it twice is harmless; delivering it late, after a job
+   * `cancel:<request>:unschedule:<n>`, or `cancel:<request>:replace:<n>`
+   * beside the replacement's job. Delivering it twice is harmless; delivering it late, after a job
    * armed behind it under the same key, is not, which is why a pass holds back
    * what follows a failed record.
    */
@@ -181,7 +181,9 @@ function isJob(value: unknown): value is Job {
     typeof value.principal === 'object' &&
     value.principal !== null &&
     'orgId' in value.principal &&
-    typeof value.principal.orgId === 'string'
+    typeof value.principal.orgId === 'string' &&
+    // Joins the request key when the job runs, so it must be a string or absent.
+    (!('arming' in value) || value.arming === undefined || typeof value.arming === 'string')
   )
 }
 

@@ -32,6 +32,11 @@ definePlugin({
 
         // @ts-expect-error a runner the app does not declare
         await ctx.schedule(later, { id: 'a' }, { runner: 'nightly' })
+
+        // Taken back from a declared runner, and only from one.
+        await ctx.unschedule('k', { runner: 'durable' })
+        // @ts-expect-error a runner the app does not declare
+        await ctx.unschedule('k', { runner: 'nightly' })
       },
     })
 

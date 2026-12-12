@@ -113,6 +113,21 @@ function setup(options: { transactional?: boolean; runner?: Runner; idempotency?
               await ctx.schedule(remind, { reminderId, at }, { key: `remind:${reminderId}` })
             },
           }),
+          replaceUnkeyed: defineAction({
+            input: z.object({ reminderId: z.string() }),
+            execute: async ({ reminderId }, ctx) => {
+              await ctx.schedule(remind, { reminderId, at: '10:00' }, { replace: true })
+            },
+          }),
+          planThenMove: defineAction({
+            input: z.object({ reminderId: z.string() }),
+            execute: async ({ reminderId }, ctx) => {
+              // A plain key shaped like the replacement's call id would be.
+              const lookalike = `${ctx.execution.idempotencyKey ?? ''}:2`
+              await ctx.schedule(remind, { reminderId: 'other', at: '08:00' }, { key: lookalike })
+              await ctx.invoke(move, { reminderId, at: '10:00' })
+            },
+          }),
           moveNested: defineAction({
             input: z.object({ reminderId: z.string() }),
             execute: async ({ reminderId }, ctx) => {
@@ -369,7 +384,8 @@ describe('unscheduling', () => {
   })
 
   it('records the same ids when a request that replaces in a nested call is retried', async () => {
-    const { runtime, outbox } = setup({ transactional: true, idempotency: false })
+    const { runtime, queue, outbox } = setup({ transactional: true, idempotency: false })
+    queue.goDown()
     const moveNested = () =>
       runtime.invoke('reminders.moveNested', { reminderId: 'r1' }, { principal, requestKey: 'r1' })
 
@@ -402,15 +418,74 @@ describe('unscheduling', () => {
     expect(reminded).toEqual(['09:00', '10:00'])
   })
 
-  it('refuses a replacement without a key, at the call site', async () => {
+  it('refuses a replacement without a key, or on a runner that cannot cancel, at the call', async () => {
     const { runtime } = setup()
     const options = { replace: true }
-
     await expect(
       runtime.schedule('reminders.remind', { reminderId: 'r1', at: '09:00' }, options, {
         principal,
       }),
     ).rejects.toThrow(/without a key/)
+    await expect(
+      runtime.invoke('reminders.replaceUnkeyed', { reminderId: 'r1' }, { principal }),
+    ).rejects.toThrow(/without a key/)
+
+    const enqueueOnly: Runner = { enqueue: async (_job, options) => options.key ?? 'unkeyed' }
+    const noCancel = setup({ runner: enqueueOnly })
+    await expect(noCancel.moveTo('09:00')).rejects.toThrow(
+      /Cannot schedule "reminders.remind".*cannot take work back/,
+    )
+  })
+
+  it('queues nothing when a replacement outside an action cannot take back the old job', async () => {
+    const { runtime, queue } = setup()
+    const replace = (at: string) =>
+      runtime.schedule(
+        'reminders.remind',
+        { reminderId: 'r1', at },
+        { key: 'remind:r1', replace: true },
+        { principal },
+      )
+    await replace('09:00')
+
+    queue.refuseNextCancel()
+    await expect(replace('10:00')).rejects.toThrow(/cancel refused/)
+
+    expect(queue.inputOf('remind:r1')).toEqual({ reminderId: 'r1', at: '09:00' })
+  })
+
+  it('keeps a replacement apart from a plain job whose key looks like its id', async () => {
+    const { runtime, queue, outbox } = setup({ transactional: true })
+    // Down while recording, so what was recorded is still pending to read.
+    queue.goDown()
+
+    await runtime.invoke(
+      'reminders.planThenMove',
+      { reminderId: 'r1' },
+      { principal, requestKey: 'r1' },
+    )
+    const ids = (await outbox.pending()).map((record) => record.id)
+    queue.comeUp()
+    await runtime.drainProjections()
+
+    // The plain job, and the replacement's cancel and job: none folded into another.
+    expect(ids).toHaveLength(3)
+    expect(queue.inputOf('remind:r1')).toEqual({ reminderId: 'r1', at: '10:00' })
+  })
+
+  it('hands the runner its options without the replace it acted on', async () => {
+    const { runtime, queue, moveTo } = setup({ transactional: true })
+    const seen: unknown[] = []
+    const enqueue = queue.runner.enqueue
+    queue.runner.enqueue = async (job, options) => {
+      seen.push(options)
+      return enqueue(job, options)
+    }
+
+    await moveTo('09:00')
+    await runtime.drainProjections()
+
+    expect(seen).toEqual([{ key: 'remind:r1', delayMs: 60_000 }])
   })
 
   it('without an outbox, drops a replacement whose cancel failed, and nothing else', async () => {
