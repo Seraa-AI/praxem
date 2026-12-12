@@ -2329,6 +2329,7 @@ describe('context composition', () => {
         // Base facilities are always present; nothing else is.
         expect(ctx.principal.orgId).toBe('test')
         expect(Object.keys(ctx).sort()).toEqual([
+          'event',
           'execution',
           'invoke',
           'log',

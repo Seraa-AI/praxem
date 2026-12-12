@@ -44,6 +44,7 @@ import { queueSlot, type CancelRecord, type JobRecord, type ProjectionRecord } f
 import type { Outbox, ProjectionWorker } from './outbox'
 import type { IdempotencyStore } from './idempotency'
 import type { EnqueueOptions, Job, Runner, Schedule, UnscheduleOptions } from './jobs'
+import type { EmitOptions, EventBuilder, EventInputOf, SubscribeOptions } from './events'
 import { noTransactions } from './transaction'
 import type { TransactionHandle, TransactionRunner } from './transaction'
 import { defaultTopicScheme } from './topics'
@@ -345,7 +346,8 @@ function canCancel(runner: Runner): runner is CancellingRunner {
  * record: a plain job's is its key, so scheduling one intent twice is one
  * record; a replacement's (`<request>:replace:<n>`) and an unschedule's
  * (`<request>:unschedule:<n>`) are the call's own, so each stays its own record
- * in order, and the marked segment keeps them apart from any key.
+ * in order, and the marked segment keeps them apart from any key. An event's
+ * reaction is `<request>:event:<n>:<actionId>`: one count per emit.
  */
 type HeldEntry =
   | {
@@ -373,6 +375,23 @@ interface HeldSchedules {
    * so a retried request, nested calls included, records the same ids.
    */
   scope: string
+}
+
+/**
+ * Take a place among what `held` delivers on commit, now, at the call, filled
+ * once `entries` prepares. So work a caller did not await still commits with
+ * it. A place whose entries fail to prepare delivers nothing; its caller has
+ * the error.
+ */
+function takePlace(held: HeldSchedules, entries: Promise<HeldEntry[]>): Promise<HeldEntry[]> {
+  held.pending.push(entries.catch((): HeldEntry[] => []))
+  return entries
+}
+
+/** One action an event runs, resolved against the app and the runtime at boot. */
+interface Reaction {
+  actionId: string
+  options: SubscribeOptions
 }
 
 /** What a runner is handed: `replace` is the runtime's to act on, not the queue's. */
@@ -474,6 +493,8 @@ export class Runtime<A extends App<any> = App<any>> {
    */
   readonly log: Logger
   private readonly storeFactories = new Map<string, StoreFactory<StoreRecord>>()
+  /** What each event runs, by its name. See `bindReactions`. */
+  private readonly reactions: ReadonlyMap<string, readonly Reaction[]>
 
   constructor(options: RuntimeOptions<A>) {
     if (
@@ -488,6 +509,7 @@ export class Runtime<A extends App<any> = App<any>> {
     }
     this.options = options
     this.app = options.app
+    this.reactions = this.bindReactions()
     this.topics = options.topics ?? defaultTopicScheme
     this.newId = options.newId ?? defaultNewId
     this.newTraceId = options.newTraceId ?? defaultTraceId
@@ -992,6 +1014,90 @@ export class Runtime<A extends App<any> = App<any>> {
   async unschedule(key: string, options: UnscheduleOptions = {}): Promise<void> {
     this.assertStorageOpen(`unschedule "${key}"`)
     await this.cancellingRunner(key, options.runner, `unschedule "${key}"`).runner.cancel(key)
+  }
+
+  /**
+   * Say something happened, from outside an action: a webhook, a host route,
+   * a script. Each subscribed action is scheduled with the payload, as
+   * `options.principal`.
+   *
+   * There is no transaction here to wait for, so the reactions are queued at
+   * once, and only once every one of them has accepted the payload: a
+   * subscriber refusing it fails the emit before anything is queued, rather
+   * than after its siblings were. An event that goes with a write belongs in
+   * the action making the write, through `ctx.event.emit`, so the two commit
+   * together.
+   *
+   * Give a `key` wherever the caller retries, as a webhook's sender does: each
+   * reaction is queued under `${key}:event:${eventName}:${actionId}`, so a
+   * runner that keys on it queues a redelivery once, and a reaction that failed
+   * to queue is queued again without doubling the others.
+   */
+  async emit<E extends EventBuilder>(
+    event: E,
+    payload: EventInputOf<E>,
+    options: EmitOptions,
+  ): Promise<void> {
+    this.assertStorageOpen(`emit "${event.name}"`)
+    await this.emitNow(event, payload, { principal: options.principal }, options.key)
+  }
+
+  /** An emit with no invocation to hold it: every reaction prepared, then all queued. */
+  private async emitNow(
+    event: EventBuilder,
+    payload: unknown,
+    call: { principal: Principal; trace?: TraceMeta; surface?: Surface },
+    key: string | undefined,
+  ): Promise<void> {
+    const reactions = this.reactionsTo(event)
+    const value = await this.parsePayload(event, payload)
+    const prepared = await Promise.all(
+      reactions.map(async ({ actionId, options }) => {
+        const queued =
+          key === undefined
+            ? options
+            : { ...options, key: `${key}:event:${event.name}:${actionId}` }
+        return { ...(await this.prepareSchedule(actionId, value, queued, call)), queued }
+      }),
+    )
+    await Promise.all(prepared.map(({ runner, job, queued }) => runner.enqueue(job, queued)))
+  }
+
+  /**
+   * Every subscription, resolved once: its runner through `runnerFor`, the
+   * rule every schedule meets, so a runtime that boots is one whose every emit
+   * finds its runners. `defineApp` has already resolved its event and action.
+   */
+  private bindReactions(): Map<string, Reaction[]> {
+    const reactions = new Map<string, Reaction[]>()
+    for (const [name, subscriptions] of Object.entries(this.app.subscriptions)) {
+      reactions.set(
+        name,
+        subscriptions.map(({ action, options }) => {
+          this.runnerFor(`run "${action.id}" for "${name}"`, options.runner)
+          return { actionId: action.id, options }
+        }),
+      )
+    }
+    return reactions
+  }
+
+  /** What `event` runs, refused when it is not this app's. */
+  private reactionsTo(event: EventBuilder): readonly Reaction[] {
+    // Refused rather than resolved by name, as an Action is: another app's
+    // event may share the name and mean something else.
+    if (this.app.events[event.name] !== event) {
+      throw new RuntimeError(
+        'internal',
+        `Cannot emit ${event.name ? `"${event.name}"` : 'an event'}: it is not an event of this app.`,
+      )
+    }
+    return this.reactions.get(event.name) ?? []
+  }
+
+  /** The payload as its subscribers receive it: through the event's schema. */
+  private async parsePayload(event: EventBuilder, payload: unknown): Promise<unknown> {
+    return event.payload ? validateOrThrow(event.payload, payload) : undefined
   }
 
   /** The runner a cancel goes to, refused at the call site when it cannot cancel. */
@@ -2654,9 +2760,7 @@ export class Runtime<A extends App<any> = App<any>> {
             ]
           },
         )
-        // The place is taken now, at the call, and filled once the input checks.
-        held.pending.push(prepared.catch((): HeldEntry[] => []))
-        return prepared.then(() => key)
+        return takePlace(held, prepared).then(() => key)
       }) as Schedule,
 
       unschedule: async (key: string, options: UnscheduleOptions = {}) => {
@@ -2671,6 +2775,32 @@ export class Runtime<A extends App<any> = App<any>> {
         )
         const id = `${held.scope}:unschedule:${++held.count}`
         held.pending.push(Promise.resolve([{ kind: 'cancel', id, runner, runnerName, key }]))
+      },
+
+      event: {
+        emit: async (event: EventBuilder, payload?: unknown) => {
+          const meta = { principal: call.principal, surface: call.surface, trace: call.trace }
+          const held = call.scheduled
+          if (!held) return this.emitNow(event, payload, meta, undefined)
+
+          const reactions = this.reactionsTo(event)
+          const parsed = this.parsePayload(event, payload)
+          // One count per emit, and the action in each key: a retried request
+          // records the same jobs even when a deploy between its attempts
+          // added a subscriber, and every place is taken now, at the call.
+          const emitted = `${held.scope}:event:${++held.count}`
+          const places = reactions.map(({ actionId, options }) => {
+            const queued = { ...options, key: `${emitted}:${actionId}` }
+            const prepared = parsed
+              .then((value) => this.prepareSchedule(actionId, value, queued, meta))
+              .then(({ runner, runnerName, job }): HeldEntry[] => [
+                { kind: 'job', id: queued.key, runner, runnerName, job, options: queued },
+              ])
+            return takePlace(held, prepared)
+          })
+          // The payload too, so a bad one is refused with nothing subscribed.
+          await Promise.all([parsed, ...places])
+        },
       },
 
       // Bound to this invocation: a tool call the model makes runs as the same
