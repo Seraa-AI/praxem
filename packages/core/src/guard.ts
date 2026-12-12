@@ -3,6 +3,7 @@ import type { Principal } from './context'
 import type { InvocationMeta } from './middleware'
 import type { AnyPlugin } from './plugin'
 import type { Resource } from './resource'
+import type { CollectionRef } from './topics'
 
 /**
  * Who is pressing the button: a person through an interface, or a model
@@ -33,15 +34,18 @@ export interface GuardContext {
    */
   resource?: Resource
   /**
-   * The list a watch targets, by the name its owning resource claimed:
-   * `filed:42`, or `note.list` for the type's own list. Absent for anything
-   * but a watch of a list.
+   * The list a watch targets: a name a resource claims through
+   * `collections.owns` (`filed:42`), or `note.list`, the type's own list,
+   * which watching the type's changes names too. `key` is the topic's key,
+   * when it has one. Absent for anything but a watch of a list, so a guard
+   * that refuses every list watch also refuses a type's change feed.
    */
-  collection?: { name: string; key?: string }
+  collection?: CollectionRef
 }
 
 /**
- * May this caller reach this action at all?
+ * May this caller reach this action at all, or make this discovery read (a
+ * `list`, a `resolve`, a watch)?
  *
  * A predicate, not a wrapper, and that is the point of having both. Middleware
  * runs around the work and so can only answer once there is work — after the

@@ -2,6 +2,12 @@ import type { Topic } from '@praxem/protocol'
 import type { Principal } from './context'
 import type { InferIn, InferOut, StandardSchemaV1 } from './schema'
 
+/** A list by the name a resource claims, and the topic's key when it has one. */
+export interface CollectionRef {
+  name: string
+  key?: string
+}
+
 /**
  * The app owns its topic vocabulary. The runtime cannot know what scopes an app
  * will project, so it only guarantees two things:
@@ -31,7 +37,7 @@ export interface TopicScheme {
   /** Inverse of `resource`, so a join can be authorized against the record it names. */
   resourceOf(topic: Topic): { type: string; id: string } | undefined
   /** Inverse of `collection`. */
-  collectionOf(topic: Topic): { name: string; key?: string } | undefined
+  collectionOf(topic: Topic): CollectionRef | undefined
   /** Inverse of `type`. */
   typeOf(topic: Topic): { orgId: string; type: string } | undefined
   /**

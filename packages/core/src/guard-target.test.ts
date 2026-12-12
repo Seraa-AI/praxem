@@ -63,6 +63,7 @@ describe('what a guard sees', () => {
       return true
     }
     const runtime = setup(recording)
+    // A list watch is guarded as `note.list` too; `at` finds the read, not the watch.
     const at = (id: string) =>
       seen.find((entry) => entry.id === id && entry.collection === undefined)
 
@@ -112,7 +113,63 @@ describe('a rule per resource', () => {
     const runtime = setup(membersUnlessOpened)
 
     expect(await runtime.canObserve(party, defaultTopicScheme.resource('note', 'n1'))).toBe(true)
+    expect(await runtime.canObserve(party, defaultTopicScheme.resource('participant', 'p1'))).toBe(
+      false,
+    )
     expect(await runtime.canObserve(party, defaultTopicScheme.collection('filed:42'))).toBe(false)
     expect(await runtime.canObserve(member, defaultTopicScheme.collection('filed:42'))).toBe(true)
+  })
+})
+
+describe('a list watch, at its edges', () => {
+  it('passes on a keyed list with its key, and names a type’s change feed as its own list', async () => {
+    const seen: Array<GuardContext['collection']> = []
+    const runtime = setup(({ collection }) => {
+      if (collection) seen.push(collection)
+      return true
+    })
+
+    await runtime.canObserve(member, defaultTopicScheme.collection('filed:42', 'k1'))
+    await runtime.canObserve(member, defaultTopicScheme.type(member.orgId, 'note'))
+
+    expect(seen).toEqual([{ name: 'filed:42', key: 'k1' }, { name: 'note.list' }])
+  })
+
+  it('asks every resource that claims a list, each with its own, and one refusal wins', async () => {
+    const asked: string[] = []
+    const opened: Guard = ({ principal, resource }) => {
+      if (resource) asked.push(resource.type)
+      if (principal.kind === 'member') return true
+      return resource !== undefined && audience.get(resource) === 'parties'
+    }
+    // Two types claim `shared:` lists; only one is opened to parties.
+    const runtime = createRuntime({
+      app: defineApp({
+        plugins: [
+          definePlugin({
+            id: 'docs',
+            guards: [opened],
+            resources: (resource) => ({
+              memo: resource({
+                schema: Note,
+                extensions: [audience('parties')],
+                collections: { owns: (name) => name.startsWith('shared:') },
+              }),
+              ledger: resource({
+                schema: Note,
+                collections: { owns: (name) => name.startsWith('shared:') },
+              }),
+            }),
+          }),
+        ],
+      }),
+      backplane: createMemoryBackplane(),
+      threads: createMemoryThreadStore(),
+      log: silentSink,
+    })
+
+    expect(await runtime.canObserve(party, defaultTopicScheme.collection('shared:1'))).toBe(false)
+    expect([...new Set(asked)].sort()).toEqual(['ledger', 'memo'])
+    expect(await runtime.canObserve(member, defaultTopicScheme.collection('shared:1'))).toBe(true)
   })
 })

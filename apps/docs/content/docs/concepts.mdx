@@ -130,7 +130,7 @@ const audience = definePluginExtension({
 
 const membersUnlessOpened: Guard = ({ principal, resource, collection }) => {
   if (principal.kind === 'member') return true
-  if (!resource) return true // an action: its own guards decide
+  if (!resource) return true // an action: this rule is about reads; give actions their own guards
   if (collection?.name.startsWith('filed:')) return false // the firm's own lists
   return audience.get(resource) === 'parties'
 }
@@ -145,15 +145,22 @@ definePlugin({
 })
 ```
 
-A party lists and watches notes, but not participants, and not the `filed:` lists notes own. Because
-it's a guard, `can`, `manifest` and `projectExtensions` answer the same way.
+A party lists and watches notes, but not participants, and not the `filed:` lists notes own.
+`projectExtensions` asks the same guards with the same `resource`, so a caller is shown only the
+resources it may read. `can` and `manifest` ask about actions, which have no `resource`. A list
+claimed by several resources is asked of each, with its own `resource`, and every one must admit.
 
-| Read                                | `resource` | `collection`           |
-| ----------------------------------- | ---------- | ---------------------- |
-| An action                           | absent     | absent                 |
-| `list` or `resolve` of `note`       | `note`     | absent                 |
-| Watching one note                   | `note`     | absent                 |
-| Watching `filed:42`, owned by notes | `note`     | `{ name: 'filed:42' }` |
+| Read                                    | `resource` | `collection`                      |
+| --------------------------------------- | ---------- | --------------------------------- |
+| An action                               | absent     | absent                            |
+| `list` or `resolve` of `note`           | `note`     | absent                            |
+| Watching one note                       | `note`     | absent                            |
+| Watching `filed:42`, owned by notes     | `note`     | `{ name: 'filed:42' }`            |
+| Watching a keyed list, `filed:42/k1`    | `note`     | `{ name: 'filed:42', key: 'k1' }` |
+| Watching note's changes, or `note.list` | `note`     | `{ name: 'note.list' }`           |
+
+A guard that refuses every list watch (`if (collection) return false`) also refuses the type's own
+list and its change feed; match on the name instead.
 
 ## Watching is reading
 

@@ -55,6 +55,7 @@ export type {
   TopicDefinition,
   TopicRecord,
   TopicScheme,
+  CollectionRef,
 } from './topics'
 
 export { defineEvent, subscribe } from './events'
