@@ -249,7 +249,19 @@ export interface Runner extends LifecycleHooks {
    * runner when one cannot, rather than reporting a cancel that did nothing.
    */
   cancel?(key: string): Promise<void>
+  /**
+   * Whether a job under `key` is waiting or running, as this queue holds it:
+   * `undefined` once it has finished, failed for good, been taken back, or
+   * never existed. A repeating job is `'queued'` while its rule stands.
+   *
+   * Optional because not every queue can say. `runtime.scheduled` names the
+   * runner when one cannot.
+   */
+  state?(key: string): Promise<ScheduledState | undefined>
 }
+
+/** Where a keyed job stands: waiting its turn, or being run. */
+export type ScheduledState = 'queued' | 'running'
 
 /**
  * How a runner hands Praxem a job: the job, the id it is stored under, and
@@ -314,6 +326,8 @@ export interface RunnerDefinition<Value, Options extends object = EnqueueOptions
   consume?(value: Value, run: RunJob): JobConsumer | Promise<JobConsumer>
   /** See `Runner.cancel`. */
   cancel?(value: Value, key: string): Promise<void>
+  /** See `Runner.state`. */
+  state?(value: Value, key: string): Promise<ScheduledState | undefined>
   stop?(value: Value, context: LifecycleContext): void | Promise<void>
 }
 
@@ -348,6 +362,7 @@ export function defineRunner<Value, Options extends object = EnqueueOptions>(
 
   const consume = definition.consume
   const cancel = definition.cancel
+  const state = definition.state
 
   return {
     name: definition.name,
@@ -363,6 +378,7 @@ export function defineRunner<Value, Options extends object = EnqueueOptions>(
     enqueue: async (job, options) => definition.enqueue(opened(), job, options),
     ...(consume ? { consume: (run) => consume(opened(), run) } : {}),
     ...(cancel ? { cancel: async (key) => cancel(opened(), key) } : {}),
+    ...(state ? { state: async (key) => state(opened(), key) } : {}),
   }
 }
 
@@ -426,17 +442,28 @@ export function inlineRunner(): Runner {
   const waiting: Array<{ job: Job; jobId: string }> = []
   // What is queued and not yet due, by id, so it can be taken back.
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
+  // What is running now, by id, so `state` can tell it from what is waiting.
+  // Counted: a key enqueued again while it runs is dispatched again, and the
+  // first run to finish must not clear the one still going.
+  const running = new Map<string, number>()
 
   const dispatch = (job: Job, jobId: string): void => {
     if (!runner) {
       waiting.push({ job, jobId })
       return
     }
+    running.set(jobId, (running.get(jobId) ?? 0) + 1)
     // In memory, with no retry: every delivery is the first.
-    void runner(job, jobId, { attempt: 1 }).catch(() => {
-      // Delivery failures belong to the driver. This one has no retry, and
-      // says so rather than pretending.
-    })
+    void runner(job, jobId, { attempt: 1 })
+      .catch(() => {
+        // Delivery failures belong to the driver. This one has no retry, and
+        // says so rather than pretending.
+      })
+      .finally(() => {
+        const left = (running.get(jobId) ?? 1) - 1
+        if (left > 0) running.set(jobId, left)
+        else running.delete(jobId)
+      })
   }
 
   return {
@@ -464,6 +491,12 @@ export function inlineRunner(): Runner {
       for (let i = waiting.length - 1; i >= 0; i--) {
         if (waiting[i]?.jobId === key) waiting.splice(i, 1)
       }
+    },
+
+    async state(key) {
+      if (running.has(key)) return 'running'
+      if (timers.has(key) || waiting.some((held) => held.jobId === key)) return 'queued'
+      return undefined
     },
 
     consume(run) {

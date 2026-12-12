@@ -736,8 +736,9 @@ subscriber records the same ids. `runtime.emit` keys by the caller's `key`, the
 event and the action, and prepares every reaction before queuing any.
 
 The queue port is `enqueue(job, options)`, with `consume` for processes that
-run jobs and `cancel` for runners that can take one back, because that is all
-the runtime needs from a queue. Retries, backoff, dead letters, concurrency and
+run jobs, `cancel` for runners that can take one back, and `state` for runners
+that can say what they hold (`runtime.scheduled`), because that is all the
+runtime needs from a queue. Retries, backoff, dead letters, concurrency and
 priority belong to the driver, which already has opinions about all of them. The
 reference app's BullMQ driver is about forty lines, and an unset `REDIS_URL`
 swaps in an in-process one that needs no infrastructure.

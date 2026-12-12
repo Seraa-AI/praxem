@@ -493,6 +493,30 @@ export function bullmq(options: BullmqOptions): BullmqRunner {
       )
     },
 
+    // Asked of every queue, as a cancel is: the key's queue isn't recorded.
+    // A key names one intent, so normally one queue holds it; the first live
+    // job found answers.
+    state: async ({ queues: opened }, key) => {
+      const id = jobIdOf(key)
+      for (const producer of opened.values()) {
+        // A repeating job is queued for as long as its rule stands.
+        if (await producer.getJobScheduler(id)) return 'queued'
+        const job = await producer.getJob(id)
+        if (!job) continue
+        const state = await job.getState()
+        if (state === 'active') return 'running'
+        if (
+          state === 'waiting' ||
+          state === 'delayed' ||
+          state === 'prioritized' ||
+          state === 'waiting-children'
+        ) {
+          return 'queued'
+        }
+      }
+      return undefined
+    },
+
     stop: async ({ queues: opened }) => {
       started = undefined
       lastUnreachable.clear()

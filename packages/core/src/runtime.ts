@@ -42,11 +42,19 @@ import {
   type StoreRecord,
   type VersionLookup,
 } from './store'
-import { createMemoryOutbox, createProjectionWorker } from './outbox'
+import { createMemoryOutbox, createProjectionWorker, isCancelRecord, isJobRecord } from './outbox'
 import { queueSlot, type CancelRecord, type JobRecord, type ProjectionRecord } from './outbox'
 import type { Outbox, ProjectionWorker } from './outbox'
 import type { IdempotencyStore } from './idempotency'
-import type { Delivery, EnqueueOptions, Job, Runner, Schedule, UnscheduleOptions } from './jobs'
+import type {
+  Delivery,
+  EnqueueOptions,
+  Job,
+  Runner,
+  Schedule,
+  ScheduledState,
+  UnscheduleOptions,
+} from './jobs'
 import type { EmitOptions, EventBuilder, EventInputOf, SubscribeOptions } from './events'
 import { noTransactions } from './transaction'
 import type { TransactionHandle, TransactionRunner } from './transaction'
@@ -338,6 +346,12 @@ export interface InvokeOptions {
    */
   attempt?: number
 }
+
+/** Which runner `scheduled` asks: one the app declared, once it declares any. */
+export type ScheduledOptions = UnscheduleOptions
+
+/** How many waiting outbox records `scheduled` reads for a job not yet dispatched. */
+export const SCHEDULED_OUTBOX_WINDOW = 1_000
 
 /** How long a job from a newer plugin version waits before it is offered again. */
 export const JOB_VERSION_RETRY_MS = 30_000
@@ -1091,6 +1105,57 @@ export class Runtime<A extends App<any> = App<any>> {
   async unschedule(key: string, options: UnscheduleOptions = {}): Promise<void> {
     this.assertStorageOpen(`unschedule "${key}"`)
     await this.cancellingRunner(key, options.runner, `unschedule "${key}"`).runner.cancel(key)
+  }
+
+  /**
+   * Whether a job scheduled under `key` is waiting (`'queued'`) or running
+   * (`'running'`), or `undefined` once it has finished, failed for good, been
+   * taken back, or was never scheduled.
+   *
+   * Asks the runner, after the outbox: a job an action scheduled waits in a
+   * transactional outbox between its commit and its dispatch, and is queued
+   * as far as anyone asking is concerned; a cancel waiting there means it is
+   * no longer queued, though a job already running carries on, so the runner
+   * is still asked about that. The last such record for the key decides. Only
+   * the oldest 1,000 waiting records are read, so in a backlog deeper than that
+   * the answer can come from part of what is waiting.
+   *
+   * A reading, not a lock: the answer can change as soon as it is given. To
+   * keep one job per intent, schedule under its key, which a runner holds
+   * once; this is for showing state, or for deciding whether to offer a cancel.
+   */
+  async scheduled(
+    key: string,
+    options: ScheduledOptions = {},
+  ): Promise<ScheduledState | undefined> {
+    const subject = `read the schedule "${key}"`
+    this.assertStorageOpen(subject)
+    const { runner, name } = this.runnerFor(subject, options.runner)
+    if (!runner.state) {
+      throw new RuntimeError(
+        'internal',
+        `Cannot ${subject}: runner "${name}" cannot say what it holds. Give it a state.`,
+      )
+    }
+
+    const outbox = this.options.outbox
+    if (outbox?.transactional) {
+      const waiting = await outbox.pending(SCHEDULED_OUTBOX_WINDOW)
+      const last = waiting
+        .filter(
+          (record): record is JobRecord | CancelRecord =>
+            ((isJobRecord(record) && record.options.key === key) ||
+              (isCancelRecord(record) && record.key === key)) &&
+            record.runner === name,
+        )
+        .at(-1)
+      if (last?.kind === 'job') return 'queued'
+      // Not queued any more, but a cancel never takes back a running job.
+      if (last?.kind === 'cancel') {
+        return (await runner.state(key)) === 'running' ? 'running' : undefined
+      }
+    }
+    return runner.state(key)
   }
 
   /**
