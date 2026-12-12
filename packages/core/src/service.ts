@@ -199,3 +199,117 @@ export function serviceHooks(
     onStop: (context) => service.onStop?.(context),
   }))
 }
+
+/**
+ * Whether a value is what `defineService` returns: a callable carrying `kind`
+ * and lifecycle hooks. Kept beside `defineService` so the two change together.
+ */
+export function isService(value: unknown): value is AnyService {
+  return typeof value === 'function' && 'onStart' in value && 'kind' in value
+}
+
+/**
+ * Every service an app opens: its own, then each bound one not already among
+ * them, keyed `${pluginId}.${key}` so a lifecycle error names who it was for.
+ *
+ * One instance opens once, however many plugins it is bound to.
+ */
+export function servicesToOpen(app: {
+  services: ServiceRecord
+  bind: Readonly<Record<string, ServiceRecord>>
+}): ServiceRecord {
+  const open: ServiceRecord = { ...app.services }
+  const listed = new Set(Object.values(open))
+  for (const [pluginId, bound] of Object.entries(app.bind)) {
+    for (const [key, service] of Object.entries(bound)) {
+      if (listed.has(service)) continue
+      listed.add(service)
+      open[`${pluginId}.${key}`] = service
+    }
+  }
+  return open
+}
+
+/**
+ * What a plugin needs from the app: a service whose value fits `Value`.
+ *
+ * A plugin installed by apps it has never seen cannot import their PostHog
+ * client or their S3 bucket, and should not know which one it got. It names
+ * the shape it uses — its own interface, not a vendor SDK — and the app
+ * passes whatever service fits:
+ *
+ * ```ts
+ * interface Analytics {
+ *   capture(message: { distinctId: string; event: string }): void
+ * }
+ *
+ * definePlugin({
+ *   id: 'billing',
+ *   requires: { analytics: service<Analytics>() },
+ *   actions: (action) => ({
+ *     pay: action({
+ *       execute: (input, ctx) =>
+ *         ctx.services.analytics.capture({ distinctId: ctx.principal.orgId, event: 'paid' }),
+ *     }),
+ *   }),
+ * })
+ *
+ * defineApp({ plugins: [billing], services: { analytics: posthog } })
+ * ```
+ *
+ * `Value` is only a type: `defineApp` refuses, at compile time, an app whose
+ * service under this key does not open one. The key itself is real — it is
+ * what the boot check and `ctx.services` read.
+ */
+export interface ServiceRequirement<Value> {
+  readonly kind: 'service-requirement'
+  /** Carries `Value` for inference; never set. */
+  readonly _value?: Value
+}
+
+/** Declares what a plugin needs. See `ServiceRequirement`. */
+export function service<Value>(): ServiceRequirement<Value> {
+  return { kind: 'service-requirement' }
+}
+
+/** What a plugin's `requires` holds: each key to a `service<T>()`. */
+export type RequirementRecord = Record<string, ServiceRequirement<unknown>>
+
+/**
+ * The services an app must open for these requirements, as `defineApp` checks
+ * them. Nothing for `any`, which is what a plugin whose type widened carries:
+ * see `RequiredServices`.
+ */
+export type ServicesFor<Needs extends RequirementRecord> = 0 extends 1 & Needs
+  ? Record<never, never>
+  : {
+      [K in keyof Needs]: Needs[K] extends ServiceRequirement<infer Value> ? Service<Value> : never
+    }
+
+/** What `ctx.services` holds for these requirements: each service, already opened. */
+export type ServiceValues<Needs extends RequirementRecord> = {
+  readonly [K in keyof Needs]: Needs[K] extends ServiceRequirement<infer Value> ? Value : never
+}
+
+/**
+ * `ctx.services` for one plugin: only what it declared, each read when used.
+ *
+ * Getters rather than values taken once, so one view per plugin serves every
+ * invocation and a service read before `start()` fails with its own message
+ * at the read. Narrowed to the plugin's own keys so a plugin cannot reach a
+ * service it never said it needed and no app was asked to provide.
+ */
+export function serviceView(requires: RequirementRecord, services: ServiceRecord): object {
+  const view = {}
+  for (const key of Object.keys(requires)) {
+    Object.defineProperty(view, key, {
+      enumerable: true,
+      get: () => {
+        const opened = Object.hasOwn(services, key) ? services[key] : undefined
+        if (!opened) throw new Error(`Service "${key}" is required but the app has none.`)
+        return opened()
+      },
+    })
+  }
+  return view
+}

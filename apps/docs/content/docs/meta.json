@@ -8,6 +8,7 @@
     "errors",
     "auth",
     "storage",
+    "services",
     "hosts",
     "jobs",
     "events",

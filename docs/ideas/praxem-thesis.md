@@ -34,13 +34,13 @@ background runners → Praxem
 
 A Praxem application is composed of plugins. A plugin answers five questions — see [plugin anatomy](./praxem-plugin-anatomy.md) for the teaching order.
 
-| Question                  | Declaration                                           | What the runtime derives                                                                                                                             |
-| ------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| What does it own?         | `resources`                                           | identity, schema validation, cache identity, default resource projection, subscriptions, serialization, versioning                                   |
-| What can it do?           | `actions`                                             | typed invocation, validation, execution lifecycle, commit handling, runner compatibility, error boundaries, change tracking, projection after commit |
-| What can it show?         | `parts`                                               | thread streaming, typed wire payloads, client inference, renderer typing, runtime validation                                                         |
-| What can clients observe? | usually nothing — `resource/{type}/{id}` is automatic | live projection scopes                                                                                                                               |
-| What does execution need? | `context`                                             | store, principal, thread, inference, connection, logger, signal — composed, never a service bag                                                      |
+| Question                  | Declaration                                           | What the runtime derives                                                                                                                                         |
+| ------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| What does it own?         | `resources`                                           | identity, schema validation, cache identity, default resource projection, subscriptions, serialization, versioning                                               |
+| What can it do?           | `actions`                                             | typed invocation, validation, execution lifecycle, commit handling, runner compatibility, error boundaries, change tracking, projection after commit             |
+| What can it show?         | `parts`                                               | thread streaming, typed wire payloads, client inference, renderer typing, runtime validation                                                                     |
+| What can clients observe? | usually nothing — `resource/{type}/{id}` is automatic | live projection scopes                                                                                                                                           |
+| What does execution need? | `context`                                             | store, principal, thread, inference, connection, logger, signal — composed, never a service bag (`ctx.services` is declared and typed per plugin; see internals) |
 
 ### The plugin is the compression boundary
 

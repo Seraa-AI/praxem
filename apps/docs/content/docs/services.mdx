@@ -1,0 +1,166 @@
+---
+title: Services
+description: Giving plugins the host's clients, such as PostHog or S3, through requires and ctx.services.
+---
+
+A service is something long-lived the app opens once: a database pool, a PostHog client, an S3
+client, a mail transport. The app declares it with `defineService` and lists it on `defineApp`.
+The runtime opens it before any hook or request and closes it on shutdown:
+
+```ts
+import { defineService } from '@praxem/core'
+import { PostHog } from 'posthog-node'
+
+export const posthog = defineService({
+  name: 'posthog',
+  start: () => new PostHog(process.env.POSTHOG_KEY!),
+  stop: (client) => client.shutdown(),
+})
+```
+
+When a client's shape isn't the one plugins use, adapt it in the service, not in each plugin.
+Here S3 becomes the `FileStore` interface defined below:
+
+```ts
+import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
+
+export const s3 = defineService({
+  name: 's3',
+  start: (): FileStore => {
+    const client = new S3Client({})
+    return {
+      put: async (key, body) => {
+        await client.send(new PutObjectCommand({ Bucket: 'receipts', Key: key, Body: body }))
+      },
+    }
+  },
+})
+```
+
+## A plugin says what it needs
+
+A plugin can't import the host's PostHog client. It may be published as a package, and the next
+app that installs it may use something else. So a plugin names the **shape** it uses, as its own
+interface, and lists it on `requires`:
+
+```ts
+import { definePlugin, service } from '@praxem/core'
+import { z } from 'zod'
+
+export interface Analytics {
+  capture(message: {
+    distinctId: string
+    event: string
+    properties?: Record<string, unknown>
+  }): void
+}
+
+export interface FileStore {
+  put(key: string, body: string): Promise<void>
+}
+
+export const billing = definePlugin({
+  id: 'billing',
+  requires: { analytics: service<Analytics>(), files: service<FileStore>() },
+  actions: (action) => ({
+    pay: action({
+      input: z.object({ invoiceId: z.string() }),
+      execute: async ({ invoiceId }, ctx) => {
+        await ctx.services.files.put(`${invoiceId}.txt`, `Paid: ${invoiceId}`)
+        ctx.services.analytics.capture({
+          distinctId: ctx.principal.userId ?? ctx.principal.orgId,
+          event: 'invoice.paid',
+          properties: { invoiceId },
+        })
+      },
+    }),
+  }),
+})
+```
+
+Each service is on `ctx.services`, already opened and typed by its interface. Actions built
+through the plugin's `actions` factory get it, and so do its resources' `list` and `resolve` and
+its middleware, whether the action is called directly, scheduled as a job or run on an event.
+`ctx.services` holds only what the plugin declared. The app's other services stay out of reach.
+
+## The app provides them
+
+The app passes a service under each key a plugin requires:
+
+```ts
+defineApp({
+  plugins: [billing],
+  services: { analytics: posthog, files: s3 },
+})
+```
+
+This is checked when it compiles:
+
+- If a required service is missing, the app doesn't compile.
+- If a service's value doesn't fit the plugin's interface, for example `analytics: s3`, the app
+  doesn't compile.
+- A vendor client wider than the interface fits it. `posthog-node`'s client takes
+  `capture({ distinctId, event, properties })`, so it satisfies `Analytics` as it is.
+- Two plugins that require the same key share the one service, as long as it fits both
+  interfaces.
+
+A plugin whose type the compiler can't see, such as one held as `AnyPlugin` or composed in
+JavaScript, is checked when `defineApp` runs instead. A missing service is refused there, naming
+the plugin and the key.
+
+## One plugin, its own service
+
+By default, every plugin that requires a key gets the app's service under that key. Two plugins
+requiring `files` share one bucket. To give one plugin a different one, bind it by plugin id:
+
+```ts
+defineApp({
+  plugins: [billing, media],
+  services: { analytics: posthog, files: mediaBucket },
+  bind: { billing: { files: receiptsBucket } },
+})
+```
+
+Billing's `ctx.services.files` is the receipts bucket. Media, and every other plugin requiring
+`files`, gets the media bucket. Billing still gets the app's `analytics`, because only `files` was
+bound.
+
+`bind` is checked like `services`:
+
+- A bound service must fit the plugin's interface.
+- If every plugin requiring a key is bound, the app needs no default for that key. If one isn't,
+  the default is still required.
+- Binding a plugin the app doesn't install, or a key the plugin doesn't require, doesn't compile,
+  even beside valid entries. Either binding would do nothing, so it's more likely a typo than a
+  choice. When the compiler can't see plugin ids (a plugin made by a helper whose id widened to
+  `string`), `defineApp` refuses these when it runs instead.
+
+The runtime opens and closes bound services with the app's own. An instance bound to several
+plugins opens once.
+
+`bind` covers `requires` only. A store's parameter always reads the app's `services`.
+
+## Testing
+
+A test passes a fake service under the same key. The plugin can't tell the difference:
+
+```ts
+const captured: string[] = []
+const analytics = defineService({
+  name: 'analytics',
+  start: (): Analytics => ({ capture: ({ event }) => void captured.push(event) }),
+})
+
+defineApp({ plugins: [billing], services: { analytics, files: memoryFiles } })
+```
+
+## Stores
+
+A store reaches services through its own parameter, which `defineApp` checks the same way:
+
+```ts
+store: (services: { db: Service<PrismaClient> }) => createTodoStore(services.db)
+```
+
+Use `store` for the plugin's own data and `requires` for everything else. A plugin can use both,
+and the app must provide what each one asks for.
