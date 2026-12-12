@@ -240,6 +240,9 @@ export interface Runner extends LifecycleHooks {
    * Take back the job queued under `key`, if it has not started: a delayed job
    * is removed, and a repeating one stops repeating. Nothing queued under it is
    * not an error, so cancelling twice, or after the job ran, is the same as once.
+   * It also frees the id of a job under `key` that already finished: `replace`
+   * cancels, then enqueues under the same id, which a queue still holding the
+   * finished job would ignore.
    *
    * Optional because not every queue can take work back. `unschedule` names the
    * runner when one cannot, rather than reporting a cancel that did nothing.

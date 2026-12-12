@@ -10,8 +10,8 @@ import {
  *
  * `seq` orders delivery: every row written in one transaction shares its
  * `createdAt`, so time alone cannot. `id` is unique, so a retried request's
- * job, whose id names its scheduling, is one row however often it is written,
- * while a second scheduling of the same key is a row of its own.
+ * job is one row however often it is written, and so is a second plain
+ * schedule of its key; a replacement is a row of its own.
  */
 export const PRAXEM_OUTBOX_MODEL = `model PraxemOutbox {
   seq       Int      @id @default(autoincrement())
@@ -21,11 +21,6 @@ export const PRAXEM_OUTBOX_MODEL = `model PraxemOutbox {
   createdAt DateTime @default(now())
 }`
 
-/**
- * The part of a Prisma client the outbox uses: the `PraxemOutbox` model's
- * delegate. Described rather than imported, so any generated client fits and
- * this package does not depend on yours.
- */
 /** A JSON value, as Prisma's `Json` column takes it. */
 export type JsonInput =
   | string
@@ -34,6 +29,11 @@ export type JsonInput =
   | { readonly [key: string]: JsonInput | null }
   | ReadonlyArray<JsonInput | null>
 
+/**
+ * The part of a Prisma client the outbox uses: the `PraxemOutbox` model's
+ * delegate. Described rather than imported, so any generated client fits and
+ * this package does not depend on yours.
+ */
 export interface PraxemOutboxDelegate {
   createMany(args: {
     data: Array<{ id: string; kind: string; payload: JsonInput }>

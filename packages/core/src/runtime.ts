@@ -343,8 +343,9 @@ function canCancel(runner: Runner): runner is CancellingRunner {
 /**
  * One scheduling or taking-back an invocation asked for. `id` names its outbox
  * record: a plain job's is its key, so scheduling one intent twice is one
- * record; a replacement's, and a cancel's, is a call of their own, so each
- * stays its own record in order.
+ * record; a replacement's (`<request>:replace:<n>`) and an unschedule's
+ * (`<request>:unschedule:<n>`) are the call's own, so each stays its own record
+ * in order, and the marked segment keeps them apart from any key.
  */
 type HeldEntry =
   | {
@@ -372,6 +373,11 @@ interface HeldSchedules {
    * so a retried request, nested calls included, records the same ids.
    */
   scope: string
+}
+
+/** What a runner is handed: `replace` is the runtime's to act on, not the queue's. */
+function queuedOptions({ replace: _replace, ...options }: EnqueueOptions): EnqueueOptions {
+  return options
 }
 
 /** The key `replace` takes back, refused when there is none to take back. */
@@ -970,8 +976,12 @@ export class Runtime<A extends App<any> = App<any>> {
     const prepared = await this.prepareSchedule(actionId, input, options, call)
     if (replaced === undefined) return prepared.runner.enqueue(prepared.job, options)
     // Taken back first: a cancel that fails leaves the old job, and queues nothing.
-    await this.cancellingRunner(replaced, options.runner).runner.cancel(replaced)
-    return prepared.runner.enqueue({ ...prepared.job, arming: this.newId('arm') }, options)
+    const subject = `schedule "${actionId}"`
+    await this.cancellingRunner(replaced, options.runner, subject).runner.cancel(replaced)
+    return prepared.runner.enqueue(
+      { ...prepared.job, arming: this.newId('arm') },
+      queuedOptions(options),
+    )
   }
 
   /**
@@ -981,20 +991,22 @@ export class Runtime<A extends App<any> = App<any>> {
    */
   async unschedule(key: string, options: UnscheduleOptions = {}): Promise<void> {
     this.assertStorageOpen(`unschedule "${key}"`)
-    await this.cancellingRunner(key, options.runner).runner.cancel(key)
+    await this.cancellingRunner(key, options.runner, `unschedule "${key}"`).runner.cancel(key)
   }
 
   /** The runner a cancel goes to, refused at the call site when it cannot cancel. */
   private cancellingRunner(
     key: string,
     requested: string | undefined,
+    /** What the caller asked for, for the errors: `unschedule "k"`, `schedule "a.b"`. */
+    subject: string,
   ): { runner: CancellingRunner; runnerName: string } {
-    const { runner, name } = this.runnerFor(`unschedule "${key}"`, requested)
+    const { runner, name } = this.runnerFor(subject, requested)
     // Narrowed, never copied: a runner written as a class keeps its `this`.
     if (!canCancel(runner)) {
       throw new RuntimeError(
         'internal',
-        `Cannot unschedule "${key}": runner "${name}" cannot take work back. Give it a cancel.`,
+        `Cannot ${subject}: runner "${name}" cannot take work back under "${key}". Give it a cancel.`,
       )
     }
     return { runner, runnerName: name }
@@ -2625,15 +2637,17 @@ export class Runtime<A extends App<any> = App<any>> {
         // on every retry of it, so a retried request queues the same job.
         const replaced = replacedKey(actionId, options)
         const canceller =
-          replaced === undefined ? undefined : this.cancellingRunner(replaced, options.runner)
+          replaced === undefined
+            ? undefined
+            : this.cancellingRunner(replaced, options.runner, `schedule "${actionId}"`)
         const count = ++held.count
         const key = options.key ?? `${held.scope}:schedule:${count}`
         const prepared = this.prepareSchedule(actionId, input, options, meta).then(
           ({ runner, runnerName, job }): HeldEntry[] => {
-            const queued = { ...options, key }
+            const queued = { ...queuedOptions(options), key }
             if (!canceller)
               return [{ kind: 'job', id: key, runner, runnerName, job, options: queued }]
-            const id = `${held.scope}:${count}`
+            const id = `${held.scope}:replace:${count}`
             return [
               { kind: 'cancel', id, ...canceller, key },
               { kind: 'job', id, runner, runnerName, job: { ...job, arming: id }, options: queued },
@@ -2650,8 +2664,12 @@ export class Runtime<A extends App<any> = App<any>> {
         if (!held) return this.unschedule(key, options)
         // Held with the schedules, in order, and refused here rather than at
         // delivery when the runner cannot take work back.
-        const { runner, runnerName } = this.cancellingRunner(key, options.runner)
-        const id = `${held.scope}:${++held.count}`
+        const { runner, runnerName } = this.cancellingRunner(
+          key,
+          options.runner,
+          `unschedule "${key}"`,
+        )
+        const id = `${held.scope}:unschedule:${++held.count}`
         held.pending.push(Promise.resolve([{ kind: 'cancel', id, runner, runnerName, key }]))
       },
 
