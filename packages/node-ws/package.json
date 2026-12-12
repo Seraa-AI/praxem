@@ -44,7 +44,7 @@
   "dependencies": {
     "@praxem/core": "workspace:*",
     "@praxem/protocol": "workspace:*",
-    "ws": "^8.18.0"
+    "ws": "^8.23.0"
   },
   "devDependencies": {
     "@praxem/client": "workspace:*",
