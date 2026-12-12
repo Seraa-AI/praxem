@@ -718,6 +718,18 @@ outcome through the idempotency store instead of executing twice. A job
 scheduled with `replace` adds its arming, so it runs even when its key already
 ran.
 
+**An event is a fan-out of schedules, not a bus.** `ctx.event.emit` schedules
+each subscribed action with the payload, through the same held path as
+`ctx.schedule`, so a reaction inherits all three decisions above and the
+commit boundary besides. A bus would have needed its own delivery, retry and
+ordering story, and its handlers would have been a second kind of code beside
+actions. Subscriptions are resolved once, at boot — their action identity in
+`defineApp`, their runner through `runnerFor` — so a runtime that starts is one
+whose every emit can queue. A reaction's key is `<request>:event:<n>:<action>`:
+one count per emit, not per reaction, so a retry across a deploy that added a
+subscriber records the same ids. `runtime.emit` keys by the caller's `key`, the
+event and the action, and prepares every reaction before queuing any.
+
 The queue port is `enqueue(job, options)`, with `consume` for processes that
 run jobs and `cancel` for runners that can take one back, because that is all
 the runtime needs from a queue. Retries, backoff, dead letters, concurrency and

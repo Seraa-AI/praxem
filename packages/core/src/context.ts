@@ -1,3 +1,4 @@
+import type { EventFacility } from './events'
 import type { Logger } from './logger'
 import type { Schedule, Unschedule } from './jobs'
 import type {
@@ -136,6 +137,8 @@ export interface RuntimeEnv {
   schedule: Schedule
   /** Take back what `schedule` queued, before it runs. */
   unschedule: Unschedule
+  /** See `BaseContext.event`. */
+  event: EventFacility
   /**
    * This app's actions, described for a model and bound to this invocation.
    *
@@ -166,6 +169,8 @@ export interface BaseContext {
   invoke: Invoke
   schedule: Schedule
   unschedule: Unschedule
+  /** Say something happened, for whatever subscribed. See `EventFacility`. */
+  event: EventFacility
   tools: RuntimeEnv['tools']
   transcript: RuntimeEnv['transcript']
   /**
@@ -298,6 +303,7 @@ export function baseContext(env: RuntimeEnv): BaseContext {
     invoke: env.invoke,
     schedule: env.schedule,
     unschedule: env.unschedule,
+    event: env.event,
     tools: env.tools,
     transcript: env.transcript,
     log: env.log,

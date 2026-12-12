@@ -57,6 +57,17 @@ export type {
   TopicScheme,
 } from './topics'
 
+export { defineEvent, subscribe } from './events'
+export type {
+  EmitOptions,
+  EventBuilder,
+  EventFacility,
+  EventInputOf,
+  EventRecord,
+  EventSubscription,
+  SubscribeOptions,
+} from './events'
+
 export { defineApp, definePlugin } from './plugin'
 export type {
   AnyPlugin,

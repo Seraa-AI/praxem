@@ -11,6 +11,7 @@ import type { Guard } from './guard'
 import type { Middleware } from './middleware'
 import { scopedPlugins } from './middleware'
 import type { TopicBuilder, TopicRecord } from './topics'
+import type { EventBuilder, EventRecord, EventSubscription } from './events'
 import type { LifecycleHooks } from './lifecycle'
 import type { AnyService, ServiceRecord } from './service'
 import type { LogSink } from './logger'
@@ -62,6 +63,7 @@ export interface PluginDefinition<
   Threads extends ThreadRecord,
   Requires extends object,
   ServerRequires extends object = Record<never, never>,
+  Events extends EventRecord = Record<never, never>,
 > extends LifecycleHooks {
   id: Id
   /**
@@ -104,6 +106,11 @@ export interface PluginDefinition<
   /** Custom projection scopes. Resource identity topics are automatic (§8). */
   topics?: Topics
   /**
+   * What happens in this plugin that others may react to. Named
+   * `${pluginId}.${key}`; see `defineEvent`.
+   */
+  events?: Events
+  /**
    * Either a plain record, or a function given a factory that already knows
    * this plugin's stores:
    *
@@ -138,8 +145,24 @@ export interface PluginDefinition<
     | Threads
     | ((
         thread: ThreadFactory,
-        plugin: PluginShape<Stores, Resources, Parts, Topics, Actions>,
+        plugin: PluginShape<Stores, Resources, Parts, Topics, Actions, Events>,
       ) => Threads)
+  /**
+   * The actions this plugin runs when an event is emitted, in this plugin or
+   * any other. A function, given the registries, so a subscription can name
+   * this plugin's own actions and events:
+   *
+   * ```ts
+   * on: (plugin) => [subscribe(todos.events.completed, plugin.actions.sendDigest)],
+   * ```
+   *
+   * Each reaction runs as a job, so an app with subscriptions needs a runner.
+   */
+  on?:
+    | readonly EventSubscription[]
+    | ((
+        plugin: PluginShape<Stores, Resources, Parts, Topics, Actions, Events>,
+      ) => readonly EventSubscription[])
   /**
    * Middleware for everything this plugin exposes — every action and every
    * discovery read. Typed with the plugin's stores, so an ownership check can
@@ -165,12 +188,14 @@ export interface PluginShape<
   Parts extends PartRecord,
   Topics extends TopicRecord,
   Actions extends ActionRecord,
+  Events extends EventRecord = Record<never, never>,
 > {
   readonly id: string
   readonly resources: Resources
   readonly parts: Parts
   readonly topics: Topics
   readonly actions: Actions
+  readonly events: Events
   readonly _stores?: Stores
 }
 
@@ -183,6 +208,7 @@ export interface Plugin<
   Actions extends ActionRecord = ActionRecord,
   Threads extends ThreadRecord = ThreadRecord,
   Requires extends object = object,
+  Events extends EventRecord = EventRecord,
 > {
   readonly kind: 'plugin'
   readonly id: Id
@@ -194,6 +220,9 @@ export interface Plugin<
   readonly topics: Topics
   readonly actions: Actions
   readonly threads: Threads
+  readonly events: Events
+  /** See `PluginDefinition.on`. */
+  readonly subscriptions: readonly EventSubscription[]
   readonly middleware: readonly Middleware<{ store: Stores }>[]
   readonly guards: readonly Guard[]
   readonly extensions: readonly ExtensionAttachment<'plugin', Requires>[]
@@ -218,6 +247,7 @@ export function definePlugin<
   // What the extensions' server halves need, read off their factories the way
   // `Requires` is read off `store`, and required of the app alongside it.
   ServerRequires extends object = Record<never, never>,
+  Events extends EventRecord = Record<never, never>,
 >(
   definition: PluginDefinition<
     Id,
@@ -228,16 +258,31 @@ export function definePlugin<
     Actions,
     Threads,
     Requires,
-    ServerRequires
+    ServerRequires,
+    Events
   >,
-): Plugin<Id, Stores, Resources, Parts, Topics, Actions, Threads, Requires & ServerRequires> {
+): Plugin<
+  Id,
+  Stores,
+  Resources,
+  Parts,
+  Topics,
+  Actions,
+  Threads,
+  Requires & ServerRequires,
+  Events
+> {
   const resources = (
     typeof definition.resources === 'function'
       ? definition.resources(createResourceFactory<{ store: Stores }>())
       : (definition.resources ?? {})
   ) as Resources
+  // Asserted because `{}` is not assignable to a type parameter. Sound: each
+  // record defaults to empty when its field is omitted, and only explicit type
+  // arguments that name a record and then omit it could make these lie.
   const parts = (definition.parts ?? {}) as Parts
   const topics = (definition.topics ?? {}) as Topics
+  const events = (definition.events ?? {}) as Events
   // The factory injects nothing at runtime: `store` is placed on the context by
   // the runtime for any plugin that declared one. This only carries the type.
   const actions = (
@@ -257,6 +302,11 @@ export function definePlugin<
   for (const [name, topic] of Object.entries(topics)) {
     assign(topic, 'name', name)
   }
+  // Namespaced like actions: events cross plugins, so `completed` alone would
+  // collide the first time two plugins had one.
+  for (const [key, event] of Object.entries(events)) {
+    assign(event, 'name', `${definition.id}.${key}`)
+  }
   for (const [key, action] of Object.entries(actions)) {
     const id = `${definition.id}.${key}`
     // A contract names where its implementation lives; registered anywhere
@@ -272,17 +322,14 @@ export function definePlugin<
 
   // Last, so a definition can hold the actions and parts built above rather
   // than a reference to something still being constructed.
+  const shape = { id: definition.id, resources, parts, topics, actions, events }
   const threads = (
     typeof definition.threads === 'function'
-      ? definition.threads(defineThread, {
-          id: definition.id,
-          resources,
-          parts,
-          topics,
-          actions,
-        })
+      ? definition.threads(defineThread, shape)
       : (definition.threads ?? {})
   ) as Threads
+  const subscriptions =
+    typeof definition.on === 'function' ? definition.on(shape) : (definition.on ?? [])
 
   for (const [key, thread] of Object.entries(threads)) {
     assign(thread, 'id', `${definition.id}.${key}`)
@@ -296,7 +343,8 @@ export function definePlugin<
     Topics,
     Actions,
     Threads,
-    Requires & ServerRequires
+    Requires & ServerRequires,
+    Events
   > = {
     kind: 'plugin',
     id: definition.id,
@@ -310,6 +358,8 @@ export function definePlugin<
     topics,
     actions,
     threads,
+    events,
+    subscriptions,
     onStart: definition.onStart,
     onStop: definition.onStop,
   }
@@ -560,6 +610,10 @@ export interface App<
   readonly parts: Record<string, Part<any, any>>
   readonly topics: Record<string, TopicBuilder<any, any>>
   readonly threads: Record<string, ThreadDefinition<any>>
+  /** By namespaced name: `todos.completed`. */
+  readonly events: Record<string, EventBuilder>
+  /** What each event runs, by its name, in plugin order. */
+  readonly subscriptions: Record<string, readonly EventSubscription[]>
   readonly pluginOf: Record<string, AnyPlugin>
   /** Which plugin declared each resource, so discovery can build its context. */
   readonly pluginOfResource: Record<string, AnyPlugin>
@@ -613,6 +667,8 @@ export function defineApp<
   const parts: Record<string, Part<any, any>> = {}
   const topics: Record<string, TopicBuilder<any, any>> = {}
   const threads: Record<string, ThreadDefinition<any>> = {}
+  const events: Record<string, EventBuilder> = {}
+  const subscriptions: Record<string, readonly EventSubscription[]> = {}
   const pluginOf: Record<string, AnyPlugin> = {}
   const pluginOfResource: Record<string, AnyPlugin> = {}
   const pluginOfThread: Record<string, AnyPlugin> = {}
@@ -652,6 +708,10 @@ export function defineApp<
       if (threads[thread.id]) throw new Error(`Duplicate thread definition id: ${thread.id}`)
       threads[thread.id] = thread
       pluginOfThread[thread.id] = plugin
+    }
+    for (const event of Object.values(plugin.events)) {
+      if (events[event.name]) throw new Error(`Duplicate event name: ${event.name}`)
+      events[event.name] = event
     }
   }
 
@@ -696,6 +756,43 @@ export function defineApp<
     }
   }
 
+  // Checked once every plugin is in: a subscription may name an event or an
+  // action of a plugin listed after its own.
+  for (const plugin of definition.plugins) {
+    for (const subscription of plugin.subscriptions) {
+      const { event, action } = subscription
+      // An event of a plugin not installed is never emitted, so the
+      // subscription would wait forever, in silence.
+      if (events[event.name] !== event) {
+        throw new Error(
+          `Plugin "${plugin.id}" subscribes to an event that is not in this app` +
+            (event.name ? `: "${event.name}"` : ''),
+        )
+      }
+      // The rules `invoke` applies to a call, applied once here: the instance
+      // registered, or the contract it was implemented from. A contract
+      // declared again with the same id would boot and refuse every emit.
+      const registered = actions[action.id]
+      if (
+        !registered ||
+        (action.kind === 'action' ? registered !== action : registered.ref !== action)
+      ) {
+        throw new Error(
+          `Plugin "${plugin.id}" subscribes "${action.id || 'an action'}" to "${event.name}", ` +
+            (registered
+              ? 'but not as registered in this app. Import the action, or the contract it implements.'
+              : 'but that action is not registered in this app'),
+        )
+      }
+      const already = subscriptions[event.name] ?? []
+      // Once per event: two would run the same action on the same payload,
+      // and each reaction is keyed by its event and action.
+      if (already.some((other) => other.action.id === action.id)) {
+        throw new Error(`"${action.id}" is subscribed to "${event.name}" twice`)
+      }
+      subscriptions[event.name] = [...already, subscription]
+    }
+  }
   return {
     kind: 'app',
     plugins: definition.plugins,
@@ -709,6 +806,8 @@ export function defineApp<
     parts,
     topics,
     threads,
+    events,
+    subscriptions,
     pluginOf,
     pluginOfResource,
     pluginOfThread,
