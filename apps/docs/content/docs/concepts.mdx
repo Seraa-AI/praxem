@@ -374,10 +374,11 @@ turn: action({
 - **It can't run inside a transaction.** Called with `ctx.invoke` from an action that has one, it is
   refused: it would hold that transaction open for as long as it runs. Schedule it, set
   `transaction: false` on the caller too, or invoke it from outside an action (a route, the client).
-  Not with `createCaller` from inside an action: that call waits behind the caller's own
-  transaction.
+  Not with `createCaller` from inside an action: it holds the caller's transaction open just the
+  same, and on SQLite's serial runner waits behind it for good.
 
 A retried action runs its body again from the top. Nothing replays it or resumes where it stopped.
+A schedule or emit that can't be persisted fails the action, whether or not it was awaited.
 What keeps a retry from doing a step twice is the step's `requestKey`: a call with a key that
 already committed returns its stored outcome rather than running again, and the same key with
 different input is refused. Derive the key from the work, like `${runId}:profile:${document.id}`,
@@ -385,7 +386,8 @@ never from a counter. A retried model call can take another path, and a key that
 would then name a different step's work. A `requestKey` needs the call to commit on its own, so it
 is refused on a call that joins its caller's transaction. It also needs the runtime's idempotency
 store, which `createPraxem` gives you by default (a bare `createRuntime` without one ignores the
-key), and a read is never deduplicated.
+key), and a read is never deduplicated. A step skipped this way reports the changes it made when
+it ran; a resource with a version keeps a client from taking that older value over a newer one.
 
 Keys stop Praxem from running a step twice. They don't stop a provider from acting twice: an email
 the provider accepted just before a crash is sent again by the retry. Pass the step's key on to

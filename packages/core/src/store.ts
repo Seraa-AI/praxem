@@ -401,12 +401,12 @@ export class ChangeSet {
   }
 
   /**
-   * Fold in changes another invocation reported, as if made here: a later one
-   * replaces an earlier one for the same record, as `updated` does.
+   * Fold in changes committed elsewhere, as if made here: a later one replaces
+   * an earlier one for the same record, as `updated` does.
    *
-   * For an action with `transaction: false`, whose writes commit in many
-   * invocations, one per step or write, yet whose caller expects one account
-   * of what it changed.
+   * For an action with `transaction: false`, whose steps commit in their own
+   * invocations and whose writes each commit alone, yet whose caller expects
+   * one account of what it changed.
    */
   absorb(changes: readonly Change[]): void {
     for (const change of changes) {
@@ -508,7 +508,7 @@ export function trackStores(
 
 /**
  * Stores for an action that runs without a transaction (`transaction: false`):
- * each write runs alone, in a transaction `write` opens for it, and reads go
+ * each write runs alone, in a transaction `commit` opens for it, and reads go
  * to `stores` as they are.
  *
  * A write and the projection intent it produces must still commit together,

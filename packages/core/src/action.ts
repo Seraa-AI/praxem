@@ -57,9 +57,10 @@ export interface ActionDefinition<
    *   produces, as it returns.
    * - `ctx.schedule`, `ctx.unschedule` and `ctx.event.emit` are persisted at
    *   the call, through the outbox where there is one, rather than held for a
-   *   commit that will not come, and before the action's outcome. Each attempt
-   *   is its own intent: give a `ctx.schedule` a retry must not repeat its own
-   *   `key`. An emit has none, so a retried action emits again.
+   *   commit that will not come, and before the action's outcome, failed or
+   *   not. One that cannot be persisted fails the action. Each attempt is its
+   *   own intent: give a `ctx.schedule` its own `key` if a retry must not
+   *   queue it twice. An emit has none, so a retried action emits again.
    * - `ctx.tx` is `undefined`.
    *
    * By default every invocation is one transaction, nested calls included. An

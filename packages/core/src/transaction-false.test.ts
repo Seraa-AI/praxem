@@ -40,6 +40,8 @@ function database() {
   let open = 0
   /** Makes each outbox write wait, so a later call's failure lands mid-write. */
   let appendDelayMs = 0
+  /** Makes outbox writes outside a transaction fail, as a lost connection would. */
+  let appendsDown = false
 
   const transactions: TransactionRunner = {
     async run(work) {
@@ -65,6 +67,7 @@ function database() {
     transactional: true,
     async append(records, tx) {
       if (appendDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, appendDelayMs))
+      if (appendsDown && tx === undefined) throw new Error('the outbox is unreachable')
       appends.push({ records, tx })
       const held = typeof tx === 'object' && tx !== null ? staged.get(tx) : undefined
       if (held) held.push(...records)
@@ -95,6 +98,7 @@ function database() {
     appends,
     openTransactions: () => open,
     slowAppends: (ms: number) => void (appendDelayMs = ms),
+    dropAppends: () => void (appendsDown = true),
   }
 }
 
@@ -167,7 +171,7 @@ function setup() {
             broken,
             transactional,
             // Holds a transaction, and calls an action that runs without one.
-            inside: action({
+            callsTurnInTransaction: action({
               execute: (_input, ctx) => ctx.invoke('runs.turn', { id: 'x', model: 'answers' }),
             }),
             // The long one: start, wait on a model, then finish or fail.
@@ -221,6 +225,36 @@ function setup() {
                 if (thenThrows) throw new Error('the action failed after its steps')
               },
             }),
+            // Commits a write, then fails: a step that runs without a transaction.
+            brokenAlone: action({
+              transaction: false,
+              input: z.object({ id: z.string() }),
+              execute: async ({ id }, ctx) => {
+                await ctx.store.runs.create({ id, status: 'half-written' })
+                throw new Error('the step broke after its write committed')
+              },
+            }),
+            // Calls that step, and catches its failure or doesn't.
+            callsBrokenAlone: action({
+              transaction: false,
+              input: z.object({ catches: z.boolean() }),
+              execute: async ({ catches }, ctx) => {
+                try {
+                  await ctx.invoke('runs.brokenAlone', { id: 'r2' })
+                } catch (error) {
+                  if (!catches) throw error
+                }
+              },
+            }),
+            // Schedules without awaiting, then fails.
+            unawaitedThenThrows: action({
+              transaction: false,
+              execute: (_input, ctx) => {
+                // Not awaited: the action must still wait for it before failing.
+                void ctx.schedule(index, { id: 'u' }, { key: 'unawaited-failing' })
+                throw new Error('the action failed right after scheduling')
+              },
+            }),
             // Schedules without awaiting, and returns.
             unawaited: action({
               transaction: false,
@@ -228,9 +262,9 @@ function setup() {
                 void ctx.schedule(index, { id: 'u' }, { key: 'unawaited' })
               },
             }),
-            // A schedule that fails to prepare while an earlier one is still
-            // being written, caught by the action.
-            catches: action({
+            // A schedule that fails to prepare (`id: 1` fails the schema) while
+            // an earlier one is still being written, caught by the action.
+            catchesBadSchedule: action({
               transaction: false,
               execute: async (_input, ctx) => {
                 void ctx.schedule(index, { id: 'a' }, { key: 'a' }).catch(() => undefined)
@@ -247,7 +281,7 @@ function setup() {
               },
             }),
             // Holds a transaction, and calls one that doesn't into a thread.
-            narrates: action({
+            callsTurnIntoThread: action({
               execute: (_input, ctx) =>
                 ctx.invoke('runs.turn', { id: 'x', model: 'answers' }, { threadId: 'th-refused' }),
             }),
@@ -412,8 +446,10 @@ describe('action({ transaction: false })', () => {
   it('cannot run inside a transaction', async () => {
     const { runtime, db } = setup()
 
-    await expect(runtime.invoke('runs.inside', undefined, { principal })).rejects.toThrow(
-      /"runs.turn" runs without a transaction \(transaction: false\), so it cannot run inside the one "runs.inside" holds/,
+    await expect(
+      runtime.invoke('runs.callsTurnInTransaction', undefined, { principal }),
+    ).rejects.toThrow(
+      /"runs.turn" runs without a transaction \(transaction: false\), so it cannot run inside the one "runs.callsTurnInTransaction" holds/,
     )
     expect(db.rows.has('x')).toBe(false)
   })
@@ -476,7 +512,7 @@ describe('action({ transaction: false })', () => {
     db.slowAppends(20)
 
     try {
-      const result = await runtime.invoke('runs.catches', undefined, { principal })
+      const result = await runtime.invoke('runs.catchesBadSchedule', undefined, { principal })
       await new Promise((resolve) => setTimeout(resolve, 50))
 
       expect(result.output).toBe('caught')
@@ -503,10 +539,68 @@ describe('action({ transaction: false })', () => {
   it('is refused into a thread before the thread is opened', async () => {
     const { runtime, threads } = setup()
 
-    await expect(runtime.invoke('runs.narrates', undefined, { principal })).rejects.toThrow(
-      /runs without a transaction/,
-    )
+    await expect(
+      runtime.invoke('runs.callsTurnIntoThread', undefined, { principal }),
+    ).rejects.toThrow(/runs without a transaction/)
 
     expect(await threads.get('th-refused')).toBeNull()
+  })
+  it('fails when what it scheduled without awaiting could not be persisted', async () => {
+    const { runtime, db } = setup()
+    const unhandled: unknown[] = []
+    const record = (reason: unknown) => void unhandled.push(reason)
+    process.on('unhandledRejection', record)
+    db.dropAppends()
+
+    try {
+      // Not a success with the job missing behind it, and not a stray
+      // rejection that takes the process down.
+      await expect(runtime.invoke('runs.unawaited', undefined, { principal })).rejects.toThrow()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', record)
+    }
+  })
+
+  it('persists what it scheduled without awaiting before it reports a failure', async () => {
+    const { runtime, db } = setup()
+    db.slowAppends(20)
+
+    await expect(
+      runtime.invoke('runs.unawaitedThenThrows', undefined, { principal }),
+    ).rejects.toThrow()
+
+    const keys = db.appends.flatMap(({ records }) =>
+      records.filter(isJobRecord).map((record) => record.options.key),
+    )
+    expect(keys).toEqual(['unawaited-failing'])
+  })
+
+  it('names what a failed step committed, when the step’s failure is not caught', async () => {
+    const { runtime, db } = setup()
+
+    const failure = await runtime
+      .invoke('runs.callsBrokenAlone', { catches: false }, { principal })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+
+    // The step's write stands, so the caller must hear to read it again.
+    expect(db.rows.get('r2')?.status).toBe('half-written')
+    expect(failure).toMatchObject({
+      invalidate: { resources: expect.arrayContaining([{ type: 'run', id: 'r2' }]) },
+    })
+  })
+
+  it('reports what a failed step committed, when the step’s failure is caught', async () => {
+    const { runtime } = setup()
+
+    const result = await runtime.invoke('runs.callsBrokenAlone', { catches: true }, { principal })
+
+    expect(result.changes).toEqual(
+      expect.arrayContaining([expect.objectContaining({ ref: { type: 'run', id: 'r2' } })]),
+    )
   })
 })

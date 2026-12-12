@@ -28,10 +28,9 @@ const QUEUE_FULL_RETRY_MS = 1_000
  * nothing it wasn't already paying.
  *
  * A nested `ctx.invoke` from an action that holds a transaction joins it and
- * never queues. An
- * action that starts a new invocation instead, through `createCaller` or
- * `runtime.invoke`, waits behind its own transaction forever: inside an
- * action, call others with `ctx.invoke`.
+ * never queues. An action that starts a new invocation instead, through
+ * `createCaller` or `runtime.invoke`, waits behind its own transaction
+ * forever: inside an action, call others with `ctx.invoke`.
  *
  * ```ts
  * createPraxem({ app, storage: { ...redis(url), transactions: serialTransactions(drizzleRunner(db)) } })

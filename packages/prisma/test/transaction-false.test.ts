@@ -56,6 +56,7 @@ function setup() {
           () =>
           ({ tx }) => {
             const db = isTransaction(tx) ? tx : prisma
+            // Runs live in the fixture's approval table: an id and a status are all they need.
             return {
               runs: resourceStore(
                 'run',
