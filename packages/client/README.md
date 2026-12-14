@@ -11,7 +11,7 @@ import { createClient, httpTransport, websocketTransport } from '@praxem/client'
 import type { App } from './server' // a type-only import: no server code reaches the bundle
 
 const client = createClient<App>({
-  http: httpTransport('/api'),
+  http: httpTransport('/api', { token: () => auth.getAccessToken() }),
   // `token` is optional: for an app that authenticates with bearer tokens.
   realtime: websocketTransport('/_ai', { token: () => auth.getAccessToken() }),
 })
