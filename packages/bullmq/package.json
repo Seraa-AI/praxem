@@ -1,6 +1,6 @@
 {
   "name": "@praxem/bullmq",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "BullMQ as a Praxem job runner: several queues, routed by action, declared by the plugins that own them.",
   "keywords": [
     "praxem",

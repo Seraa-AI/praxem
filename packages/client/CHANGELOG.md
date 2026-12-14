@@ -1,5 +1,25 @@
 # @praxem/client
 
+## 0.7.0
+
+### Minor Changes
+
+- 5017eb2: One name per state across the hooks and the client.
+
+  - `isLoading` means nothing to show yet, everywhere. `useCollection`'s `isLoading` is now false while a list is showing, which it wasn't before.
+  - `isRefreshing` means data is showing while a fresh read is on its way. It replaces `useCollection`'s `isPending`, and is new on `useRead`.
+  - `isPending` stays only on `useAction`, for a call in flight.
+  - `client.read(...).get()` returns `{ data, error, isLoading, isRefreshing }`, in place of `loading`. A retry after a failed first read is `isLoading`, since nothing is showing.
+  - `useCollection`'s `isRefreshing` is true only while a read is on its way or owed: not after a failed re-read, nor under `cache-only`.
+
+  Breaking: rename `useCollection(...).isPending` to `isRefreshing`, and a read state's `loading` to `isLoading`. Code that read `useCollection`'s `isLoading` as "a read is in flight" should check `isLoading || isRefreshing`.
+
+### Patch Changes
+
+- 8fc0af4: `httpTransport` signs requests the way the socket does. `token` is a supplier asked on every request and sent as `Authorization: Bearer <token>`: nothing for a guest, and a supplier that throws fails the call as `unauthorized` without sending it. `credentials` is fetch's own option, sent only when set, so fetch's default applies otherwise and a `fetch` wrapper that sets it keeps working. One `token` function (the new `TokenSupplier` type) can sign both transports, and wrapping `fetch` to add a header is no longer needed. A header named in `headers`, in any case, replaces the token's.
+  - @praxem/core@0.7.0
+  - @praxem/protocol@0.7.0
+
 ## 0.6.1
 
 ### Patch Changes

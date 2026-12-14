@@ -1,5 +1,28 @@
 # @praxem/react
 
+## 0.7.0
+
+### Minor Changes
+
+- 5017eb2: One name per state across the hooks and the client.
+
+  - `isLoading` means nothing to show yet, everywhere. `useCollection`'s `isLoading` is now false while a list is showing, which it wasn't before.
+  - `isRefreshing` means data is showing while a fresh read is on its way. It replaces `useCollection`'s `isPending`, and is new on `useRead`.
+  - `isPending` stays only on `useAction`, for a call in flight.
+  - `client.read(...).get()` returns `{ data, error, isLoading, isRefreshing }`, in place of `loading`. A retry after a failed first read is `isLoading`, since nothing is showing.
+  - `useCollection`'s `isRefreshing` is true only while a read is on its way or owed: not after a failed re-read, nor under `cache-only`.
+
+  Breaking: rename `useCollection(...).isPending` to `isRefreshing`, and a read state's `loading` to `isLoading`. Code that read `useCollection`'s `isLoading` as "a read is in flight" should check `isLoading || isRefreshing`.
+
+### Patch Changes
+
+- 430eccd: Reads can wait: `useRead(action, input, { enabled })` and `useCollection(name, source, { enabled })`. With `enabled: false` nothing is read and nothing is `isLoading`, and the read starts when `enabled` turns `true`. A held-back `useRead` opens no read at all, so an input that isn't ready is never sent. A held-back `useCollection` doesn't watch its name either, and shows what the cache holds when it renders. Turning `enabled` on is `isLoading` from that render on, with no moment of "no items". This replaces hand-built memoized read handles. New exported type: `UseReadOptions`.
+- Updated dependencies [8fc0af4]
+- Updated dependencies [5017eb2]
+  - @praxem/client@0.7.0
+  - @praxem/core@0.7.0
+  - @praxem/protocol@0.7.0
+
 ## 0.6.1
 
 ### Patch Changes

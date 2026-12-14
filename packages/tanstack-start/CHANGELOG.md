@@ -1,5 +1,12 @@
 # @praxem/tanstack-start
 
+## 0.7.0
+
+### Patch Changes
+
+- @praxem/node-ws@0.7.0
+- @praxem/core@0.7.0
+
 ## 0.6.1
 
 ### Patch Changes
