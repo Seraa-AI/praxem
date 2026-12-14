@@ -304,20 +304,19 @@ export function useCollectionSelection<T>(
 
   const handle = useMemo(() => client.collection<T>(name, sourceRef.current), [client, name])
   const [error, setError] = useState<Error | undefined>(undefined)
-  // A read in flight, whether or not a list is showing; `isLoading` and
-  // `isRefreshing` tell those two apart for the caller.
-  const [reading, setIsLoading] = useState(fetchPolicy !== 'cache-only')
+  // A read in flight, whether or not a list is showing.
+  const [reading, setReading] = useState(fetchPolicy !== 'cache-only')
   const [isFetchingMore, setIsFetchingMore] = useState(false)
 
   const refetch = useCallback(async () => {
-    setIsLoading(true)
+    setReading(true)
     try {
       await handle.refetch()
       setError(undefined)
     } catch (caught) {
       setError(caught instanceof Error ? caught : new Error(String(caught)))
     } finally {
-      setIsLoading(false)
+      setReading(false)
     }
   }, [handle])
 
@@ -358,7 +357,7 @@ export function useCollectionSelection<T>(
   useEffect(() => {
     if (fetchPolicy === 'cache-only') return
     if (fetchPolicy === 'cache-first' && handle.get() !== undefined) {
-      setIsLoading(false)
+      setReading(false)
       return
     }
     void refetch()
@@ -379,8 +378,9 @@ export function useCollectionSelection<T>(
     data,
     isStale,
     isLoading: reading && !showing,
-    // Data on screen with a read in flight behind it.
-    isRefreshing: showing && (reading || isStale),
+    // Data on screen with a read in flight behind it, or about to be: a stale
+    // list reads again unless its last read failed or the policy reads never.
+    isRefreshing: showing && (reading || (isStale && !error && fetchPolicy !== 'cache-only')),
     error,
     refetch,
     fetchMore,

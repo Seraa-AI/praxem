@@ -91,6 +91,32 @@ async function mounted(harness: ReturnType<typeof setup>) {
 }
 
 describe('client.read', () => {
+  it('says it is loading, not refreshing, when it retries with no result showing', async () => {
+    let fail = true
+    const http: HttpTransport = {
+      call: async () => {
+        if (fail) throw new Error('unavailable')
+        return { data: 7, depends: [entryType] }
+      },
+      discover: async () => ({ items: [] }),
+    }
+    const live = createClient({ http }).read('ledger.total', undefined)
+    const states: Array<ReadState<unknown>> = []
+    live.subscribe((state) => void states.push(state))
+    await settle()
+    expect(live.get()).toMatchObject({ data: undefined, isLoading: false })
+    fail = false
+    states.length = 0
+
+    await live.refetch()
+
+    // Nothing was ever shown, so the retry is a blank slate, not a refresh.
+    expect(states.map((state) => [state.isLoading, state.isRefreshing])).toEqual([
+      [true, false],
+      [false, false],
+    ])
+  })
+
   it('says it is refreshing, not loading, while it reads again with a result showing', async () => {
     const harness = setup()
     const { total, states } = await mounted(harness)

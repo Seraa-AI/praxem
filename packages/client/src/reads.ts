@@ -167,9 +167,11 @@ export class LiveReads {
       await Promise.resolve()
       // Closed in that microtask, as React's StrictMode does: nobody to read for.
       if (!this.isOpen(entry)) return
-      // A result is showing while this one is read: say so, once.
+      // Say a read is on its way, once: refreshing over a result that is
+      // showing, loading when there is none, as after a failed first read.
       if (!entry.state.isLoading && !entry.state.isRefreshing) {
-        this.set(entry, { ...entry.state, isRefreshing: true })
+        const showing = entry.state.data !== undefined
+        this.set(entry, { ...entry.state, isLoading: !showing, isRefreshing: showing })
       }
       do {
         entry.again = false

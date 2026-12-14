@@ -110,13 +110,13 @@ never infers a prediction; the domain supplies it.
 
 Every hook uses the same name for the same state:
 
-| Name           | Means                                                   | On                                        |
-| -------------- | ------------------------------------------------------- | ----------------------------------------- |
-| `isLoading`    | Nothing to show yet: a read is on its way, with no data | `useResource`, `useCollection`, `useRead` |
-| `isRefreshing` | Data is showing while a fresh read is on its way        | `useCollection`, `useRead`                |
-| `isStale`      | Showing data the server said to stop trusting           | `useResource`, `useCollection`            |
-| `isMissing`    | A read finished and found nothing                       | `useResource`                             |
-| `isPending`    | A call is in flight                                     | `useAction`                               |
+| Name           | Means                                                            | On                                             |
+| -------------- | ---------------------------------------------------------------- | ---------------------------------------------- |
+| `isLoading`    | Nothing to show yet: a read is on its way, with no data          | `useResourceState`, `useCollection`, `useRead` |
+| `isRefreshing` | Data is showing while a fresh read is on its way, or is owed one | `useCollection`, `useRead`                     |
+| `isStale`      | Showing data the server said to stop trusting                    | `useResourceState`, `useCollection`            |
+| `isMissing`    | A read finished and found nothing                                | `useResourceState`                             |
+| `isPending`    | A call is in flight                                              | `useAction`                                    |
 
 A skeleton belongs to `isLoading`, and at most a quiet indicator to `isRefreshing`: a list on screen
 never goes back to a skeleton because the server said to read again. `client.read(...).get()` has

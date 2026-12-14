@@ -307,3 +307,34 @@ describe('useCollection loading and refreshing', () => {
     expect([result.current.isLoading, result.current.isRefreshing]).toEqual([false, false])
   })
 })
+
+describe('useCollection refreshing only while a read is coming', () => {
+  it('stops refreshing when the re-read fails, and never refreshes under cache-only', async () => {
+    let fail = false
+    const http: HttpTransport = {
+      call: async () => {
+        if (fail) throw new Error('unavailable')
+        return listOf(note('1'))
+      },
+      discover: async () => ({ items: [] }),
+    }
+    const client = createClient<App>({ http })
+    const live = renderHook(() => useCollection<Note>('notes', { action: 'notes.list' }), {
+      wrapper: wrapperFor(client),
+    })
+    await waitFor(() => expect(live.result.current.data).toHaveLength(1))
+
+    // The server says read again, and the re-read fails: nothing more is coming.
+    fail = true
+    act(() => client.cache.invalidateCollection('notes'))
+    await waitFor(() => expect(live.result.current.error).toBeDefined())
+    expect(live.result.current.isRefreshing).toBe(false)
+
+    const cached = renderHook(
+      () => useCollection<Note>('notes', { action: 'notes.list' }, { fetchPolicy: 'cache-only' }),
+      { wrapper: wrapperFor(client) },
+    )
+    expect(cached.result.current.isStale).toBe(true)
+    expect(cached.result.current.isRefreshing).toBe(false)
+  })
+})

@@ -916,7 +916,7 @@ tombstone would be a lie, and dropping it would send whatever renders it back to
 a loading state — losing correct-a-moment-ago data to show a spinner makes the
 app feel worse for being more correct. So readers show what they have, ask again
 behind it, and the next canonical value clears the flag. `useCollection` reports
-that as `isPending`, distinct from `isLoading`: a blank slate deserves a
+that as `isRefreshing`, distinct from `isLoading`: a blank slate deserves a
 skeleton, a refresh deserves at most a quiet indicator.
 
 **Work that must survive a failure needs its own transition.** The Todo app
