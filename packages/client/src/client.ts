@@ -149,11 +149,16 @@ export interface ClientOptions {
    * Resources with no registered schema pass through unchecked.
    */
   resources?: Record<string, StandardSchemaV1>
-  /** Called when a frame fails validation or the server reports an error. */
+  /**
+   * Called when a frame fails validation or the server reports an error, and
+   * when `onActionError` itself throws.
+   */
   onError?: (error: Error) => void
   /**
-   * Called once for every action call that fails, wherever it was made: the
-   * one place to tell the person, in place of a catch at every call site.
+   * Called once for every action call that fails, made through
+   * `client.actions` or `useAction`: the one place to tell the person, in
+   * place of a catch at every call site. Reads (`useRead`, collections) keep
+   * their own `error` instead.
    *
    * Not called for a call made with `handled: true`, or through `.result()`,
    * where the caller has the error and words its own message; nor for one
@@ -330,20 +335,22 @@ export class Client<A extends App<any>> {
     callOptions?: ActionCallOptions<A> & { requestKey?: string },
   ): Promise<unknown> {
     // Captured before the request leaves. A response that comes back after
-    // `reset` describes the previous principal's data and is not applied.
+    // `reset` describes the previous principal's data and is not applied, and
+    // a failure after it is not the next principal's to hear about.
     const epoch = this.cache.epoch
     const { optimistic, handled, ...transportOptions } = callOptions ?? {}
     try {
       return await this.callActionUnreported(id, input, epoch, optimistic, transportOptions)
     } catch (error) {
-      const failure = error instanceof Error ? error : new Error(String(error))
-      // Not the person's to hear about: they said so, they aborted it, or the
-      // principal it ran for has gone.
-      const unheard =
-        handled === true ||
-        transportOptions.signal?.aborted === true ||
-        failure instanceof ClientResetError
-      if (!unheard && this.options.onActionError) {
+      const failure = error instanceof Error ? error : new Error(String(error), { cause: error })
+      // The person's to hear about, unless they said otherwise, aborted it, or
+      // the principal it ran for has gone, whether it failed or came back late.
+      const reportable =
+        handled !== true &&
+        transportOptions.signal?.aborted !== true &&
+        this.cache.epoch === epoch &&
+        !(failure instanceof ClientResetError)
+      if (reportable && this.options.onActionError) {
         try {
           this.options.onActionError(failure, { actionId: id, input })
         } catch (thrown) {

@@ -30,13 +30,14 @@ A route you write yourself with `praxem.route` answers the same way. See
 
 ## Telling the person, once
 
-A client reports every failed action call to one handler, so a toast or a banner lives in one place
+A client reports every failed action call, made through `client.actions` or `useAction`, to one
+handler, so a toast or a banner lives in one place
 instead of a `catch` at every call site:
 
 ```ts
 const client = createClient({
   http,
-  onActionError: (error, { actionId }) => toast.error(error.message),
+  onActionError: (error, { actionId }) => toast.error(`${actionId}: ${error.message}`),
 })
 
 await client.actions.notes.archive({ id }) // a failure is reported, then thrown
@@ -50,13 +51,13 @@ await client.actions.notes.archive({ id }, { handled: true })
 
 const archived = await client.actions.notes.archive.result({ id })
 if (!archived.ok) return showInline(archived.error)
-archived.data
+return archived.data
 ```
 
 `useAction` has the same `run(input, { handled: true })` and `result(input)`, and keeps its `error`
 state either way. The handler isn't called for a call its own `signal` aborted, or one a principal
 change overtook. A handler that throws is reported through `onError`, and the call still throws its
-own error.
+own error. Reads (`useRead`, collections) aren't reported: they keep their own `error`.
 
 ## Whether to retry
 

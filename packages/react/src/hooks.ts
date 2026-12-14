@@ -443,7 +443,9 @@ export function useCollectionSelection<T>(
 export interface UseActionResult<In, Out, View = unknown> {
   /**
    * Call the action. Pass `optimistic` to show its expected effect on cached
-   * records until the server answers — see `ActionCallOptions.optimistic`.
+   * records until the server answers — see `ActionCallOptions.optimistic` —
+   * and `handled: true` when this caller tells the person about a failure
+   * itself, so the client's `onActionError` stays quiet.
    */
   run: (
     input: In,

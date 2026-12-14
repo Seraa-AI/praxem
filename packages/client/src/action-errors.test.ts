@@ -82,6 +82,23 @@ describe('failed actions, reported once', () => {
     expect(reported).toEqual([])
   })
 
+  it('does not report a call that fails after a reset, for the principal that has gone', async () => {
+    let release: () => void = () => {}
+    const hold = new Promise<void>((resolve) => (release = resolve))
+    // The old session is revoked: the request the previous principal sent fails.
+    const { client, caller, reported } = setup({
+      hold,
+      refusal: new ActionCallError('unauthorized', 'Session ended'),
+    })
+
+    const pending = caller({ id: 'n1' })
+    client.reset()
+    release()
+
+    await expect(pending).rejects.toThrow('Session ended')
+    expect(reported).toEqual([])
+  })
+
   it('passes a handler that throws to onError, and throws the call’s own error', async () => {
     const reported: string[] = []
     const errors: string[] = []
