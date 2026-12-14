@@ -6,8 +6,10 @@ import type { ActionResponse, TopicManager } from './transport'
 export interface ReadState<T> {
   data: T | undefined
   error: unknown
-  /** No result yet, or the principal changed and it is being read again. */
-  loading: boolean
+  /** Nothing to show yet: no result, or the principal changed and it is being read again. */
+  isLoading: boolean
+  /** Showing a result while a fresh read is on its way. */
+  isRefreshing: boolean
 }
 
 /** A read action's result, kept current while subscribed. See `Client.read`. */
@@ -47,7 +49,12 @@ interface Entry {
   again: boolean
 }
 
-const LOADING: ReadState<never> = { data: undefined, error: undefined, loading: true }
+const LOADING: ReadState<never> = {
+  data: undefined,
+  error: undefined,
+  isLoading: true,
+  isRefreshing: false,
+}
 
 /** How a frame names what changed, so it can find the reads that depend on it. */
 export const typeRoute = (type: string) => `type\u0000${type}`
@@ -160,6 +167,12 @@ export class LiveReads {
       await Promise.resolve()
       // Closed in that microtask, as React's StrictMode does: nobody to read for.
       if (!this.isOpen(entry)) return
+      // Say a read is on its way, once: refreshing over a result that is
+      // showing, loading when there is none, as after a failed first read.
+      if (!entry.state.isLoading && !entry.state.isRefreshing) {
+        const showing = entry.state.data !== undefined
+        this.set(entry, { ...entry.state, isLoading: !showing, isRefreshing: showing })
+      }
       do {
         entry.again = false
         await this.readOnce(entry)
@@ -177,14 +190,21 @@ export class LiveReads {
     try {
       response = await this.options.call(entry.actionId, entry.input)
     } catch (error) {
-      if (this.isCurrent(entry, epoch)) this.set(entry, { ...entry.state, error, loading: false })
+      if (this.isCurrent(entry, epoch)) {
+        this.set(entry, { ...entry.state, error, isLoading: false, isRefreshing: false })
+      }
       return
     }
     if (!this.isCurrent(entry, epoch)) return
 
     this.options.apply(response)
     this.follow(entry, response.depends ?? [])
-    this.set(entry, { data: response.data, error: undefined, loading: false })
+    this.set(entry, {
+      data: response.data,
+      error: undefined,
+      isLoading: false,
+      isRefreshing: false,
+    })
   }
 
   /**
