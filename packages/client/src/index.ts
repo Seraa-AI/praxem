@@ -3,6 +3,7 @@ export type {
   ActionCallOptions,
   ActionCaller,
   ActionCallers,
+  ActionResult,
   FlatActionCallers,
   NestedActionCallers,
   OptimisticView,
