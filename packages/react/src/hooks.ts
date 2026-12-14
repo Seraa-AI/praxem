@@ -264,9 +264,12 @@ export type FetchPolicy = 'cache-and-network' | 'cache-first' | 'cache-only'
 export interface UseCollectionOptions {
   fetchPolicy?: FetchPolicy
   /**
-   * `false` reads nothing until it turns `true`: for a list whose source is
-   * not ready yet, such as one keyed by an id still loading. Shows what the
-   * cache holds, as `cache-only` does, and is never `isLoading`.
+   * `false` reads nothing, and watches nothing, until it turns `true`: for a
+   * list whose source is not ready yet, such as one keyed by an id still
+   * loading. Shows what the cache holds when it renders, and is never
+   * `isLoading`. Put the id in the name as well as the source: the source is
+   * taken when a name is first seen, so a source that changes under one name
+   * is not read again.
    */
   enabled?: boolean
 }
@@ -288,7 +291,11 @@ const WAITING: ReadState<never> = {
   isLoading: false,
   isRefreshing: false,
 }
-const waitingStore = { subscribe: () => () => {}, get: () => WAITING }
+const waitingStore = {
+  subscribe: () => () => {},
+  get: () => WAITING,
+  refetch: async () => {},
+}
 
 /** A collection read through a selector: what it renders, not the whole list. */
 export type UseSelectedCollectionResult<S> = Omit<UseCollectionResult<never>, 'data'> & {
@@ -327,14 +334,25 @@ export function useCollectionSelection<T>(
   const sourceRef = useRef(source)
   sourceRef.current = source
   // Held back: read nothing, as `cache-only` reads nothing.
-  const fetchPolicy =
-    options.enabled === false ? 'cache-only' : (options.fetchPolicy ?? 'cache-and-network')
+  const enabled = options.enabled !== false
+  const fetchPolicy = enabled ? (options.fetchPolicy ?? 'cache-and-network') : 'cache-only'
 
   const handle = useMemo(() => client.collection<T>(name, sourceRef.current), [client, name])
   const [error, setError] = useState<Error | undefined>(undefined)
   // A read in flight, whether or not a list is showing.
   const [reading, setReading] = useState(fetchPolicy !== 'cache-only')
   const [isFetchingMore, setIsFetchingMore] = useState(false)
+  // Turning a read on starts it from this render, not the effect's a render
+  // later, so it is a skeleton at once rather than a moment of "no items".
+  const [policyFor, setPolicyFor] = useState(fetchPolicy)
+  const starting =
+    policyFor !== fetchPolicy &&
+    fetchPolicy !== 'cache-only' &&
+    !(fetchPolicy === 'cache-first' && handle.get() !== undefined)
+  if (policyFor !== fetchPolicy) {
+    setPolicyFor(fetchPolicy)
+    if (starting) setReading(true)
+  }
 
   const refetch = useCallback(async () => {
     setReading(true)
@@ -360,9 +378,11 @@ export function useCollectionSelection<T>(
     }
   }, [handle])
 
+  // Held back, it watches nothing, so a name built from an id not yet loaded
+  // is never joined: it shows what the cache holds whenever it renders.
   const subscribe = useCallback(
-    (onChange: () => void) => handle.subscribe(() => onChange()),
-    [handle],
+    (onChange: () => void) => (enabled ? handle.subscribe(() => onChange()) : () => {}),
+    [handle, enabled],
   )
   const pick = options.select
   const data = useSelected(
@@ -405,10 +425,12 @@ export function useCollectionSelection<T>(
   return {
     data,
     isStale,
-    isLoading: reading && !showing,
+    // Held back, it is neither, even with a read it started before still settling.
+    isLoading: enabled && (reading || starting) && !showing,
     // Data on screen with a read in flight behind it, or about to be: a stale
     // list reads again unless its last read failed or the policy reads never.
-    isRefreshing: showing && (reading || (isStale && !error && fetchPolicy !== 'cache-only')),
+    isRefreshing:
+      enabled && showing && (reading || (isStale && !error && fetchPolicy !== 'cache-only')),
     error,
     refetch,
     fetchMore,
@@ -475,7 +497,7 @@ export function useRead<A extends App<any>, K extends keyof ActionsOf<A> & strin
     error: error === undefined || error instanceof Error ? error : new Error(String(error)),
     isLoading: state.isLoading,
     isRefreshing: state.isRefreshing,
-    refetch: handle ? handle.refetch : async () => {},
+    refetch: store.refetch,
   }
 }
 

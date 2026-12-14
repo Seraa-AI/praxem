@@ -63,15 +63,19 @@ still loading. Nothing is read, nothing is `isLoading`, and the read starts when
 `true`:
 
 ```ts
-const { data: project } = useResource('project', { id: projectId })
-const tasks = useCollection(`project:${project?.id}:tasks`, source, {
-  enabled: project !== undefined,
+const project = useResource({ type: 'project', id: projectId })
+const ready = project !== undefined
+const tasks = useCollection(`project:${project?.id}:tasks`, tasksOf(project?.id ?? ''), {
+  enabled: ready,
 })
-const total = useRead('ledger.projectTotal', { projectId: project?.id }, { enabled: !!project })
+const total = useRead('ledger.projectTotal', { projectId: project?.id ?? '' }, { enabled: ready })
 ```
 
-A held-back `useCollection` shows what the cache already holds, as `cache-only` does. A held-back
-`useRead` doesn't open a read at all, so an input that isn't ready is never sent.
+The input still has to type-check while held back, hence the `?? ''`: it's never sent. A held-back
+`useRead` doesn't open a read at all. A held-back `useCollection` doesn't watch its name either, so
+a name built from an id not yet loaded never reaches the server; it shows what the cache holds when
+it renders. Put the id in the list's name as well as its source: the source is taken when a name is
+first seen. Calling `refetch` or `fetchMore` yourself still reads.
 
 ### Pagination
 
