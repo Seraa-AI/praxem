@@ -2,6 +2,7 @@
 
 import type {
   Client,
+  ReadState,
   CollectionSource,
   OptimisticView,
   RealtimeStatus,
@@ -262,6 +263,38 @@ export type FetchPolicy = 'cache-and-network' | 'cache-first' | 'cache-only'
 
 export interface UseCollectionOptions {
   fetchPolicy?: FetchPolicy
+  /**
+   * `false` reads nothing, and watches nothing, until it turns `true`: for a
+   * list whose source is not ready yet, such as one keyed by an id still
+   * loading. Shows what the cache holds when it renders, and is never
+   * `isLoading`. Put the id in the name as well as the source: the source is
+   * taken when a name is first seen, so a source that changes under one name
+   * is not read again.
+   */
+  enabled?: boolean
+}
+
+/** What `useRead` takes besides the action and its input. */
+export interface UseReadOptions {
+  /**
+   * `false` reads nothing, and holds no read open, until it turns `true`:
+   * for an input that is not ready yet. Returns no data and is never
+   * `isLoading`.
+   */
+  enabled?: boolean
+}
+
+/** A read held back by `enabled: false`: nothing yet, and nothing on its way. */
+const WAITING: ReadState<never> = {
+  data: undefined,
+  error: undefined,
+  isLoading: false,
+  isRefreshing: false,
+}
+const waitingStore = {
+  subscribe: () => () => {},
+  get: () => WAITING,
+  refetch: async () => {},
 }
 
 /** A collection read through a selector: what it renders, not the whole list. */
@@ -300,13 +333,26 @@ export function useCollectionSelection<T>(
   const client = usePraxemClient()
   const sourceRef = useRef(source)
   sourceRef.current = source
-  const fetchPolicy = options.fetchPolicy ?? 'cache-and-network'
+  // Held back: read nothing, as `cache-only` reads nothing.
+  const enabled = options.enabled !== false
+  const fetchPolicy = enabled ? (options.fetchPolicy ?? 'cache-and-network') : 'cache-only'
 
   const handle = useMemo(() => client.collection<T>(name, sourceRef.current), [client, name])
   const [error, setError] = useState<Error | undefined>(undefined)
   // A read in flight, whether or not a list is showing.
   const [reading, setReading] = useState(fetchPolicy !== 'cache-only')
   const [isFetchingMore, setIsFetchingMore] = useState(false)
+  // Turning a read on starts it from this render, not the effect's a render
+  // later, so it is a skeleton at once rather than a moment of "no items".
+  const [policyFor, setPolicyFor] = useState(fetchPolicy)
+  const starting =
+    policyFor !== fetchPolicy &&
+    fetchPolicy !== 'cache-only' &&
+    !(fetchPolicy === 'cache-first' && handle.get() !== undefined)
+  if (policyFor !== fetchPolicy) {
+    setPolicyFor(fetchPolicy)
+    if (starting) setReading(true)
+  }
 
   const refetch = useCallback(async () => {
     setReading(true)
@@ -332,9 +378,11 @@ export function useCollectionSelection<T>(
     }
   }, [handle])
 
+  // Held back, it watches nothing, so a name built from an id not yet loaded
+  // is never joined: it shows what the cache holds whenever it renders.
   const subscribe = useCallback(
-    (onChange: () => void) => handle.subscribe(() => onChange()),
-    [handle],
+    (onChange: () => void) => (enabled ? handle.subscribe(() => onChange()) : () => {}),
+    [handle, enabled],
   )
   const pick = options.select
   const data = useSelected(
@@ -377,10 +425,12 @@ export function useCollectionSelection<T>(
   return {
     data,
     isStale,
-    isLoading: reading && !showing,
+    // Held back, it is neither, even with a read it started before still settling.
+    isLoading: enabled && (reading || starting) && !showing,
     // Data on screen with a read in flight behind it, or about to be: a stale
     // list reads again unless its last read failed or the policy reads never.
-    isRefreshing: showing && (reading || (isStale && !error && fetchPolicy !== 'cache-only')),
+    isRefreshing:
+      enabled && showing && (reading || (isStale && !error && fetchPolicy !== 'cache-only')),
     error,
     refetch,
     fetchMore,
@@ -426,21 +476,28 @@ export interface UseReadResult<T> {
 export function useRead<A extends App<any>, K extends keyof ActionsOf<A> & string>(
   actionId: K,
   input: ActionInputOf<ActionsOf<A>[K]>,
+  options: UseReadOptions = {},
 ): UseReadResult<ActionOutputOf<ActionsOf<A>[K]>> {
   const client = usePraxemClient<A>()
   const inputRef = useRef(input)
   inputRef.current = input
   const key = JSON.stringify(input ?? null)
+  const enabled = options.enabled !== false
   // Keyed by the input's value, not its identity: a literal is a new object each render.
-  const handle = useMemo(() => client.read(actionId, inputRef.current), [client, actionId, key])
-  const state = useSyncExternalStore(handle.subscribe, handle.get, handle.get)
+  // Not opened at all while held back, so an input not ready yet is never sent.
+  const handle = useMemo(
+    () => (enabled ? client.read(actionId, inputRef.current) : undefined),
+    [client, actionId, key, enabled],
+  )
+  const store = handle ?? waitingStore
+  const state = useSyncExternalStore(store.subscribe, store.get, store.get)
   const { error } = state
   return {
     data: state.data,
     error: error === undefined || error instanceof Error ? error : new Error(String(error)),
     isLoading: state.isLoading,
     isRefreshing: state.isRefreshing,
-    refetch: handle.refetch,
+    refetch: store.refetch,
   }
 }
 

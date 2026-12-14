@@ -21,6 +21,7 @@ export type {
   UseActionResult,
   UseCollectionOptions,
   UseCollectionResult,
+  UseReadOptions,
   UseReadResult,
   UseResourceInput,
   UseResourceResult,

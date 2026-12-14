@@ -56,6 +56,27 @@ const todos = useCollection('todo.list', { action: 'todos.list' }) // todos.data
 There is no `network-only`: the cache is canonical — what a read returns is what it stores — so
 showing it while reading is already showing the network's last answer.
 
+### Reads that wait
+
+`enabled: false` holds a read back until its input is ready, such as a list keyed by an id that's
+still loading. Nothing is read, nothing is `isLoading`, and the read starts when `enabled` turns
+`true`:
+
+```ts
+const project = useResource({ type: 'project', id: projectId })
+const ready = project !== undefined
+const tasks = useCollection(`project:${project?.id}:tasks`, tasksOf(project?.id ?? ''), {
+  enabled: ready,
+})
+const total = useRead('ledger.projectTotal', { projectId: project?.id ?? '' }, { enabled: ready })
+```
+
+The input still has to type-check while held back, hence the `?? ''`: it's never sent. A held-back
+`useRead` doesn't open a read at all. A held-back `useCollection` doesn't watch its name either, so
+a name built from an id not yet loaded never reaches the server; it shows what the cache holds when
+it renders. Put the id in the list's name as well as its source: the source is taken when a name is
+first seen. Calling `refetch` or `fetchMore` yourself still reads.
+
 ### Pagination
 
 An action that returns one page, `{ items, nextCursor? }`, and accepts a `cursor`, backs a

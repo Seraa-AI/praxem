@@ -2,9 +2,9 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { describe, expect, it } from 'vitest'
 import { createClient } from '@praxem/client'
-import type { ActionResponse, Client, HttpTransport } from '@praxem/client'
+import type { ActionResponse, Client, HttpTransport, RealtimeTransport } from '@praxem/client'
 import type { App } from '@praxem/core'
-import { useAction, useCollection, useResource, useResourceState } from './hooks'
+import { useAction, useCollection, useRead, useResource, useResourceState } from './hooks'
 import { PraxemProvider } from './provider'
 
 interface Note {
@@ -336,5 +336,111 @@ describe('useCollection refreshing only while a read is coming', () => {
     )
     expect(cached.result.current.isStale).toBe(true)
     expect(cached.result.current.isRefreshing).toBe(false)
+  })
+})
+
+describe('reads that wait', () => {
+  it('useRead reads nothing while held back, and reads once enabled', async () => {
+    const { http, calls } = countingHttp(() => ({ data: 7 }))
+    const client = createClient<App>({ http })
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) =>
+        useRead<App, 'ledger.total'>('ledger.total', { projectId: 'p1' }, { enabled }),
+      { wrapper: wrapperFor(client), initialProps: { enabled: false } },
+    )
+
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(calls).toEqual([])
+    expect([result.current.data, result.current.isLoading]).toEqual([undefined, false])
+
+    rerender({ enabled: true })
+    await waitFor(() => expect(result.current.data).toBe(7))
+    expect(calls.map((call) => call.action)).toEqual(['ledger.total'])
+  })
+
+  it('useCollection reads nothing while held back, and reads once enabled', async () => {
+    const { http, calls } = countingHttp(() => listOf(note('1')))
+    const client = createClient<App>({ http })
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) =>
+        useCollection<Note>('notes', { action: 'notes.list' }, { enabled }),
+      { wrapper: wrapperFor(client), initialProps: { enabled: false } },
+    )
+
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(calls).toEqual([])
+    expect(result.current.isLoading).toBe(false)
+
+    rerender({ enabled: true })
+    await waitFor(() => expect(result.current.data).toHaveLength(1))
+    expect(calls.map((call) => call.action)).toEqual(['notes.list'])
+  })
+})
+
+describe('reads that wait, at their edges', () => {
+  /** A socket that is open and records what the client sends on it. */
+  function recordingSocket() {
+    const sent: unknown[] = []
+    const realtime: RealtimeTransport = {
+      status: 'open',
+      send: (frame) => void sent.push(frame),
+      onFrame: () => () => {},
+      onStatus: () => () => {},
+      connect: () => {},
+      close: () => {},
+    }
+    return { realtime, sent }
+  }
+
+  it('a held-back useCollection asks the server for nothing, not even live updates', async () => {
+    const { http } = countingHttp(() => listOf(note('1')))
+    const { realtime, sent } = recordingSocket()
+    const client = createClient<App>({ http, realtime })
+
+    renderHook(
+      () =>
+        useCollection<Note>(
+          'project:undefined:tasks',
+          { action: 'notes.list' },
+          { enabled: false },
+        ),
+      { wrapper: wrapperFor(client) },
+    )
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    expect(sent).toEqual([])
+  })
+
+  it('is loading from the render enabled turns on, never a moment of no data and not loading', async () => {
+    const { http } = countingHttp(() => listOf(note('1')))
+    const client = createClient<App>({ http })
+    const renders: Array<{ enabled: boolean; isLoading: boolean; data: unknown }> = []
+    const { rerender, result } = renderHook(
+      ({ enabled }: { enabled: boolean }) => {
+        const state = useCollection<Note>('notes', { action: 'notes.list' }, { enabled })
+        renders.push({ enabled, isLoading: state.isLoading, data: state.data })
+        return state
+      },
+      { wrapper: wrapperFor(client), initialProps: { enabled: false } },
+    )
+
+    rerender({ enabled: true })
+    await waitFor(() => expect(result.current.data).toHaveLength(1))
+
+    const blank = renders.filter((r) => r.enabled && !r.isLoading && r.data === undefined)
+    expect(blank).toEqual([])
+  })
+
+  it('a held-back useRead keeps one refetch across renders', () => {
+    const { http } = countingHttp(() => ({ data: 7 }))
+    const client = createClient<App>({ http })
+    const { result, rerender } = renderHook(
+      () => useRead<App, 'ledger.total'>('ledger.total', { projectId: 'p1' }, { enabled: false }),
+      { wrapper: wrapperFor(client) },
+    )
+    const first = result.current.refetch
+    rerender()
+
+    expect(result.current.refetch).toBe(first)
   })
 })
