@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { createClient } from '@praxem/client'
 import type { ActionResponse, Client, HttpTransport } from '@praxem/client'
 import type { App } from '@praxem/core'
-import { useAction, useCollection, useResource, useResourceState } from './hooks'
+import { useAction, useCollection, useRead, useResource, useResourceState } from './hooks'
 import { PraxemProvider } from './provider'
 
 interface Note {
@@ -336,5 +336,43 @@ describe('useCollection refreshing only while a read is coming', () => {
     )
     expect(cached.result.current.isStale).toBe(true)
     expect(cached.result.current.isRefreshing).toBe(false)
+  })
+})
+
+describe('reads that wait', () => {
+  it('useRead reads nothing while held back, and reads once enabled', async () => {
+    const { http, calls } = countingHttp(() => ({ data: 7 }))
+    const client = createClient<App>({ http })
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) =>
+        useRead<App, 'ledger.total'>('ledger.total', { projectId: 'p1' }, { enabled }),
+      { wrapper: wrapperFor(client), initialProps: { enabled: false } },
+    )
+
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(calls).toEqual([])
+    expect([result.current.data, result.current.isLoading]).toEqual([undefined, false])
+
+    rerender({ enabled: true })
+    await waitFor(() => expect(result.current.data).toBe(7))
+    expect(calls.map((call) => call.action)).toEqual(['ledger.total'])
+  })
+
+  it('useCollection reads nothing while held back, and reads once enabled', async () => {
+    const { http, calls } = countingHttp(() => listOf(note('1')))
+    const client = createClient<App>({ http })
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) =>
+        useCollection<Note>('notes', { action: 'notes.list' }, { enabled }),
+      { wrapper: wrapperFor(client), initialProps: { enabled: false } },
+    )
+
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(calls).toEqual([])
+    expect(result.current.isLoading).toBe(false)
+
+    rerender({ enabled: true })
+    await waitFor(() => expect(result.current.data).toHaveLength(1))
+    expect(calls.map((call) => call.action)).toEqual(['notes.list'])
   })
 })

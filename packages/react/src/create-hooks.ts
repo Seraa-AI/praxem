@@ -20,6 +20,7 @@ import {
   useConnection,
   type UseActionResult,
   type UseCollectionResult,
+  type UseReadOptions,
   type UseReadResult,
   type UseResourceInput,
   type UseResourceResult,
@@ -160,7 +161,9 @@ export function createPraxemHooks<A extends App<any>>() {
     useRead: <K extends keyof ActionsOf<A> & string>(
       actionId: K,
       input: ActionInputOf<ActionsOf<A>[K]>,
-    ): UseReadResult<ActionOutputOf<ActionsOf<A>[K]>> => useReadBase<A, K>(actionId, input),
+      options?: UseReadOptions,
+    ): UseReadResult<ActionOutputOf<ActionsOf<A>[K]>> =>
+      useReadBase<A, K>(actionId, input, options),
 
     /**
      * Whether this caller may invoke the action, by the server's guards:
