@@ -55,14 +55,45 @@ export interface ActionResponse {
 }
 
 export interface HttpTransportOptions {
+  /** Sent on every request, after `token`'s, so one named here wins. */
   headers?: Record<string, string> | (() => Record<string, string>)
   fetch?: typeof globalThis.fetch
+  /**
+   * The credential for each request, sent as `Authorization: Bearer <token>`:
+   * the same supplier the socket takes, so one function signs both.
+   *
+   * Asked on every request, so an access token refreshed between calls is the
+   * one sent. `undefined` sends none, for a guest. One that throws fails the
+   * request as `unauthorized` without sending it.
+   */
+  token?: () => string | undefined | Promise<string | undefined>
+  /**
+   * Whether the browser sends cookies with each request, as `fetch` takes it:
+   * `'same-origin'` (the default, and fetch's own), `'include'` for an API on
+   * another origin that authenticates by cookie, or `'omit'` for none.
+   */
+  credentials?: RequestCredentials
 }
 
 export function httpTransport(baseUrl: string, options: HttpTransportOptions = {}): HttpTransport {
   const doFetch = options.fetch ?? globalThis.fetch
-  const headers = () =>
-    typeof options.headers === 'function' ? options.headers() : (options.headers ?? {})
+  const credentials = options.credentials ?? 'same-origin'
+  /** What every request carries: the token's header, then the caller's own. */
+  const headers = async (): Promise<Record<string, string>> => {
+    let token: string | undefined
+    try {
+      token = await options.token?.()
+    } catch (error) {
+      throw new ActionCallError(
+        'unauthorized',
+        `The HTTP transport's token supplier failed: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    return {
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(typeof options.headers === 'function' ? options.headers() : (options.headers ?? {})),
+    }
+  }
 
   return {
     async call(actionId, input, callOptions = {}) {
@@ -75,8 +106,9 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
           // has had all along — a lease, a fence, and an id in the logs.
           ...spreadIf('idempotency-key', callOptions.requestKey),
           ...(callOptions.readOnly ? { 'praxem-read-only': '1' } : {}),
-          ...headers(),
+          ...(await headers()),
         },
+        credentials,
         // No input, no body. The server reads an empty body exactly as it reads
         // `null`, and a strict JSON body parser in front of it (Express's
         // `express.json()`, Nest's default) refuses a top-level `null` before
@@ -114,7 +146,8 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
 
     async manifest(callOptions = {}) {
       const response = await doFetch(`${baseUrl}/actions`, {
-        headers: headers(),
+        headers: await headers(),
+        credentials,
         ...spreadIf('signal', callOptions.signal),
       })
       if (!response.ok) {
@@ -130,7 +163,8 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
         `${baseUrl}/resources/${encodeURIComponent(type)}/${operation}`,
         {
           method: 'POST',
-          headers: { 'content-type': 'application/json', ...headers() },
+          headers: { 'content-type': 'application/json', ...(await headers()) },
+          credentials,
           body: JSON.stringify(body ?? {}),
           ...spreadIf('signal', callOptions.signal),
         },
