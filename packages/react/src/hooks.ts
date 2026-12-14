@@ -1,6 +1,7 @@
 'use client'
 
 import type {
+  ActionResult,
   Client,
   ReadState,
   CollectionSource,
@@ -444,7 +445,16 @@ export interface UseActionResult<In, Out, View = unknown> {
    * Call the action. Pass `optimistic` to show its expected effect on cached
    * records until the server answers — see `ActionCallOptions.optimistic`.
    */
-  run: (input: In, options?: { optimistic?: (view: View) => void }) => Promise<Out>
+  run: (
+    input: In,
+    options?: { optimistic?: (view: View) => void; handled?: boolean },
+  ) => Promise<Out>
+  /**
+   * The same call, resolving to `{ ok, data }` or `{ ok, error }` instead of
+   * throwing; it counts as handled, so the client's `onActionError` stays
+   * quiet. `data`, `error` and `isPending` follow it as they follow `run`.
+   */
+  result: (input: In, options?: { optimistic?: (view: View) => void }) => Promise<ActionResult<Out>>
   data: Out | undefined
   error: Error | undefined
   isPending: boolean
@@ -520,15 +530,15 @@ export function useAction<A extends App<any>, K extends keyof ActionsOf<A> & str
   const run = useCallback(
     async (
       input: In,
-      options?: { optimistic?: (view: OptimisticView<A>) => void },
+      options?: { optimistic?: (view: OptimisticView<A>) => void; handled?: boolean },
     ): Promise<Out> => {
       setIsPending(true)
       setError(undefined)
       try {
-        const result = await client.actions[actionId](
-          input,
-          options?.optimistic ? { optimistic: options.optimistic } : undefined,
-        )
+        const result = await client.actions[actionId](input, {
+          ...(options?.optimistic ? { optimistic: options.optimistic } : {}),
+          ...(options?.handled ? { handled: true } : {}),
+        })
         setData(result)
         return result
       } catch (caught) {
@@ -542,7 +552,21 @@ export function useAction<A extends App<any>, K extends keyof ActionsOf<A> & str
     [client, actionId],
   )
 
-  return { run, data, error, isPending }
+  const result = useCallback(
+    async (
+      input: In,
+      options?: { optimistic?: (view: OptimisticView<A>) => void },
+    ): Promise<ActionResult<Out>> => {
+      try {
+        return { ok: true, data: await run(input, { ...options, handled: true }) }
+      } catch (caught) {
+        return { ok: false, error: caught instanceof Error ? caught : new Error(String(caught)) }
+      }
+    },
+    [run],
+  )
+
+  return { run, result, data, error, isPending }
 }
 
 /**

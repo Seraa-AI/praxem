@@ -28,6 +28,36 @@ throw errors.notFound('No note with that id.') // the client reads this, with a 
 A route you write yourself with `praxem.route` answers the same way. See
 [Uploads and other routes of your own](/docs/hosts#uploads-and-other-routes-of-your-own).
 
+## Telling the person, once
+
+A client reports every failed action call to one handler, so a toast or a banner lives in one place
+instead of a `catch` at every call site:
+
+```ts
+const client = createClient({
+  http,
+  onActionError: (error, { actionId }) => toast.error(error.message),
+})
+
+await client.actions.notes.archive({ id }) // a failure is reported, then thrown
+```
+
+A caller that words its own message says so, and the handler stays quiet. Either it passes
+`handled: true`, which still throws, or it uses `.result()`, which resolves instead of throwing:
+
+```ts
+await client.actions.notes.archive({ id }, { handled: true })
+
+const archived = await client.actions.notes.archive.result({ id })
+if (!archived.ok) return showInline(archived.error)
+archived.data
+```
+
+`useAction` has the same `run(input, { handled: true })` and `result(input)`, and keeps its `error`
+state either way. The handler isn't called for a call its own `signal` aborted, or one a principal
+change overtook. A handler that throws is reported through `onError`, and the call still throws its
+own error.
+
 ## Whether to retry
 
 A refusal says whether repeating it can help. `retryable` is defaulted per code and overridden

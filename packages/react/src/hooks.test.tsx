@@ -444,3 +444,47 @@ describe('reads that wait, at their edges', () => {
     expect(result.current.refetch).toBe(first)
   })
 })
+
+describe('useAction failures', () => {
+  function failing() {
+    const reported: string[] = []
+    const client = createClient<App>({
+      http: {
+        call: async () => {
+          throw new Error('Not yours')
+        },
+        discover: async () => ({ items: [] }),
+      },
+      onActionError: (error) => void reported.push(error.message),
+    })
+    const { result } = renderHook(() => useAction<App, 'notes.archive'>('notes.archive'), {
+      wrapper: wrapperFor(client),
+    })
+    return { result, reported }
+  }
+
+  it('reports a failed run once, and not one marked handled', async () => {
+    const { result, reported } = failing()
+
+    await act(async () => {
+      await result.current.run({}).catch(() => undefined)
+      await result.current.run({}, { handled: true }).catch(() => undefined)
+    })
+
+    expect(reported).toEqual(['Not yours'])
+    expect(result.current.error?.message).toBe('Not yours')
+  })
+
+  it('resolves result() to the error without reporting it, and keeps the error state', async () => {
+    const { result, reported } = failing()
+
+    let settled: unknown
+    await act(async () => {
+      settled = await result.current.result({})
+    })
+
+    expect(settled).toMatchObject({ ok: false, error: { message: 'Not yours' } })
+    expect(reported).toEqual([])
+    expect(result.current.error?.message).toBe('Not yours')
+  })
+})

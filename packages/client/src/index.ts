@@ -2,6 +2,7 @@ export { Client, createClient } from './client'
 export type {
   ActionCallOptions,
   ActionCaller,
+  ActionResult,
   ActionCallers,
   FlatActionCallers,
   NestedActionCallers,

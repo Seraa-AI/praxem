@@ -76,13 +76,30 @@ export interface ActionCallOptions<A> {
    * the runtime never guesses.
    */
   optimistic?: (view: OptimisticView<A>) => void
+  /**
+   * This caller tells the person about a failure itself, so the client's
+   * `onActionError` is not called for it. The call still throws.
+   */
+  handled?: boolean
 }
 
+/** What `.result()` resolves to: the output, or why there is none. */
+export type ActionResult<T> = { ok: true; data: T } | { ok: false; error: Error }
+
 /** One typed call, whichever way it was reached. */
-export type ActionCaller<Action, A = unknown> = (
-  input: ActionInputOf<Action>,
-  options?: ActionCallOptions<A>,
-) => Promise<ActionOutputOf<Action>>
+export interface ActionCaller<Action, A = unknown> {
+  /** Resolves to the output; throws on failure, reported to `onActionError`. */
+  (input: ActionInputOf<Action>, options?: ActionCallOptions<A>): Promise<ActionOutputOf<Action>>
+  /**
+   * The same call, resolving to `{ ok, data }` or `{ ok, error }` instead of
+   * throwing. The caller has the error in hand, so it counts as handled:
+   * `onActionError` is not called.
+   */
+  result(
+    input: ActionInputOf<Action>,
+    options?: Omit<ActionCallOptions<A>, 'handled'>,
+  ): Promise<ActionResult<ActionOutputOf<Action>>>
+}
 
 /** `client.actions['todos.create']({ title })` — useful when the id is a variable. */
 export type FlatActionCallers<A> = {
@@ -134,6 +151,16 @@ export interface ClientOptions {
   resources?: Record<string, StandardSchemaV1>
   /** Called when a frame fails validation or the server reports an error. */
   onError?: (error: Error) => void
+  /**
+   * Called once for every action call that fails, wherever it was made: the
+   * one place to tell the person, in place of a catch at every call site.
+   *
+   * Not called for a call made with `handled: true`, or through `.result()`,
+   * where the caller has the error and words its own message; nor for one
+   * its own `signal` aborted, or one a `reset` overtook. The call still throws
+   * after it. A handler that throws is reported through `onError`.
+   */
+  onActionError?: (error: Error, call: { actionId: string; input: unknown }) => void
   /**
    * Whether a reconnect marks everything stale, so what is still being watched
    * reads again. Defaults to `true`: projections published while the socket
@@ -305,7 +332,35 @@ export class Client<A extends App<any>> {
     // Captured before the request leaves. A response that comes back after
     // `reset` describes the previous principal's data and is not applied.
     const epoch = this.cache.epoch
-    const { optimistic, ...transportOptions } = callOptions ?? {}
+    const { optimistic, handled, ...transportOptions } = callOptions ?? {}
+    try {
+      return await this.callActionUnreported(id, input, epoch, optimistic, transportOptions)
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error))
+      // Not the person's to hear about: they said so, they aborted it, or the
+      // principal it ran for has gone.
+      const unheard =
+        handled === true ||
+        transportOptions.signal?.aborted === true ||
+        failure instanceof ClientResetError
+      if (!unheard && this.options.onActionError) {
+        try {
+          this.options.onActionError(failure, { actionId: id, input })
+        } catch (thrown) {
+          this.options.onError?.(thrown instanceof Error ? thrown : new Error(String(thrown)))
+        }
+      }
+      throw failure
+    }
+  }
+
+  private async callActionUnreported(
+    id: string,
+    input: unknown,
+    epoch: number,
+    optimistic: ActionCallOptions<A>['optimistic'],
+    transportOptions: { signal?: AbortSignal; requestKey?: string },
+  ): Promise<unknown> {
     const operation = optimistic ? this.predict(optimistic) : undefined
     try {
       const response = await this.options.http.call(id, input, {
@@ -1087,8 +1142,25 @@ function callerTree<A>(
         if (typeof property !== 'string' || property === 'then') return undefined
         const id = plugin ? `${plugin}.${property}` : property
         if (!id.includes('.')) return callerTree(call, id)
-        return (input: unknown, options?: ActionCallOptions<A> & { requestKey?: string }) =>
-          call(id, input, options)
+        return Object.assign(
+          (input: unknown, options?: ActionCallOptions<A> & { requestKey?: string }) =>
+            call(id, input, options),
+          {
+            result: async (
+              input: unknown,
+              options?: ActionCallOptions<A> & { requestKey?: string },
+            ): Promise<ActionResult<unknown>> => {
+              try {
+                return { ok: true, data: await call(id, input, { ...options, handled: true }) }
+              } catch (error) {
+                return {
+                  ok: false,
+                  error: error instanceof Error ? error : new Error(String(error)),
+                }
+              }
+            },
+          },
+        )
       },
     },
   )
