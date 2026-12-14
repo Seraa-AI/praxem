@@ -143,6 +143,27 @@ the `praxem-read-only: 1` header for that to hold, and an API served cross-origi
 `Access-Control-Allow-Headers` list must allow it. Outside React, `client.read(action, input)` returns a handle with
 `get`, `subscribe` and `refetch`; `refetch` does nothing while nothing is subscribed.
 
+### When a write should update a read
+
+A write keeps two kinds of view current, in two ways:
+
+- **Records** (`useResource`, `useCollection`, and anything a read `returns` as a resource) update
+  straight from the write's response: it carries the records it changed, and the client applies
+  them to every open view at once, with no second request.
+- **Reads** (`useRead`, a result computed on the server) run again when something they declared in
+  `dependsOn` changes, after the write commits. That's automatic, and costs one request per open
+  read.
+
+So a `refetch()` after a write is usually one of these:
+
+| You see                                             | Why                                                                  | Fix                                                                                              |
+| --------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| The read never updates on its own                   | It declares no `dependsOn`, or not the type the write changed        | Declare it: `dependsOn: ['run']`                                                                 |
+| Nothing updates anywhere                            | The write went around a store (`ctx.tx`), so no change was published | Write through the store, or [announce the change](/docs/concepts#changes-made-outside-an-action) |
+| It updates, but you want to skip the second request | The write already returned the read's answer                         | Return the record from the write and show it with `useResource`, which updates from the response |
+
+Remove the `refetch()` once the first two are in place. The read stays current without it.
+
 ## Changing principal
 
 Call `client.reset()` when the user signs out or switches organization. It empties the cache, thread
