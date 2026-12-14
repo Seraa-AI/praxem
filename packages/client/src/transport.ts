@@ -89,7 +89,7 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
   const doFetch = options.fetch ?? globalThis.fetch
   const credentials = spreadIf('credentials', options.credentials)
   /** What a request carries: its own headers, then the token's, then the caller's. */
-  const headers = async (base: Record<string, string> = {}): Promise<Headers> => {
+  const headers = async (base: Record<string, string> = {}): Promise<Record<string, string>> => {
     let token: string | undefined
     try {
       token = await options.token?.()
@@ -105,7 +105,9 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
     if (token) sent.set('authorization', `Bearer ${token}`)
     const own = typeof options.headers === 'function' ? options.headers() : (options.headers ?? {})
     for (const [name, value] of Object.entries(own)) sent.set(name, value)
-    return sent
+    // Handed on as a plain record, so a `fetch` of your own that spreads
+    // `init.headers` to add one keeps the rest; spreading a `Headers` copies nothing.
+    return Object.fromEntries(sent)
   }
 
   return {

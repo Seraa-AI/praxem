@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ActionCallError, httpTransport } from './transport'
+import type { TokenSupplier } from './index'
 
 /** A fetch that records what each request carried and answers success. */
 function recordingFetch() {
@@ -19,7 +20,8 @@ describe('httpTransport signing', () => {
   it('sends the token on every kind of request, asked again each time', async () => {
     const { fetch, headerOf } = recordingFetch()
     let issued = 0
-    const http = httpTransport('/api', { fetch, token: () => `t${++issued}` })
+    const token: TokenSupplier = () => `t${++issued}`
+    const http = httpTransport('/api', { fetch, token })
 
     await http.call('notes.create', { title: 'a' })
     await http.manifest?.()
@@ -74,5 +76,18 @@ describe('httpTransport signing', () => {
     expect(failure).toBeInstanceOf(ActionCallError)
     expect(failure).toMatchObject({ code: 'unauthorized' })
     expect(sent).toEqual([])
+  })
+
+  it('keeps every header for a fetch of your own that spreads init.headers to add one', async () => {
+    const { fetch, headerOf } = recordingFetch()
+    const wrapped = (url: RequestInfo | URL, init?: RequestInit) =>
+      fetch(url, { ...init, headers: { ...init?.headers, 'x-tenant': 't1' } })
+    const http = httpTransport('/api', { fetch: wrapped, token: () => 't' })
+
+    await http.call('notes.create', { title: 'a' }, { requestKey: 'k1' })
+
+    expect(
+      ['content-type', 'idempotency-key', 'authorization', 'x-tenant'].map((h) => headerOf(0, h)),
+    ).toEqual(['application/json', 'k1', 'Bearer t', 't1'])
   })
 })
