@@ -36,6 +36,7 @@ export type {
   ActionResponse,
   HttpTransport,
   HttpTransportOptions,
+  TokenSupplier,
   RealtimeStatus,
   RealtimeTransport,
   WebSocketConstructor,

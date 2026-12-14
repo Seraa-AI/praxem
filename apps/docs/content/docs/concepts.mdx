@@ -469,7 +469,8 @@ The server hands the token to your principal resolver as `Authorization: Bearer 
 resolver you wrote for HTTP answers the socket too. An app authenticated by cookies leaves `token`
 out.
 
-HTTP takes the same supplier, so one function signs both, and an explicit `credentials` for cookies:
+HTTP takes the same supplier, so one function signs both. Cookies have an option of their own,
+`credentials`:
 
 ```ts
 const token = () => auth.getAccessToken() // undefined for a guest: no header is sent
@@ -482,8 +483,9 @@ createClient({
 
 `token` is asked on every request, so a refreshed access token is the one the next call carries. A
 supplier that throws fails the call as `unauthorized` without sending it. `credentials` is fetch's
-own: `'same-origin'` by default, `'include'` for an API on another origin that authenticates by
-cookie, `'omit'` for none. A header named in `headers` wins over the token's.
+own: `'include'` for an API on another origin that authenticates by cookie, `'omit'` for none. It's
+sent only when set, so fetch's default (`'same-origin'`) applies otherwise, and a `fetch` of your own
+that sets it keeps working. A header named in `headers`, in any case, replaces the token's.
 
 Browsers send cookies with a cross-site socket handshake and a cross-site POST, so with cookie auth
 another site's page could act as the signed-in user. Praxem refuses both unless the request's

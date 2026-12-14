@@ -4,10 +4,10 @@ import { ActionCallError, httpTransport } from './transport'
 /** A fetch that records what each request carried and answers success. */
 function recordingFetch() {
   const sent: RequestInit[] = []
-  const fetch = async (_url: RequestInfo | URL, init?: RequestInit) => {
+  const fetch = async (url: RequestInfo | URL, init?: RequestInit) => {
     sent.push(init ?? {})
     return Response.json(
-      String(_url).endsWith('/actions') ? { actions: [] } : { data: null, items: [] },
+      String(url).endsWith('/actions') ? { actions: [] } : { data: null, items: [] },
     )
   }
   const headerOf = (index: number, name: string) =>
@@ -39,23 +39,25 @@ describe('httpTransport signing', () => {
     await guest.call('notes.list', undefined)
     expect(headerOf(0, 'authorization')).toBeUndefined()
 
+    // Named as it usually is, capitalised: it replaces the bearer header, not joins it.
     const named = httpTransport('/api', {
       fetch,
       token: () => 'from-token',
-      headers: { authorization: 'Basic named' },
+      headers: { Authorization: 'Basic named' },
     })
     await named.call('notes.list', undefined)
     expect(headerOf(1, 'authorization')).toBe('Basic named')
   })
 
-  it('sends credentials as asked, same-origin unless told otherwise', async () => {
+  it('sends credentials only when asked, leaving fetch’s default and a wrapper’s alone', async () => {
     const { fetch, sent } = recordingFetch()
 
     await httpTransport('/api', { fetch }).call('notes.list', undefined)
     await httpTransport('/api', { fetch, credentials: 'include' }).manifest?.()
     await httpTransport('/api', { fetch, credentials: 'omit' }).discover('note', 'list', {})
 
-    expect(sent.map((init) => init.credentials)).toEqual(['same-origin', 'include', 'omit'])
+    // Unset is not sent, so a fetch of your own that sets credentials keeps its own.
+    expect(sent.map((init) => init.credentials)).toEqual([undefined, 'include', 'omit'])
   })
 
   it('fails as unauthorized, sending nothing, when the token supplier throws', async () => {

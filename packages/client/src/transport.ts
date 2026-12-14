@@ -55,7 +55,10 @@ export interface ActionResponse {
 }
 
 export interface HttpTransportOptions {
-  /** Sent on every request, after `token`'s, so one named here wins. */
+  /**
+   * Sent on every request. One named here wins over `token`'s, whatever its
+   * case: `Authorization` replaces the bearer header rather than joining it.
+   */
   headers?: Record<string, string> | (() => Record<string, string>)
   fetch?: typeof globalThis.fetch
   /**
@@ -66,20 +69,27 @@ export interface HttpTransportOptions {
    * one sent. `undefined` sends none, for a guest. One that throws fails the
    * request as `unauthorized` without sending it.
    */
-  token?: () => string | undefined | Promise<string | undefined>
+  token?: TokenSupplier
   /**
    * Whether the browser sends cookies with each request, as `fetch` takes it:
-   * `'same-origin'` (the default, and fetch's own), `'include'` for an API on
-   * another origin that authenticates by cookie, or `'omit'` for none.
+   * `'include'` for an API on another origin that authenticates by cookie,
+   * `'omit'` for none, `'same-origin'` for fetch's own default. Sent only when
+   * set, so a `fetch` of your own that sets it keeps working.
    */
-  credentials?: RequestCredentials
+  credentials?: RequestInit['credentials']
 }
+
+/**
+ * Supplies the credential a transport sends: asked on every request or
+ * connect, so a refreshed token is the one sent. `undefined` sends none.
+ */
+export type TokenSupplier = () => string | undefined | Promise<string | undefined>
 
 export function httpTransport(baseUrl: string, options: HttpTransportOptions = {}): HttpTransport {
   const doFetch = options.fetch ?? globalThis.fetch
-  const credentials = options.credentials ?? 'same-origin'
-  /** What every request carries: the token's header, then the caller's own. */
-  const headers = async (): Promise<Record<string, string>> => {
+  const credentials = spreadIf('credentials', options.credentials)
+  /** What a request carries: its own headers, then the token's, then the caller's. */
+  const headers = async (base: Record<string, string> = {}): Promise<Headers> => {
     let token: string | undefined
     try {
       token = await options.token?.()
@@ -89,26 +99,28 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
         `The HTTP transport's token supplier failed: ${error instanceof Error ? error.message : String(error)}`,
       )
     }
-    return {
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
-      ...(typeof options.headers === 'function' ? options.headers() : (options.headers ?? {})),
-    }
+    // A `Headers` rather than a record, so a caller's `Authorization` replaces
+    // the bearer header whatever its case, instead of being joined to it.
+    const sent = new Headers(base)
+    if (token) sent.set('authorization', `Bearer ${token}`)
+    const own = typeof options.headers === 'function' ? options.headers() : (options.headers ?? {})
+    for (const [name, value] of Object.entries(own)) sent.set(name, value)
+    return sent
   }
 
   return {
     async call(actionId, input, callOptions = {}) {
       const response = await doFetch(`${baseUrl}/actions/${encodeURIComponent(actionId)}`, {
         method: 'POST',
-        headers: {
+        headers: await headers({
           'content-type': 'application/json',
           // The name a client gives one intent. The runtime claims it, which is
           // what gives a browser's call the same attempt identity a queued job
           // has had all along — a lease, a fence, and an id in the logs.
           ...spreadIf('idempotency-key', callOptions.requestKey),
           ...(callOptions.readOnly ? { 'praxem-read-only': '1' } : {}),
-          ...(await headers()),
-        },
-        credentials,
+        }),
+        ...credentials,
         // No input, no body. The server reads an empty body exactly as it reads
         // `null`, and a strict JSON body parser in front of it (Express's
         // `express.json()`, Nest's default) refuses a top-level `null` before
@@ -147,7 +159,7 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
     async manifest(callOptions = {}) {
       const response = await doFetch(`${baseUrl}/actions`, {
         headers: await headers(),
-        credentials,
+        ...credentials,
         ...spreadIf('signal', callOptions.signal),
       })
       if (!response.ok) {
@@ -163,8 +175,8 @@ export function httpTransport(baseUrl: string, options: HttpTransportOptions = {
         `${baseUrl}/resources/${encodeURIComponent(type)}/${operation}`,
         {
           method: 'POST',
-          headers: { 'content-type': 'application/json', ...(await headers()) },
-          credentials,
+          headers: await headers({ 'content-type': 'application/json' }),
+          ...credentials,
           body: JSON.stringify(body ?? {}),
           ...spreadIf('signal', callOptions.signal),
         },
@@ -329,7 +341,7 @@ export interface WebSocketTransportOptions {
    * authenticate the socket. A function that throws is treated as no
    * credential the server will accept: the transport stops as `unauthorized`.
    */
-  token?: () => string | undefined | Promise<string | undefined>
+  token?: TokenSupplier
 }
 
 /** See `WebSocketTransportOptions.maxPendingFrames`. */
