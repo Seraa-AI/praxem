@@ -1,5 +1,12 @@
 # @praxem/node-ws
 
+## 0.7.0
+
+### Patch Changes
+
+- @praxem/core@0.7.0
+- @praxem/protocol@0.7.0
+
 ## 0.6.1
 
 ### Patch Changes
