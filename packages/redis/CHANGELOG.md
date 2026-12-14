@@ -1,5 +1,12 @@
 # @praxem/redis
 
+## 0.8.0
+
+### Patch Changes
+
+- @praxem/core@0.8.0
+- @praxem/protocol@0.8.0
+
 ## 0.7.0
 
 ### Patch Changes

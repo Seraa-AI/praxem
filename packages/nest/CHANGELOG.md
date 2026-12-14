@@ -1,5 +1,12 @@
 # @praxem/nest
 
+## 0.8.0
+
+### Patch Changes
+
+- @praxem/node-ws@0.8.0
+- @praxem/core@0.8.0
+
 ## 0.7.0
 
 ### Patch Changes

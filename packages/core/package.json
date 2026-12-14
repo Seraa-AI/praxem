@@ -1,6 +1,6 @@
 {
   "name": "@praxem/core",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Praxem runtime: plugins, resources, actions, parts, threads and projections.",
   "keywords": [
     "praxem",
