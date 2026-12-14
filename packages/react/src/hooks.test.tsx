@@ -270,3 +270,40 @@ describe('useAction optimistic', () => {
     expect(result.current.note).toEqual(note('1', 1))
   })
 })
+
+describe('useCollection loading and refreshing', () => {
+  it('is loading with nothing to show, then refreshing, never loading, with a list showing', async () => {
+    let release: () => void = () => {}
+    let held = false
+    const { http } = countingHttp(() => listOf(note('1')))
+    const slow: HttpTransport = {
+      ...http,
+      call: async (action, input) => {
+        if (held) await new Promise<void>((resolve) => (release = resolve))
+        return http.call(action, input)
+      },
+    }
+    const client = createClient<App>({ http: slow })
+    const { result } = renderHook(() => useCollection<Note>('notes', { action: 'notes.list' }), {
+      wrapper: wrapperFor(client),
+    })
+
+    // Nothing in the cache yet: a blank slate.
+    expect([result.current.isLoading, result.current.isRefreshing]).toEqual([true, false])
+    await waitFor(() => expect(result.current.data).toHaveLength(1))
+
+    held = true
+    let refetching: Promise<void> = Promise.resolve()
+    act(() => {
+      refetching = result.current.refetch()
+    })
+    await waitFor(() => expect(result.current.isRefreshing).toBe(true))
+    expect(result.current.isLoading).toBe(false)
+
+    await act(async () => {
+      release()
+      await refetching
+    })
+    expect([result.current.isLoading, result.current.isRefreshing]).toEqual([false, false])
+  })
+})

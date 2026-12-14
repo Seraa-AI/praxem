@@ -223,17 +223,19 @@ export function useResource<A extends App<any>, Type extends keyof ResourcesOf<A
 export interface UseCollectionResult<T> {
   data: T[] | undefined
   isStale: boolean
+  /** Nothing to show yet: a read is on its way and the cache holds no list. */
   isLoading: boolean
   /**
-   * Showing data while a fresh read is on its way.
+   * Showing data while a fresh read is on its way. The same name, for the
+   * same state, as `useRead`'s.
    *
-   * The distinction that matters for rendering: `isLoading` with no data is a
-   * blank slate and deserves a skeleton, while this is correct-a-moment-ago
+   * The distinction that matters for rendering: `isLoading` is a blank slate
+   * and deserves a skeleton, while this is correct-a-moment-ago
    * data being refreshed and deserves at most a quiet indicator. Sending a
    * populated list back to a spinner because the server said "read again" makes
    * the app feel worse for being more correct.
    */
-  isPending: boolean
+  isRefreshing: boolean
   error: Error | undefined
   refetch: () => Promise<void>
   /** Read the next page and append it. Paginated collections only. */
@@ -302,7 +304,9 @@ export function useCollectionSelection<T>(
 
   const handle = useMemo(() => client.collection<T>(name, sourceRef.current), [client, name])
   const [error, setError] = useState<Error | undefined>(undefined)
-  const [isLoading, setIsLoading] = useState(fetchPolicy !== 'cache-only')
+  // A read in flight, whether or not a list is showing; `isLoading` and
+  // `isRefreshing` tell those two apart for the caller.
+  const [reading, setIsLoading] = useState(fetchPolicy !== 'cache-only')
   const [isFetchingMore, setIsFetchingMore] = useState(false)
 
   const refetch = useCallback(async () => {
@@ -367,15 +371,16 @@ export function useCollectionSelection<T>(
   // invalidation, or an explicit refetch(), tries again.
   useEffect(() => {
     if (fetchPolicy === 'cache-only') return
-    if (isStale && !isLoading && !error) void refetch()
-  }, [isStale, isLoading, error, refetch, fetchPolicy])
+    if (isStale && !reading && !error) void refetch()
+  }, [isStale, reading, error, refetch, fetchPolicy])
 
+  const showing = handle.get() !== undefined
   return {
     data,
     isStale,
-    isLoading,
+    isLoading: reading && !showing,
     // Data on screen with a read in flight behind it.
-    isPending: handle.get() !== undefined && (isLoading || isStale),
+    isRefreshing: showing && (reading || isStale),
     error,
     refetch,
     fetchMore,
@@ -398,8 +403,10 @@ export interface UseActionResult<In, Out, View = unknown> {
 export interface UseReadResult<T> {
   data: T | undefined
   error: Error | undefined
-  /** No result yet, or the principal changed and it is being read again. */
+  /** Nothing to show yet: no result, or the principal changed and it is being read again. */
   isLoading: boolean
+  /** Showing a result while a fresh read is on its way. */
+  isRefreshing: boolean
   /** Read again now: after a change the server can't announce, such as one outside Praxem. */
   refetch: () => Promise<void>
 }
@@ -431,7 +438,8 @@ export function useRead<A extends App<any>, K extends keyof ActionsOf<A> & strin
   return {
     data: state.data,
     error: error === undefined || error instanceof Error ? error : new Error(String(error)),
-    isLoading: state.loading,
+    isLoading: state.isLoading,
+    isRefreshing: state.isRefreshing,
     refetch: handle.refetch,
   }
 }

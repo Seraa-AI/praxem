@@ -91,6 +91,20 @@ async function mounted(harness: ReturnType<typeof setup>) {
 }
 
 describe('client.read', () => {
+  it('says it is refreshing, not loading, while it reads again with a result showing', async () => {
+    const harness = setup()
+    const { total, states } = await mounted(harness)
+    states.length = 0
+
+    await total.refetch()
+
+    // A result stayed on screen throughout: never back to a blank slate.
+    expect(states.map((state) => [state.isLoading, state.isRefreshing])).toEqual([
+      [false, true],
+      [false, false],
+    ])
+  })
+
   it('joins what the read depends on, and reads once more after the join', async () => {
     const harness = setup()
     const { total } = await mounted(harness)
@@ -101,7 +115,12 @@ describe('client.read', () => {
     ])
     // The second read sees what changed between the first and the join.
     expect(harness.calls()).toBe(2)
-    expect(total.get()).toEqual({ data: 200, error: undefined, loading: false })
+    expect(total.get()).toEqual({
+      data: 200,
+      error: undefined,
+      isLoading: false,
+      isRefreshing: false,
+    })
   })
 
   it('reads again when a record of a type it depends on changes', async () => {
@@ -226,7 +245,12 @@ describe('client.read', () => {
     harness.client.reset()
     await settle()
 
-    expect(states).toContainEqual({ data: undefined, error: undefined, loading: true })
+    expect(states).toContainEqual({
+      data: undefined,
+      error: undefined,
+      isLoading: true,
+      isRefreshing: false,
+    })
     expect(harness.sent.filter((frame) => frame.t === 'topic.leave')).toHaveLength(2)
     expect(harness.calls()).toBe(3)
   })
@@ -240,7 +264,7 @@ describe('client.read', () => {
     harness.push({ t: 'topic.ready', topic: 'collection/project:p1:payees' })
     await settle()
 
-    expect(total.get()).toMatchObject({ data: 200, loading: false })
+    expect(total.get()).toMatchObject({ data: 200, isLoading: false })
   })
 
   it("reads again after this client's own write when there is no socket", async () => {
@@ -280,7 +304,7 @@ describe('client.read', () => {
 
     // The third read left before the reset; its 300 belongs to the previous principal.
     expect(states.map((state) => state.data)).not.toContain(300)
-    expect(states.at(-1)).toMatchObject({ data: 400, loading: false })
+    expect(states.at(-1)).toMatchObject({ data: 400, isLoading: false })
   })
 
   it('ignores a change to one key of a collection it depends on whole', async () => {
@@ -309,7 +333,7 @@ describe('client.read', () => {
     fail = true
     await live.refetch()
 
-    expect(live.get()).toMatchObject({ data: 7, loading: false })
+    expect(live.get()).toMatchObject({ data: 7, isLoading: false })
     expect(live.get().error).toBeInstanceOf(Error)
   })
 
