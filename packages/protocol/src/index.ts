@@ -36,3 +36,5 @@ export {
   isServerFrame,
   serverFrameProblem,
 } from './validate'
+export { SerializationError, assertValue, canonicalize, valueCodec } from './value'
+export type { Codec, EncodedValue, ValuePathSegment, ValueTag } from './value'
