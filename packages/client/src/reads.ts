@@ -1,4 +1,5 @@
 import type { ReadDependency } from '@praxem/core'
+import { canonicalize } from '@praxem/protocol'
 import type { Topic } from '@praxem/protocol'
 import type { ActionResponse, TopicManager } from './transport'
 
@@ -72,7 +73,7 @@ export class LiveReads {
 
   /** Untyped: `Client.read` types it by the app, as `caller.actions` is typed. */
   handle(actionId: string, input: unknown): ReadHandle<unknown> {
-    const key = `${actionId}\u0000${JSON.stringify(input ?? null)}`
+    const key = `${actionId}\u0000${canonicalize(input)}`
     return {
       get: () => this.entries.get(key)?.state ?? LOADING,
       subscribe: (listener) => {
