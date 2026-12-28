@@ -27,7 +27,7 @@ export type {
 export type { Topic } from './topics'
 
 export { decodeClientFrame, decodeServerFrame, encodeFrame, HANDSHAKE } from './codec'
-export type { DecodeOptions } from './codec'
+export type { DecodeOptions } from './size'
 export {
   FrameError,
   MAX_CLIENT_FRAME_BYTES,
@@ -36,3 +36,12 @@ export {
   isServerFrame,
   serverFrameProblem,
 } from './validate'
+export {
+  MAX_BIGINT_DIGITS,
+  MAX_DEPTH,
+  SerializationError,
+  assertValue,
+  canonicalize,
+  valueCodec,
+} from './value'
+export type { Codec, EncodedValue, ValuePathSegment, ValueTag } from './value'

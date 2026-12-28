@@ -1,4 +1,4 @@
-import { retryableForCode } from '@praxem/protocol'
+import { SerializationError, assertValue, canonicalize, retryableForCode } from '@praxem/protocol'
 import type {
   CollectionEntryWire,
   ErrorCode,
@@ -1283,7 +1283,7 @@ export class Runtime<A extends App<any> = App<any>> {
 
     const action = this.app.actions[actionId]
     if (!action) throw new RuntimeError('not_found', `Unknown action: ${actionId}`)
-    if (action.input) await validateOrThrow(action.input, input)
+    await acceptInput(actionId, action, input)
 
     return {
       runner,
@@ -1725,7 +1725,7 @@ export class Runtime<A extends App<any> = App<any>> {
     // each return the other's stored result.
     const key = request.claimKey
     const claim = await store.begin(key, {
-      fingerprint: fingerprintOf(input),
+      fingerprint: fingerprintOf(actionId, input),
       leaseMs: this.options.invocationLeaseMs ?? DEFAULT_INVOCATION_LEASE_MS,
     })
 
@@ -1828,7 +1828,7 @@ export class Runtime<A extends App<any> = App<any>> {
     const plugin = this.app.pluginOf[actionId]
     if (!action || !plugin) throw new RuntimeError('not_found', `Unknown action: ${actionId}`)
 
-    const parsed = action.input ? await validateOrThrow(action.input, input) : undefined
+    const parsed = await acceptInput(actionId, action, input)
     const changeSet = joined?.changes ?? new ChangeSet()
     const projection = this.options.projection ?? 'on-success'
     const controller = new AbortController()
@@ -1978,6 +1978,10 @@ export class Runtime<A extends App<any> = App<any>> {
         if (action.output) {
           output = await this.validateOutput(action, output)
         }
+        // Before the commit, so a value no caller could be sent rolls the writes
+        // back with it. Under `transaction: false` they have committed already,
+        // as any failure after a write leaves them.
+        supportedOrThrow(`Output from "${actionId}"`, () => assertValue(output))
 
         const result = {
           output: output as T,
@@ -3362,6 +3366,21 @@ export function createRuntime<A extends App<any>>(options: RuntimeOptions<A>): R
   return new Runtime(options)
 }
 
+/**
+ * What an action's input is held to wherever it enters, whether called or
+ * scheduled: the value model, so a value that could not be sent fails in
+ * process as it will over the wire, then the action's own schema. Returns what
+ * the schema parsed.
+ */
+async function acceptInput(
+  actionId: string,
+  action: { readonly input?: StandardSchemaV1 | undefined },
+  input: unknown,
+): Promise<unknown> {
+  supportedOrThrow(`Input to "${actionId}"`, () => assertValue(input))
+  return action.input ? validateOrThrow(action.input, input) : undefined
+}
+
 async function validateOrThrow<S extends Parameters<typeof validate>[0]>(
   schema: S,
   value: unknown,
@@ -3502,18 +3521,27 @@ export type { Action }
  *
  * Keys are sorted so an object written in a different order is recognised as
  * the same request — otherwise a retry serialised by a different client would
- * look like a different intent and execute again.
+ * look like a different intent and execute again. Plain JSON fingerprints as
+ * it always has, so claims stored before the value codec still match.
  */
-function fingerprintOf(input: unknown): string {
-  return JSON.stringify(input ?? null, (_key, value: unknown) => {
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) return value
-    const record = value as Record<string, unknown>
-    return Object.fromEntries(
-      Object.keys(record)
-        .sort()
-        .map((key) => [key, record[key]]),
-    )
-  })
+function fingerprintOf(actionId: string, input: unknown): string {
+  return supportedOrThrow(`Input to "${actionId}"`, () => canonicalize(input))
+}
+
+/**
+ * Run a check of the value model, reporting a value outside it as a failed
+ * validation of whatever carried it: the caller sent it, or the action
+ * returned it, and either way it could not have crossed the wire.
+ */
+function supportedOrThrow<T>(what: string, check: () => T): T {
+  try {
+    return check()
+  } catch (error) {
+    if (error instanceof SerializationError) {
+      throw new RuntimeError('validation_failed', `${what}: ${error.message}`)
+    }
+    throw error
+  }
 }
 
 interface RequestIdentity {

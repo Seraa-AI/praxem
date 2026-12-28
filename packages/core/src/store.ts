@@ -1,3 +1,4 @@
+import { SerializationError, assertValue } from '@praxem/protocol'
 import type { ResourceRef } from './resource'
 import type { InferOut, StandardSchemaV1 } from './schema'
 
@@ -660,6 +661,26 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
     return result
   }
 
+  /**
+   * A record is published to every client showing it, so it must be a value
+   * that can get there. Refused as the store hands it back, which fails the
+   * action: the write rolls back with its transaction when the store takes
+   * part in one, and stays, as any write followed by a failure does, when it
+   * does not (`transaction: false`, or a store outside the runner's). A record
+   * is checked as it is then; one changed in place afterwards is the store's
+   * own business, and is checked again only if a later write returns it.
+   */
+  function assertRecord(entity: unknown) {
+    try {
+      assertValue(entity)
+    } catch (error) {
+      if (!(error instanceof SerializationError)) throw error
+      throw new Error(`A "${resourceType}" record cannot be sent to clients. ${error.message}`, {
+        cause: error,
+      })
+    }
+  }
+
   /** A record's key, from a record a store's own write handed back or named. */
   function requiredKeyOf(entity: unknown): string {
     if (!isRecord(entity) || entity[key] == null) {
@@ -671,6 +692,7 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
   }
 
   function publish(entity: unknown) {
+    assertRecord(entity)
     changeSet.updated(
       { type: resourceType, id: keyOf(entity) },
       entity,
