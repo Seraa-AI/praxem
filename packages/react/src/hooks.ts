@@ -9,7 +9,7 @@ import type {
   RealtimeStatus,
   ThreadHandle,
 } from '@praxem/client'
-import { ClientResetError, emptyThreadState } from '@praxem/client'
+import { ClientResetError, emptyThreadState, readKey } from '@praxem/client'
 import type {
   ActionInputOf,
   ActionOutputOf,
@@ -17,7 +17,6 @@ import type {
   ClientActionsOf,
   ResourceEntity,
 } from '@praxem/core'
-import { canonicalize } from '@praxem/protocol'
 import type { OutboundMessage } from '@praxem/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { usePraxemClient } from './provider'
@@ -494,10 +493,10 @@ export function useRead<A extends App<any>, K extends keyof ActionsOf<A> & strin
   const client = usePraxemClient<A>()
   const inputRef = useRef(input)
   inputRef.current = input
-  const key = canonicalize(input)
   const enabled = options.enabled !== false
   // Keyed by the input's value, not its identity: a literal is a new object each render.
-  // Not opened at all while held back, so an input not ready yet is never sent.
+  // Not opened at all while held back, so an input not ready yet is never sent or checked.
+  const key = enabled ? readKey(actionId, input) : undefined
   const handle = useMemo(
     () => (enabled ? client.read(actionId, inputRef.current) : undefined),
     [client, actionId, key, enabled],

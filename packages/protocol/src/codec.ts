@@ -1,5 +1,6 @@
 import type { ClientFrame, ServerFrame } from './frames'
 import { PROTOCOL_VERSION } from './frames'
+import { bytesOver, type DecodeOptions } from './size'
 import {
   FrameError,
   MAX_CLIENT_FRAME_BYTES,
@@ -15,11 +16,6 @@ import {
  */
 export function encodeFrame(frame: ClientFrame | ServerFrame): string {
   return JSON.stringify(frame)
-}
-
-export interface DecodeOptions {
-  /** Refuse a frame larger than this many bytes, before parsing it. */
-  maxBytes?: number
 }
 
 /**
@@ -44,12 +40,8 @@ export function decodeServerFrame(raw: string, options: DecodeOptions = {}): Ser
 }
 
 function parse(raw: string, maxBytes: number | undefined): unknown {
-  // A string's length is at most its UTF-8 size and at least a third of it, so
-  // the encoder only runs on frames near the limit.
-  if (maxBytes !== undefined && raw.length * 3 > maxBytes) {
-    const bytes = new TextEncoder().encode(raw).byteLength
-    if (bytes > maxBytes) throw new FrameError(`Frame of ${bytes} bytes exceeds ${maxBytes}`)
-  }
+  const bytes = bytesOver(raw, maxBytes)
+  if (bytes !== undefined) throw new FrameError(`Frame of ${bytes} bytes exceeds ${maxBytes}`)
   try {
     return JSON.parse(raw)
   } catch {

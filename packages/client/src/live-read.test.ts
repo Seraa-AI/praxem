@@ -91,6 +91,38 @@ async function mounted(harness: ReturnType<typeof setup>) {
 }
 
 describe('client.read', () => {
+  it('shares one read between inputs that differ only in key order', async () => {
+    const harness = setup()
+    const first = harness.client.read('ledger.total', { projectId: 'p1', currency: 'KES' })
+    const second = harness.client.read('ledger.total', { currency: 'KES', projectId: 'p1' })
+    const stops = [first.subscribe(() => {}), second.subscribe(() => {})]
+    await settle()
+    expect(harness.calls()).toBe(1)
+    expect(second.get()).toBe(first.get())
+    for (const stop of stops) stop()
+  })
+
+  it('reports an input outside the value model as its error, and sends nothing', async () => {
+    const harness = setup()
+    const total = harness.client.read('ledger.total', { projectId: 'p1', rate: NaN })
+    const heard: unknown[] = []
+    const stop = total.subscribe((state) => void heard.push(state))
+    await total.refetch()
+    await settle()
+    expect(harness.calls()).toBe(0)
+    expect(harness.sent).toEqual([])
+    expect(heard).toEqual([])
+    expect(total.get()).toMatchObject({ data: undefined, isLoading: false, isRefreshing: false })
+    const { error } = total.get()
+    expect(error).toBeInstanceOf(ActionCallError)
+    expect(error).toMatchObject({
+      code: 'validation_failed',
+      retryable: false,
+      message: 'Input to "ledger.total": Unsupported value at rate: non-finite number NaN',
+    })
+    stop()
+  })
+
   it('says it is loading, not refreshing, when it retries with no result showing', async () => {
     let fail = true
     const http: HttpTransport = {

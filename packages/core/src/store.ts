@@ -663,7 +663,12 @@ function wrap(bound: BoundStore, changeSet: ChangeSet, versionOf: VersionLookup)
 
   /**
    * A record is published to every client showing it, so it must be a value
-   * that can get there. Refused at the write, inside its transaction.
+   * that can get there. Refused as the store hands it back, which fails the
+   * action: the write rolls back with its transaction when the store takes
+   * part in one, and stays, as any write followed by a failure does, when it
+   * does not (`transaction: false`, or a store outside the runner's). A record
+   * is checked as it is then; one changed in place afterwards is the store's
+   * own business, and is checked again only if a later write returns it.
    */
   function assertRecord(entity: unknown) {
     try {

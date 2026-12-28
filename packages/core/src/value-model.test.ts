@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { createMemoryBackplane, createMemoryThreadStore } from './backplane'
 import { createMemoryIdempotencyStore } from './idempotency'
+import type { Job, Runner } from './jobs'
 import { silentSink } from './logger'
 import { defineApp, definePlugin } from './plugin'
 import { createRuntime, RuntimeError } from './runtime'
@@ -9,7 +10,7 @@ import { resourceStore } from './store'
 
 const principal = { orgId: 'acme', userId: 'ana' }
 
-/** Stands in for a Prisma `Decimal`: a class whose `toJSON` hid it until now. */
+/** Stands in for a Prisma `Decimal`: a class whose `toJSON` hides it from `JSON.stringify`. */
 class Decimal {
   constructor(readonly digits: string) {}
   toJSON() {
@@ -68,8 +69,16 @@ function setup() {
       }),
     ],
   })
+  const jobs: Job[] = []
+  const queue: Runner = {
+    name: 'recording',
+    enqueue: async (job) => `job_${jobs.push(job)}`,
+    consume: () => ({ close: async () => {} }),
+  }
   const runtime = createRuntime({
     app,
+    runners: { queue },
+    defaultRunner: 'queue',
     backplane: createMemoryBackplane(),
     threads: createMemoryThreadStore(),
     idempotency: createMemoryIdempotencyStore(),
@@ -78,6 +87,7 @@ function setup() {
   return {
     runtime,
     runs,
+    jobs,
     invoices,
     returns: (value: unknown) => {
       returned = value
@@ -119,6 +129,19 @@ describe('values on a local call', () => {
       'Input to "billing.echo": Unsupported value at total: Decimal instance',
     )
     expect(runs).toHaveLength(0)
+  })
+
+  it('refuses such an input when it is scheduled, before it is queued', async () => {
+    const { runtime, jobs } = setup()
+    const error = await refusal(runtime.schedule('billing.echo', { rate: NaN }, {}, { principal }))
+    expect(error.code).toBe('validation_failed')
+    expect(error.message).toBe(
+      'Input to "billing.echo": Unsupported value at rate: non-finite number NaN',
+    )
+    expect(jobs).toEqual([])
+
+    await runtime.schedule('billing.echo', { rate: 1 }, {}, { principal })
+    expect(jobs.map((job) => job.input)).toEqual([{ rate: 1 }])
   })
 
   it('refuses such an input before claiming its request key', async () => {

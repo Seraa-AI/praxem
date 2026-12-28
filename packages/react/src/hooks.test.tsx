@@ -358,6 +358,26 @@ describe('reads that wait', () => {
     expect(calls.map((call) => call.action)).toEqual(['ledger.total'])
   })
 
+  it('useRead checks nothing while held back, and reports a refused input once enabled', async () => {
+    const { http, calls } = countingHttp(() => ({ data: 7 }))
+    const client = createClient<App>({ http })
+    // Not ready yet, as an input built from a form often isn't: no number to send.
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) =>
+        useRead<App, 'ledger.total'>('ledger.total', { amount: Number('') / 0 }, { enabled }),
+      { wrapper: wrapperFor(client), initialProps: { enabled: false } },
+    )
+    expect([result.current.error, result.current.isLoading]).toEqual([undefined, false])
+
+    rerender({ enabled: true })
+    expect(result.current.error).toMatchObject({
+      code: 'validation_failed',
+      message: 'Input to "ledger.total": Unsupported value at amount: non-finite number NaN',
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(calls).toEqual([])
+  })
+
   it('useCollection reads nothing while held back, and reads once enabled', async () => {
     const { http, calls } = countingHttp(() => listOf(note('1')))
     const client = createClient<App>({ http })

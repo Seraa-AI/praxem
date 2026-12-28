@@ -27,7 +27,7 @@ export type {
 export type { Topic } from './topics'
 
 export { decodeClientFrame, decodeServerFrame, encodeFrame, HANDSHAKE } from './codec'
-export type { DecodeOptions } from './codec'
+export type { DecodeOptions } from './size'
 export {
   FrameError,
   MAX_CLIENT_FRAME_BYTES,

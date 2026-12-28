@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { rejectedValues, sameValue, supportedValues } from './testing'
+import { hostilePayloads, rejectedValues, sameValue, supportedValues } from './testing'
 import { SerializationError, assertValue, canonicalize, valueCodec } from './value'
 
-/** The fingerprint Praxem used before the codec, verbatim. Stored claims hold these. */
+/** The fingerprint Praxem used before the codec, rewritten without its cast. Stored claims hold these. */
 function legacyFingerprint(input: unknown): string {
   return JSON.stringify(input ?? null, (_key, value: unknown) => {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return value
@@ -118,68 +118,24 @@ describe('decode', () => {
     expect(Reflect.get({}, 'polluted')).toBeUndefined()
   })
 
-  // What reaches the app must already be safe to deep-merge, tagged or not.
-  const hostile: Array<[string, string, RegExp]> = [
-    [
-      'a "__proto__" key with no tags',
-      '{"json":{"a":[{"__proto__":{"admin":true}}]}}',
-      /"__proto__" key at a\[0\]\.__proto__/,
-    ],
-    [
-      'a "constructor" holding a "prototype"',
-      '{"json":{"constructor":{"prototype":{}}}}',
-      /"constructor" holding a "prototype"/,
-    ],
-    [
-      'nesting past the depth limit',
-      `{"json":${'['.repeat(129)}${']'.repeat(129)}}`,
-      /nested deeper than 128/,
-    ],
-    [
-      'a path past the depth limit',
-      `{"json":1,"meta":{"values":[[${JSON.stringify(Array(129).fill('a'))},"bigint"]]}}`,
-      /a path deeper than 128/,
-    ],
-    [
-      'a bigint past the digit limit',
-      `{"json":"${'9'.repeat(1001)}","meta":{"values":[[[],"bigint"]]}}`,
-      /at most 1000 digits/,
-    ],
-    [
-      'a long date string',
-      `{"json":"2026-12-21T10:00:00.000Z${' '.repeat(10_000)}","meta":{"values":[[[],"Date"]]}}`,
-      /ISO date string/,
-    ],
-  ]
-
-  it.each(hostile)('refuses %s', (_name, text, message) => {
-    expect(serializationError(() => valueCodec.decode(text)).message).toMatch(message)
-  })
-
-  it('refuses very deep nesting cleanly, not with a stack overflow', () => {
-    const text = `{"json":${'['.repeat(200_000)}${']'.repeat(200_000)}}`
-    expect(serializationError(() => valueCodec.decode(text)).message).toMatch(/nested deeper/)
-  })
-
-  it('refuses a huge bigint before parsing it', () => {
-    const text = `{"json":"${'9'.repeat(1_000_000)}","meta":{"values":[[[],"bigint"]]}}`
+  // What reaches the app must already be safe to deep-merge, and cheap to
+  // have refused: each is refused by a length or shape check, not a parse.
+  it.each(hostilePayloads)('refuses $name', ({ text, message }) => {
     const started = performance.now()
-    expect(serializationError(() => valueCodec.decode(text)).message).toMatch(/at most 1000 digits/)
-    // Parsing it would take over 100ms; refusing it is a length check.
-    expect(performance.now() - started).toBeLessThan(50)
+    expect(serializationError(() => valueCodec.decode(text())).message).toMatch(message)
+    expect(performance.now() - started).toBeLessThan(100)
   })
 
-  it('keeps text from the other side out of messages, or quoted and short', () => {
-    const forged = 'x\n[INFO] user=admin logged in'
-    const messages = [
-      `{"json":{${JSON.stringify(forged)}:{"__proto__":1}}}`,
-      `{"json":"x","meta":{"values":[[[],${JSON.stringify(forged.repeat(1000))}]]}}`,
-      `{"json":{},"meta":{"values":[[[${JSON.stringify(forged)}],"bigint"]]}}`,
-    ].map((text) => serializationError(() => valueCodec.decode(text)).message)
-    for (const message of messages) {
-      expect(message).not.toContain('\n')
-      expect(message.length).toBeLessThan(400)
-    }
+  it.each(hostilePayloads)('keeps $name out of the message, or quoted and short', ({ text }) => {
+    const { message } = serializationError(() => valueCodec.decode(text()))
+    expect(message).not.toContain('\n')
+    expect(message.length).toBeLessThan(400)
+  })
+
+  it('makes -0 a plain 0, as JSON does', () => {
+    // `toBe` and `toEqual` compare with Object.is, so these hold only for +0.
+    expect(valueCodec.decode(valueCodec.encode(-0))).toBe(0)
+    expect(valueCodec.decode(valueCodec.encode({ n: -0 }))).toEqual({ n: 0 })
   })
 
   it('refuses text over the size limit before parsing it', () => {

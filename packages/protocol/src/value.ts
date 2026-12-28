@@ -1,3 +1,5 @@
+import { bytesOver, type DecodeOptions } from './size'
+
 /**
  * The values Praxem carries between a caller and an action, whatever lies in
  * between: a function call, a socket, a queue or a stored replay. A value
@@ -8,14 +10,22 @@
  * date are usually an upstream calculation gone wrong, and a class instance
  * such as a `Decimal` would arrive as whatever its `toJSON` chose to keep.
  *
- * A value shared in two places arrives as two copies. Identity is not part of
- * a value's meaning; a cycle has no copy, so it is refused.
+ * What a value is made of, and what it is not:
+ * - An object's own enumerable string keys. Symbol keys, non-enumerable
+ *   properties and named properties on an array are not part of it, and do
+ *   not travel, as with JSON.
+ * - `-0` is `0`. JSON has no negative zero, and no amount or count means
+ *   anything different with one.
+ * - A value shared in two places arrives as two copies. Identity is not part
+ *   of a value's meaning; a cycle has no copy, so it is refused.
  *
- * Decoding reads text from the other side, so it holds that text to the same
- * model and more: no key that reaches a prototype when merged into an object,
- * no nesting deeper than `MAX_DEPTH`, no bigint longer than `MAX_BIGINT_DIGITS`
- * (parsing one costs more than linear time), and only the three tags. There is
- * no way to register a type: a payload can never name code to run.
+ * Encoding, decoding and canonicalizing all walk a value with the one walker
+ * below, so text from the other side is held to exactly the model a value
+ * going out is, and nothing reaches the caller that could not have been sent.
+ * The model has limits for that reason: no key that reaches a prototype when
+ * merged into an object, no nesting deeper than `MAX_DEPTH`, no bigint longer
+ * than `MAX_BIGINT_DIGITS`. There is no way to register a type: a payload can
+ * never name code to run.
  */
 
 /** Thrown for a value outside the model, or text that is not an encoded value. */
@@ -54,14 +64,15 @@ export interface EncodedValue {
 }
 
 /**
- * One codec, used at every boundary a value crosses. Internal to Praxem: it is
- * exported for its packages, not as an extension point.
+ * The codec at every boundary a value crosses. Exported so Praxem's packages
+ * and their tests can name it; it is not an extension point, and nothing in
+ * Praxem accepts another implementation.
  */
 export interface Codec {
   readonly id: string
   readonly version: number
   encode(value: unknown): string
-  decode(text: string, options?: { maxBytes?: number }): unknown
+  decode(text: string, options?: DecodeOptions): unknown
   /**
    * A deterministic string for fingerprints and cache keys: equal for equal
    * values, whatever order their keys were written in.
@@ -70,8 +81,21 @@ export interface Codec {
 }
 
 /**
+ * Deeper than any record, and shallow enough that every walk here, and the
+ * caller's own recursion over what it gets back, stays far from the stack's
+ * limit.
+ */
+export const MAX_DEPTH = 128
+
+/**
+ * Far past any business number (a 256-bit integer has 78 digits), and short
+ * enough that parsing one stays cheap: the cost grows faster than the length.
+ */
+export const MAX_BIGINT_DIGITS = 1_000
+
+/**
  * Refuse a value outside the model. For a value that stays in the process,
- * such as a local call's input, so it fails as it would have over the wire.
+ * such as a local call's input, so it fails as it would over the wire.
  */
 export function assertValue(value: unknown): void {
   lower(value, ENCODE)
@@ -83,14 +107,9 @@ export function encodeValue(value: unknown): string {
   return JSON.stringify(encoded)
 }
 
-export function decodeValue(text: string, options: { maxBytes?: number } = {}): unknown {
-  const { maxBytes } = options
-  // A string's length is at most its UTF-8 size and at least a third of it, so
-  // the encoder only runs on text near the limit.
-  if (maxBytes !== undefined && text.length * 3 > maxBytes) {
-    const bytes = new TextEncoder().encode(text).byteLength
-    if (bytes > maxBytes) throw malformed(`${bytes} bytes exceeds ${maxBytes}`)
-  }
+export function decodeValue(text: string, options: DecodeOptions = {}): unknown {
+  const bytes = bytesOver(text, options.maxBytes)
+  if (bytes !== undefined) throw malformed(`${bytes} bytes exceeds ${options.maxBytes}`)
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
@@ -101,11 +120,13 @@ export function decodeValue(text: string, options: { maxBytes?: number } = {}): 
     throw malformed('expected an object with "json"')
   }
   for (const key of Object.keys(parsed)) {
-    if (key !== 'json' && key !== 'meta') throw malformed(`unexpected "${key}"`)
+    if (key !== 'json' && key !== 'meta') throw malformed(`unexpected ${formatPath([key])}`)
   }
-  checkTree(parsed.json, [])
-  if (parsed.meta === undefined) return parsed.json
-  return raise(parsed.json, tagsOf(parsed.meta))
+  // JSON has no tags of its own, so this only refuses: what JSON can say that
+  // the model cannot, such as `1e999` (Infinity) or a "__proto__" key.
+  const { json } = lower(parsed.json, DECODE)
+  if (parsed.meta === undefined) return json
+  return raise(json, tagsOf(parsed.meta))
 }
 
 /**
@@ -117,9 +138,9 @@ const TAGGED_PREFIX = '~praxem1:'
 
 /**
  * Plain JSON canonicalizes to exactly the fingerprint Praxem used before this
- * codec, so idempotency claims stored then still match after a deploy. Only a
- * value with a `Date`, `bigint` or array `undefined` in it takes the tagged
- * form.
+ * codec (its keys sorted, its arrays in order), so idempotency claims stored
+ * then still match after a deploy. Only a value with a `Date`, `bigint` or
+ * array `undefined` in it takes the tagged form.
  *
  * An `undefined` object member counts as absent here, as it did then and as a
  * schema reads it: `{ note: undefined }` and `{}` are the same request. A
@@ -127,8 +148,8 @@ const TAGGED_PREFIX = '~praxem1:'
  */
 export function canonicalize(value: unknown): string {
   const { json, tags } = lower(value === undefined ? null : value, CANONICAL)
-  if (tags.length === 0) return sortedJson(json)
-  return TAGGED_PREFIX + sortedJson({ json, meta: { values: tags } })
+  if (tags.length === 0) return JSON.stringify(json)
+  return TAGGED_PREFIX + JSON.stringify({ json, meta: { values: tags } })
 }
 
 export const valueCodec: Codec = {
@@ -142,20 +163,32 @@ export const valueCodec: Codec = {
 // ---------------------------------------------------------------------------
 
 interface Mode {
-  /** Visit keys in sorted order, so tags come out in a deterministic order. */
-  sortKeys: boolean
-  /** Leave out `undefined` object members instead of tagging them. */
-  dropUndefinedMembers: boolean
+  /**
+   * The fingerprint form: keys visited in sorted order, which is the order the
+   * legacy fingerprint wrote them and a stable order for tags, and an
+   * `undefined` object member left out as absent.
+   */
+  canonical: boolean
+  /** How a value outside the model is reported: unsupported going out, malformed coming in. */
+  refuse: (path: readonly ValuePathSegment[], what: string) => never
 }
 
-const ENCODE: Mode = { sortKeys: false, dropUndefinedMembers: false }
-const CANONICAL: Mode = { sortKeys: true, dropUndefinedMembers: true }
+const ENCODE: Mode = { canonical: false, refuse: unsupported }
+const CANONICAL: Mode = { canonical: true, refuse: unsupported }
+const DECODE: Mode = {
+  canonical: false,
+  refuse: (path, what) => {
+    const where = formatPath(path)
+    throw new SerializationError(`Malformed value: ${what} at ${where || '(root)'}`, where)
+  },
+}
 
 type Tagged = [ValuePathSegment[], ValueTag]
 
 /** The value as JSON, with the paths of the leaves that stand for something else. */
 function lower(root: unknown, mode: Mode): { json: unknown; tags: Tagged[] } {
   const tags: Tagged[] = []
+  const { refuse } = mode
   // Only the objects above the one being visited: a value reached twice by
   // different routes is copied, one reached from inside itself is a cycle.
   const ancestors = new Set<object>()
@@ -166,12 +199,12 @@ function lower(root: unknown, mode: Mode): { json: unknown; tags: Tagged[] } {
       case 'boolean':
         return value
       case 'number':
-        if (!Number.isFinite(value)) unsupported(path, `non-finite number ${value}`)
+        if (!Number.isFinite(value)) refuse(path, `non-finite number ${value}`)
         return value
       case 'bigint': {
         const digits = value.toString()
         if (digitCount(digits) > MAX_BIGINT_DIGITS) {
-          unsupported(path, `bigint longer than ${MAX_BIGINT_DIGITS} digits`)
+          refuse(path, `bigint longer than ${MAX_BIGINT_DIGITS} digits`)
         }
         tags.push([path, 'bigint'])
         return digits
@@ -182,21 +215,22 @@ function lower(root: unknown, mode: Mode): { json: unknown; tags: Tagged[] } {
       case 'object':
         break
       default:
-        return unsupported(path, typeof value)
+        return refuse(path, typeof value)
     }
     if (value === null) return null
 
     const proto: unknown = Object.getPrototypeOf(value)
     if (proto === Date.prototype && value instanceof Date) {
-      if (Number.isNaN(value.getTime())) unsupported(path, 'invalid Date')
+      if (Number.isNaN(value.getTime())) refuse(path, 'invalid Date')
       tags.push([path, 'Date'])
       return value.toISOString()
     }
-    if (ancestors.has(value)) unsupported(path, 'circular reference')
-    if (path.length >= MAX_DEPTH) unsupported(path, `nested deeper than ${MAX_DEPTH}`)
+    if (ancestors.has(value)) refuse(path, 'circular reference')
+    if (path.length >= MAX_DEPTH) refuse(path, `nested deeper than ${MAX_DEPTH}`)
     ancestors.add(value)
     try {
       if (Array.isArray(value)) {
+        if (proto !== Array.prototype) refuse(path, `${constructorName(value)} instance`)
         const items: unknown[] = []
         // By index rather than `map`, so a hole reads as the `undefined` it is.
         for (let index = 0; index < value.length; index++) {
@@ -205,16 +239,16 @@ function lower(root: unknown, mode: Mode): { json: unknown; tags: Tagged[] } {
         return items
       }
       if (proto !== Object.prototype && proto !== null) {
-        unsupported(path, `${constructorName(value)} instance`)
+        refuse(path, `${constructorName(value)} instance`)
       }
       const keys = Object.keys(value)
-      if (mode.sortKeys) keys.sort()
+      if (mode.canonical) keys.sort()
       const record: Record<string, unknown> = {}
       for (const key of keys) {
         const item: unknown = Reflect.get(value, key)
         const problem = keyProblem(key, item)
-        if (problem) unsupported([...path, key], problem)
-        if (item === undefined && mode.dropUndefinedMembers) continue
+        if (problem) refuse([...path, key], problem)
+        if (item === undefined && mode.canonical) continue
         record[key] = visit(item, [...path, key])
       }
       return record
@@ -231,49 +265,9 @@ function unsupported(path: readonly ValuePathSegment[], what: string): never {
   throw new SerializationError(`Unsupported value at ${where || '(root)'}: ${what}`, where)
 }
 
-/**
- * A path as text for a message, safe to log: a key that is not a plain name is
- * quoted, which escapes newlines and control characters, and long keys and
- * paths are cut short. Keys can come from the other side.
- */
-function formatPath(path: readonly ValuePathSegment[]): string {
-  const text = path.reduce<string>((joined, segment) => {
-    if (typeof segment === 'number') return `${joined}[${segment}]`
-    if (NAME.test(segment)) return joined ? `${joined}.${segment}` : segment
-    return `${joined}[${quote(segment)}]`
-  }, '')
-  return text.length > MAX_PATH_TEXT ? `${text.slice(0, MAX_PATH_TEXT)}…` : text
-}
-
-const NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/
-const MAX_PATH_TEXT = 300
-
-/** A string from the other side, quoted and cut short for a message. */
-function quote(text: string): string {
-  return JSON.stringify(text.length > 64 ? `${text.slice(0, 64)}…` : text)
-}
-
-function constructorName(value: object): string {
-  const constructor: unknown = Reflect.get(value, 'constructor')
-  return typeof constructor === 'function' && constructor.name ? constructor.name : 'object'
-}
-
 function malformed(problem: string): SerializationError {
   return new SerializationError(`Malformed value: ${problem}`)
 }
-
-const TAGS: ReadonlySet<string> = new Set<ValueTag>(['Date', 'bigint', 'undefined'])
-/**
- * Deeper than any record, and shallow enough that every walk here, and the
- * caller's own recursion over what it gets back, stays far from the stack's
- * limit.
- */
-export const MAX_DEPTH = 128
-/**
- * Far past any business number (a 256-bit integer has 78 digits), and short
- * enough that parsing one stays cheap: the cost grows faster than the length.
- */
-export const MAX_BIGINT_DIGITS = 1_000
 
 const PROTO_KEY = '__proto__'
 
@@ -291,20 +285,35 @@ function keyProblem(key: string, item: unknown): string | undefined {
   return undefined
 }
 
-/** Hold parsed JSON to the limits `encode` keeps, before anything reads it. */
-function checkTree(node: unknown, path: ValuePathSegment[]): void {
-  if (typeof node !== 'object' || node === null) return
-  if (path.length >= MAX_DEPTH) throw malformed(`nested deeper than ${MAX_DEPTH}`)
-  if (Array.isArray(node)) {
-    node.forEach((item, index) => checkTree(item, [...path, index]))
-    return
-  }
-  for (const [key, item] of Object.entries(node)) {
-    const problem = keyProblem(key, item)
-    if (problem) throw malformed(`${problem} at ${formatPath([...path, key])}`)
-    checkTree(item, [...path, key])
-  }
+/**
+ * A path as text for a message, and the only way text from the other side
+ * gets into one: a key that is not a plain name is quoted, which escapes
+ * newlines and control characters, and long keys and paths are cut short, so
+ * no message can forge a log line or grow with the payload.
+ */
+function formatPath(path: readonly ValuePathSegment[]): string {
+  const text = path.reduce<string>((joined, segment) => {
+    if (typeof segment === 'number') return `${joined}[${segment}]`
+    if (NAME.test(segment)) return joined ? `${joined}.${segment}` : segment
+    return `${joined}[${quote(segment)}]`
+  }, '')
+  return text.length > MAX_PATH_TEXT ? `${text.slice(0, MAX_PATH_TEXT)}…` : text
 }
+
+const NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/
+const MAX_PATH_TEXT = 300
+const MAX_KEY_TEXT = 64
+
+function quote(text: string): string {
+  return JSON.stringify(text.length > MAX_KEY_TEXT ? `${text.slice(0, MAX_KEY_TEXT)}…` : text)
+}
+
+function constructorName(value: object): string {
+  const constructor: unknown = Reflect.get(value, 'constructor')
+  return typeof constructor === 'function' && constructor.name ? constructor.name : 'object'
+}
+
+const TAGS: ReadonlySet<string> = new Set<ValueTag>(['Date', 'bigint', 'undefined'])
 
 function isTag(value: unknown): value is ValueTag {
   return typeof value === 'string' && TAGS.has(value)
@@ -316,7 +325,7 @@ function tagsOf(meta: unknown): Tagged[] {
     throw malformed('"meta" must be an object with a "values" array')
   }
   for (const key of Object.keys(meta)) {
-    if (key !== 'values') throw malformed(`unexpected "meta.${key}"`)
+    if (key !== 'values') throw malformed(`unexpected ${formatPath(['meta', key])}`)
   }
   const seen = new Set<string>()
   return meta.values.map((entry: unknown): Tagged => {
@@ -348,15 +357,16 @@ function tagsOf(meta: unknown): Tagged[] {
 
 /** Put the tagged leaves back. Every path must name a leaf already in `json`. */
 function raise(json: unknown, tags: readonly Tagged[]): unknown {
-  for (const [path, tag] of tags) {
-    if (path.length > 0) continue
+  const root = tags.find(([path]) => path.length === 0)
+  if (root) {
     if (tags.length > 1) throw malformed('a tagged root cannot have other tags')
-    return revive(json, tag, path)
+    return revive(json, root[1], root[0])
   }
   for (const [path, tag] of tags) {
     let parent = json
     for (const segment of path.slice(0, -1)) parent = childOf(parent, segment, path)
     const last = path[path.length - 1]
+    // Never: the root, the only empty path, returned above.
     if (last === undefined) continue
     replaceChild(parent, last, revive(childOf(parent, last, path), tag, path))
   }
@@ -364,7 +374,11 @@ function raise(json: unknown, tags: readonly Tagged[]): unknown {
 }
 
 /** Own members only, and only the kind of segment the container takes. */
-function childOf(node: unknown, segment: ValuePathSegment, path: readonly ValuePathSegment[]) {
+function childOf(
+  node: unknown,
+  segment: ValuePathSegment,
+  path: readonly ValuePathSegment[],
+): unknown {
   if (Array.isArray(node) && typeof segment === 'number' && segment < node.length) {
     return node[segment]
   }
@@ -414,19 +428,4 @@ function revive(leaf: unknown, tag: ValueTag, path: readonly ValuePathSegment[])
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-/**
- * JSON with every object's keys sorted: the fingerprint Praxem has always
- * used, kept byte for byte so stored claims still match.
- */
-function sortedJson(value: unknown): string {
-  return JSON.stringify(value, (_key, item: unknown) => {
-    if (!isPlainRecord(item)) return item
-    return Object.fromEntries(
-      Object.keys(item)
-        .sort()
-        .map((key) => [key, item[key]]),
-    )
-  })
 }

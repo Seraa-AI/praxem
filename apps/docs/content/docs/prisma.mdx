@@ -56,6 +56,12 @@ export function todoTable(db: Db, orgId: string) {
 Methods of the store's own sit beside the typed five rather than inside them: an object literal
 typed as `ResourceStore` may hold nothing else.
 
+A record a store hands back is sent to every client showing it, so it must hold only what Praxem
+can carry: JSON, `Date`, `bigint` and `undefined`. A `Decimal` column comes back from Prisma as a
+`Prisma.Decimal` instance, which is refused rather than sent as whatever its `toJSON` makes of it.
+Convert it where the store reads it, such as `total: row.total.toString()`, or map the column to a
+`bigint` of minor units. A `Json` column needs nothing: it is already JSON.
+
 A `version` column that every write increments is what lets clients order updates. Name it
 `version` (or `updatedAt`) and Praxem reads it; see [Client: Versions](/docs/client#versions).
 

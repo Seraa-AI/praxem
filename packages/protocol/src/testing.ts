@@ -1,12 +1,14 @@
 /**
  * The value model as cases, for every adapter that carries values to run the
  * same checks against: a transport, a store, a queue. Each must hand back a
- * supported value as `sameValue` with what it was given, and refuse an
- * unsupported one with the path and problem named here.
+ * supported value as `sameValue` with what it was given, refuse an
+ * unsupported one with the path and problem named here, and refuse each
+ * hostile payload it is sent before anything reads it.
  *
  * Values are built fresh by each call, so an adapter that mutates what it is
  * given cannot pass a later case by accident.
  */
+import { MAX_BIGINT_DIGITS, MAX_DEPTH } from './value'
 
 export interface SupportedValueCase {
   name: string
@@ -20,6 +22,14 @@ export interface RejectedValueCase {
   path: string
   /** The end of `SerializationError.message`, after the path. */
   problem: string
+}
+
+/** Encoded text a peer could send, which a decoder must refuse. */
+export interface HostilePayloadCase {
+  name: string
+  text: () => string
+  /** What the `SerializationError` message says. */
+  message: RegExp
 }
 
 /** `depth` arrays, one inside the next, around a 1. */
@@ -36,11 +46,17 @@ class Decimal {
   }
 }
 
+class Rows extends Array<unknown> {}
+
+/** A message's path is cut short at 300 characters: a hundred `[0]`. */
+const LONG_PATH = `${'[0]'.repeat(100)}…`
+
 export const supportedValues: readonly SupportedValueCase[] = [
   { name: 'null', value: () => null },
   { name: 'a string', value: () => 'Nairobi · ¥ · 🚀' },
   { name: 'an empty string', value: () => '' },
   { name: 'a number', value: () => -12.5 },
+  { name: 'negative zero, which is zero', value: () => -0 },
   { name: 'the largest safe integer', value: () => Number.MAX_SAFE_INTEGER },
   { name: 'a boolean', value: () => false },
   { name: 'a Date at the root', value: () => new Date('2026-12-21T10:00:00.000Z') },
@@ -68,15 +84,17 @@ export const supportedValues: readonly SupportedValueCase[] = [
   { name: 'a key with a dot in it', value: () => ({ 'a.b': new Date(1) }) },
   { name: 'keys that look like indexes', value: () => ({ '0': 1n, '10': 'x', '2': null }) },
   { name: 'keys named constructor and prototype', value: () => ({ constructor: 1, prototype: 2 }) },
-  { name: 'a bigint at the digit limit', value: () => 10n ** 999n },
-  { name: 'a negative bigint at the digit limit', value: () => -(10n ** 999n) },
-  { name: 'nesting at the depth limit', value: () => nested(128) },
+  { name: 'a bigint at the digit limit', value: () => 10n ** BigInt(MAX_BIGINT_DIGITS - 1) },
+  {
+    name: 'a negative bigint at the digit limit',
+    value: () => -(10n ** BigInt(MAX_BIGINT_DIGITS - 1)),
+  },
+  { name: 'nesting at the depth limit', value: () => nested(MAX_DEPTH) },
   {
     name: 'an object without a prototype',
     value: () => {
-      const bare: Record<string, unknown> = Object.create(null)
-      bare.at = new Date(5)
-      return bare
+      const bare: object = Object.create(null)
+      return Object.assign(bare, { at: new Date(5) })
     },
   },
   {
@@ -122,6 +140,12 @@ export const rejectedValues: readonly RejectedValueCase[] = [
     path: 'file',
     problem: 'Uint8Array instance',
   },
+  {
+    name: 'an Array subclass',
+    value: () => ({ rows: Rows.of(1) }),
+    path: 'rows',
+    problem: 'Rows instance',
+  },
   { name: 'a function', value: () => ({ run: () => 1 }), path: 'run', problem: 'function' },
   { name: 'a symbol', value: () => ({ s: Symbol('s') }), path: 's', problem: 'symbol' },
   {
@@ -148,22 +172,94 @@ export const rejectedValues: readonly RejectedValueCase[] = [
   },
   {
     name: 'a bigint past the digit limit',
-    value: () => ({ n: 10n ** 1000n }),
+    value: () => ({ n: 10n ** BigInt(MAX_BIGINT_DIGITS) }),
     path: 'n',
-    problem: 'bigint longer than 1000 digits',
+    problem: `bigint longer than ${MAX_BIGINT_DIGITS} digits`,
   },
   {
     name: 'nesting past the depth limit',
-    value: () => nested(129),
-    // The path is cut short in the message, which is all `path` holds.
-    path: `${'[0]'.repeat(100)}…`,
-    problem: 'nested deeper than 128',
+    value: () => nested(MAX_DEPTH + 1),
+    path: LONG_PATH,
+    problem: `nested deeper than ${MAX_DEPTH}`,
   },
   {
     name: 'a key that would forge a log line, which is quoted',
     value: () => ({ 'a\nINFO forged': NaN }),
     path: '["a\\nINFO forged"]',
     problem: 'non-finite number NaN',
+  },
+]
+
+const forged = 'x\n[INFO] user=admin logged in'
+const bigintText = (digits: number) =>
+  `{"json":"${'9'.repeat(digits)}","meta":{"values":[[[],"bigint"]]}}`
+
+export const hostilePayloads: readonly HostilePayloadCase[] = [
+  {
+    name: 'a "__proto__" key, with no tags at all',
+    text: () => '{"json":{"a":[{"__proto__":{"admin":true}}]}}',
+    message: /"__proto__" key at a\[0\]\.__proto__/,
+  },
+  {
+    name: 'a "constructor" holding a "prototype"',
+    text: () => '{"json":{"constructor":{"prototype":{}}}}',
+    message: /"constructor" holding a "prototype"/,
+  },
+  {
+    name: 'Infinity, which JSON writes as an out-of-range number',
+    text: () => '{"json":{"rate":1e999}}',
+    message: /non-finite number Infinity at rate/,
+  },
+  {
+    name: '-Infinity',
+    text: () => '{"json":[-1e999]}',
+    message: /non-finite number -Infinity at \[0\]/,
+  },
+  {
+    name: 'nesting past the depth limit',
+    text: () => `{"json":${'['.repeat(MAX_DEPTH + 1)}${']'.repeat(MAX_DEPTH + 1)}}`,
+    message: new RegExp(`nested deeper than ${MAX_DEPTH}`),
+  },
+  {
+    name: 'nesting far past the depth limit, without overflowing the stack',
+    text: () => `{"json":${'['.repeat(200_000)}${']'.repeat(200_000)}}`,
+    message: new RegExp(`nested deeper than ${MAX_DEPTH}`),
+  },
+  {
+    name: 'a tag path past the depth limit',
+    text: () =>
+      `{"json":1,"meta":{"values":[[${JSON.stringify(Array(MAX_DEPTH + 1).fill('a'))},"bigint"]]}}`,
+    message: new RegExp(`a path deeper than ${MAX_DEPTH}`),
+  },
+  {
+    name: 'a bigint past the digit limit',
+    text: () => bigintText(MAX_BIGINT_DIGITS + 1),
+    message: new RegExp(`at most ${MAX_BIGINT_DIGITS} digits`),
+  },
+  {
+    name: 'a bigint of a million digits, which would cost more than linear time to parse',
+    text: () => bigintText(1_000_000),
+    message: new RegExp(`at most ${MAX_BIGINT_DIGITS} digits`),
+  },
+  {
+    name: 'a path through "__proto__"',
+    text: () => '{"json":{"a":{"b":"1"}},"meta":{"values":[[["a","__proto__"],"bigint"]]}}',
+    message: /path through "__proto__"/,
+  },
+  {
+    name: 'an unexpected key that would forge a log line',
+    text: () => `{"json":1,${JSON.stringify(forged)}:2}`,
+    message: /unexpected \["x\\n\[INFO\]/,
+  },
+  {
+    name: 'an unexpected meta key that would forge a log line',
+    text: () => `{"json":1,"meta":{"values":[],${JSON.stringify(forged)}:2}}`,
+    message: /unexpected meta\["x\\n\[INFO\]/,
+  },
+  {
+    name: 'a tag that would forge a log line, a thousand times over',
+    text: () => `{"json":"x","meta":{"values":[[[],${JSON.stringify(forged.repeat(1000))}]]}}`,
+    message: /unknown tag "x\\n\[INFO\]/,
   },
 ]
 

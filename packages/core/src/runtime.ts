@@ -1283,8 +1283,7 @@ export class Runtime<A extends App<any> = App<any>> {
 
     const action = this.app.actions[actionId]
     if (!action) throw new RuntimeError('not_found', `Unknown action: ${actionId}`)
-    supportedOrThrow(`Input to "${actionId}"`, () => assertValue(input))
-    if (action.input) await validateOrThrow(action.input, input)
+    await acceptInput(actionId, action, input)
 
     return {
       runner,
@@ -1829,8 +1828,7 @@ export class Runtime<A extends App<any> = App<any>> {
     const plugin = this.app.pluginOf[actionId]
     if (!action || !plugin) throw new RuntimeError('not_found', `Unknown action: ${actionId}`)
 
-    supportedOrThrow(`Input to "${actionId}"`, () => assertValue(input))
-    const parsed = action.input ? await validateOrThrow(action.input, input) : undefined
+    const parsed = await acceptInput(actionId, action, input)
     const changeSet = joined?.changes ?? new ChangeSet()
     const projection = this.options.projection ?? 'on-success'
     const controller = new AbortController()
@@ -1980,8 +1978,9 @@ export class Runtime<A extends App<any> = App<any>> {
         if (action.output) {
           output = await this.validateOutput(action, output)
         }
-        // Inside the transaction, so a value no caller could be sent rolls the
-        // writes back with it rather than committing behind a failed response.
+        // Before the commit, so a value no caller could be sent rolls the writes
+        // back with it. Under `transaction: false` they have committed already,
+        // as any failure after a write leaves them.
         supportedOrThrow(`Output from "${actionId}"`, () => assertValue(output))
 
         const result = {
@@ -3365,6 +3364,21 @@ async function validatePart(
 
 export function createRuntime<A extends App<any>>(options: RuntimeOptions<A>): Runtime<A> {
   return new Runtime(options)
+}
+
+/**
+ * What an action's input is held to wherever it enters, whether called or
+ * scheduled: the value model, so a value that could not be sent fails in
+ * process as it will over the wire, then the action's own schema. Returns what
+ * the schema parsed.
+ */
+async function acceptInput(
+  actionId: string,
+  action: { readonly input?: StandardSchemaV1 | undefined },
+  input: unknown,
+): Promise<unknown> {
+  supportedOrThrow(`Input to "${actionId}"`, () => assertValue(input))
+  return action.input ? validateOrThrow(action.input, input) : undefined
 }
 
 async function validateOrThrow<S extends Parameters<typeof validate>[0]>(

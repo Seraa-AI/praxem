@@ -1,6 +1,7 @@
 import type { ReadDependency } from '@praxem/core'
-import { canonicalize } from '@praxem/protocol'
+import { SerializationError, canonicalize } from '@praxem/protocol'
 import type { Topic } from '@praxem/protocol'
+import { ActionCallError } from './transport'
 import type { ActionResponse, TopicManager } from './transport'
 
 /** What a live read holds: its last result, or why it has none. */
@@ -57,6 +58,50 @@ const LOADING: ReadState<never> = {
   isRefreshing: false,
 }
 
+/**
+ * A read whose input could not be sent: its refusal is its error, and there is
+ * nothing to share, join or read again, since every attempt would be refused.
+ */
+function refusedRead(error: ActionCallError): ReadHandle<unknown> {
+  const state: ReadState<never> = { data: undefined, error, isLoading: false, isRefreshing: false }
+  return {
+    get: () => state,
+    // Nothing will change: subscribing starts no read and is never called back.
+    subscribe: () => () => {},
+    refetch: () => Promise.resolve(),
+  }
+}
+
+/**
+ * Which read an action and input are: the key every subscriber to it shares,
+ * whatever order the input's keys were written in, or why it can be no read.
+ * An input outside the value model is refused here, before anything is sent,
+ * as the server would refuse it; it never throws, so a renderer can ask.
+ */
+export function identifyRead(
+  actionId: string,
+  input: unknown,
+): { key: string; refused?: undefined } | { key: string; refused: ActionCallError } {
+  try {
+    return { key: `${actionId}\u0000${canonicalize(input)}` }
+  } catch (error) {
+    if (!(error instanceof SerializationError)) throw error
+    const refused = new ActionCallError(
+      'validation_failed',
+      `Input to "${actionId}": ${error.message}`,
+      undefined,
+      { retryable: false },
+    )
+    // Canonical text never starts with a space, so this names no real read.
+    return { key: `${actionId}\u0000 ${error.message}`, refused }
+  }
+}
+
+/** The key `Client.read` shares a read under; see `identifyRead`. Never throws. */
+export function readKey(actionId: string, input: unknown): string {
+  return identifyRead(actionId, input).key
+}
+
 /** How a frame names what changed, so it can find the reads that depend on it. */
 export const typeRoute = (type: string) => `type\u0000${type}`
 export const collectionRoute = (collection: string) => `collection\u0000${collection}`
@@ -73,7 +118,8 @@ export class LiveReads {
 
   /** Untyped: `Client.read` types it by the app, as `caller.actions` is typed. */
   handle(actionId: string, input: unknown): ReadHandle<unknown> {
-    const key = `${actionId}\u0000${canonicalize(input)}`
+    const { key, refused } = identifyRead(actionId, input)
+    if (refused) return refusedRead(refused)
     return {
       get: () => this.entries.get(key)?.state ?? LOADING,
       subscribe: (listener) => {
