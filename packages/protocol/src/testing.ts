@@ -22,6 +22,13 @@ export interface RejectedValueCase {
   problem: string
 }
 
+/** `depth` arrays, one inside the next, around a 1. */
+function nested(depth: number): unknown {
+  let value: unknown = 1
+  for (let level = 0; level < depth; level++) value = [value]
+  return value
+}
+
 class Decimal {
   constructor(readonly digits: string) {}
   toJSON() {
@@ -61,6 +68,9 @@ export const supportedValues: readonly SupportedValueCase[] = [
   { name: 'a key with a dot in it', value: () => ({ 'a.b': new Date(1) }) },
   { name: 'keys that look like indexes', value: () => ({ '0': 1n, '10': 'x', '2': null }) },
   { name: 'keys named constructor and prototype', value: () => ({ constructor: 1, prototype: 2 }) },
+  { name: 'a bigint at the digit limit', value: () => 10n ** 999n },
+  { name: 'a negative bigint at the digit limit', value: () => -(10n ** 999n) },
+  { name: 'nesting at the depth limit', value: () => nested(128) },
   {
     name: 'an object without a prototype',
     value: () => {
@@ -129,6 +139,31 @@ export const rejectedValues: readonly RejectedValueCase[] = [
     value: (): unknown => JSON.parse('{"__proto__": {"admin": true}}'),
     path: '__proto__',
     problem: 'a "__proto__" key',
+  },
+  {
+    name: 'a "constructor" holding a "prototype", which a deep merge would follow',
+    value: () => ({ options: { constructor: { prototype: { admin: true } } } }),
+    path: 'options.constructor',
+    problem: 'a "constructor" holding a "prototype"',
+  },
+  {
+    name: 'a bigint past the digit limit',
+    value: () => ({ n: 10n ** 1000n }),
+    path: 'n',
+    problem: 'bigint longer than 1000 digits',
+  },
+  {
+    name: 'nesting past the depth limit',
+    value: () => nested(129),
+    // The path is cut short in the message, which is all `path` holds.
+    path: `${'[0]'.repeat(100)}…`,
+    problem: 'nested deeper than 128',
+  },
+  {
+    name: 'a key that would forge a log line, which is quoted',
+    value: () => ({ 'a\nINFO forged': NaN }),
+    path: '["a\\nINFO forged"]',
+    problem: 'non-finite number NaN',
   },
 ]
 

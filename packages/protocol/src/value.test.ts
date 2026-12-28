@@ -114,10 +114,72 @@ describe('decode', () => {
   it('never walks into a prototype', () => {
     const text =
       '{"json":{"__proto__":{"polluted":"1"}},"meta":{"values":[[["__proto__","polluted"],"bigint"]]}}'
-    expect(serializationError(() => valueCodec.decode(text)).message).toBe(
-      'Malformed value: path through "__proto__"',
-    )
+    expect(serializationError(() => valueCodec.decode(text)).message).toMatch(/__proto__/)
     expect(Reflect.get({}, 'polluted')).toBeUndefined()
+  })
+
+  // What reaches the app must already be safe to deep-merge, tagged or not.
+  const hostile: Array<[string, string, RegExp]> = [
+    [
+      'a "__proto__" key with no tags',
+      '{"json":{"a":[{"__proto__":{"admin":true}}]}}',
+      /"__proto__" key at a\[0\]\.__proto__/,
+    ],
+    [
+      'a "constructor" holding a "prototype"',
+      '{"json":{"constructor":{"prototype":{}}}}',
+      /"constructor" holding a "prototype"/,
+    ],
+    [
+      'nesting past the depth limit',
+      `{"json":${'['.repeat(129)}${']'.repeat(129)}}`,
+      /nested deeper than 128/,
+    ],
+    [
+      'a path past the depth limit',
+      `{"json":1,"meta":{"values":[[${JSON.stringify(Array(129).fill('a'))},"bigint"]]}}`,
+      /a path deeper than 128/,
+    ],
+    [
+      'a bigint past the digit limit',
+      `{"json":"${'9'.repeat(1001)}","meta":{"values":[[[],"bigint"]]}}`,
+      /at most 1000 digits/,
+    ],
+    [
+      'a long date string',
+      `{"json":"2026-12-21T10:00:00.000Z${' '.repeat(10_000)}","meta":{"values":[[[],"Date"]]}}`,
+      /ISO date string/,
+    ],
+  ]
+
+  it.each(hostile)('refuses %s', (_name, text, message) => {
+    expect(serializationError(() => valueCodec.decode(text)).message).toMatch(message)
+  })
+
+  it('refuses very deep nesting cleanly, not with a stack overflow', () => {
+    const text = `{"json":${'['.repeat(200_000)}${']'.repeat(200_000)}}`
+    expect(serializationError(() => valueCodec.decode(text)).message).toMatch(/nested deeper/)
+  })
+
+  it('refuses a huge bigint before parsing it', () => {
+    const text = `{"json":"${'9'.repeat(1_000_000)}","meta":{"values":[[[],"bigint"]]}}`
+    const started = performance.now()
+    expect(serializationError(() => valueCodec.decode(text)).message).toMatch(/at most 1000 digits/)
+    // Parsing it would take over 100ms; refusing it is a length check.
+    expect(performance.now() - started).toBeLessThan(50)
+  })
+
+  it('keeps text from the other side out of messages, or quoted and short', () => {
+    const forged = 'x\n[INFO] user=admin logged in'
+    const messages = [
+      `{"json":{${JSON.stringify(forged)}:{"__proto__":1}}}`,
+      `{"json":"x","meta":{"values":[[[],${JSON.stringify(forged.repeat(1000))}]]}}`,
+      `{"json":{},"meta":{"values":[[[${JSON.stringify(forged)}],"bigint"]]}}`,
+    ].map((text) => serializationError(() => valueCodec.decode(text)).message)
+    for (const message of messages) {
+      expect(message).not.toContain('\n')
+      expect(message.length).toBeLessThan(400)
+    }
   })
 
   it('refuses text over the size limit before parsing it', () => {

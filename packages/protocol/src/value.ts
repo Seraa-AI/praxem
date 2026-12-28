@@ -10,6 +10,12 @@
  *
  * A value shared in two places arrives as two copies. Identity is not part of
  * a value's meaning; a cycle has no copy, so it is refused.
+ *
+ * Decoding reads text from the other side, so it holds that text to the same
+ * model and more: no key that reaches a prototype when merged into an object,
+ * no nesting deeper than `MAX_DEPTH`, no bigint longer than `MAX_BIGINT_DIGITS`
+ * (parsing one costs more than linear time), and only the three tags. There is
+ * no way to register a type: a payload can never name code to run.
  */
 
 /** Thrown for a value outside the model, or text that is not an encoded value. */
@@ -97,6 +103,7 @@ export function decodeValue(text: string, options: { maxBytes?: number } = {}): 
   for (const key of Object.keys(parsed)) {
     if (key !== 'json' && key !== 'meta') throw malformed(`unexpected "${key}"`)
   }
+  checkTree(parsed.json, [])
   if (parsed.meta === undefined) return parsed.json
   return raise(parsed.json, tagsOf(parsed.meta))
 }
@@ -161,9 +168,14 @@ function lower(root: unknown, mode: Mode): { json: unknown; tags: Tagged[] } {
       case 'number':
         if (!Number.isFinite(value)) unsupported(path, `non-finite number ${value}`)
         return value
-      case 'bigint':
+      case 'bigint': {
+        const digits = value.toString()
+        if (digitCount(digits) > MAX_BIGINT_DIGITS) {
+          unsupported(path, `bigint longer than ${MAX_BIGINT_DIGITS} digits`)
+        }
         tags.push([path, 'bigint'])
-        return value.toString()
+        return digits
+      }
       case 'undefined':
         tags.push([path, 'undefined'])
         return null
@@ -181,6 +193,7 @@ function lower(root: unknown, mode: Mode): { json: unknown; tags: Tagged[] } {
       return value.toISOString()
     }
     if (ancestors.has(value)) unsupported(path, 'circular reference')
+    if (path.length >= MAX_DEPTH) unsupported(path, `nested deeper than ${MAX_DEPTH}`)
     ancestors.add(value)
     try {
       if (Array.isArray(value)) {
@@ -198,8 +211,9 @@ function lower(root: unknown, mode: Mode): { json: unknown; tags: Tagged[] } {
       if (mode.sortKeys) keys.sort()
       const record: Record<string, unknown> = {}
       for (const key of keys) {
-        if (key === PROTO_KEY) unsupported([...path, key], `a "${PROTO_KEY}" key`)
         const item: unknown = Reflect.get(value, key)
+        const problem = keyProblem(key, item)
+        if (problem) unsupported([...path, key], problem)
         if (item === undefined && mode.dropUndefinedMembers) continue
         record[key] = visit(item, [...path, key])
       }
@@ -217,12 +231,26 @@ function unsupported(path: readonly ValuePathSegment[], what: string): never {
   throw new SerializationError(`Unsupported value at ${where || '(root)'}: ${what}`, where)
 }
 
+/**
+ * A path as text for a message, safe to log: a key that is not a plain name is
+ * quoted, which escapes newlines and control characters, and long keys and
+ * paths are cut short. Keys can come from the other side.
+ */
 function formatPath(path: readonly ValuePathSegment[]): string {
-  return path.reduce<string>(
-    (text, segment) =>
-      typeof segment === 'number' ? `${text}[${segment}]` : text ? `${text}.${segment}` : segment,
-    '',
-  )
+  const text = path.reduce<string>((joined, segment) => {
+    if (typeof segment === 'number') return `${joined}[${segment}]`
+    if (NAME.test(segment)) return joined ? `${joined}.${segment}` : segment
+    return `${joined}[${quote(segment)}]`
+  }, '')
+  return text.length > MAX_PATH_TEXT ? `${text.slice(0, MAX_PATH_TEXT)}…` : text
+}
+
+const NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/
+const MAX_PATH_TEXT = 300
+
+/** A string from the other side, quoted and cut short for a message. */
+function quote(text: string): string {
+  return JSON.stringify(text.length > 64 ? `${text.slice(0, 64)}…` : text)
 }
 
 function constructorName(value: object): string {
@@ -236,10 +264,47 @@ function malformed(problem: string): SerializationError {
 
 const TAGS: ReadonlySet<string> = new Set<ValueTag>(['Date', 'bigint', 'undefined'])
 /**
- * Refused as a key on both sides. Every walk here reads own members only, so
- * it could not reach a prototype, but a payload carrying one is never data.
+ * Deeper than any record, and shallow enough that every walk here, and the
+ * caller's own recursion over what it gets back, stays far from the stack's
+ * limit.
  */
+export const MAX_DEPTH = 128
+/**
+ * Far past any business number (a 256-bit integer has 78 digits), and short
+ * enough that parsing one stays cheap: the cost grows faster than the length.
+ */
+export const MAX_BIGINT_DIGITS = 1_000
+
 const PROTO_KEY = '__proto__'
+
+/**
+ * A key refused on both sides. Every walk here reads own members only, so
+ * neither could reach a prototype here, but both are what a deep merge
+ * downstream would follow into one: `__proto__`, and a `constructor` holding
+ * a `prototype`.
+ */
+function keyProblem(key: string, item: unknown): string | undefined {
+  if (key === PROTO_KEY) return `a "${PROTO_KEY}" key`
+  if (key === 'constructor' && isPlainRecord(item) && Object.hasOwn(item, 'prototype')) {
+    return 'a "constructor" holding a "prototype"'
+  }
+  return undefined
+}
+
+/** Hold parsed JSON to the limits `encode` keeps, before anything reads it. */
+function checkTree(node: unknown, path: ValuePathSegment[]): void {
+  if (typeof node !== 'object' || node === null) return
+  if (path.length >= MAX_DEPTH) throw malformed(`nested deeper than ${MAX_DEPTH}`)
+  if (Array.isArray(node)) {
+    node.forEach((item, index) => checkTree(item, [...path, index]))
+    return
+  }
+  for (const [key, item] of Object.entries(node)) {
+    const problem = keyProblem(key, item)
+    if (problem) throw malformed(`${problem} at ${formatPath([...path, key])}`)
+    checkTree(item, [...path, key])
+  }
+}
 
 function isTag(value: unknown): value is ValueTag {
   return typeof value === 'string' && TAGS.has(value)
@@ -260,6 +325,7 @@ function tagsOf(meta: unknown): Tagged[] {
     }
     const [path, tag]: unknown[] = entry
     if (!Array.isArray(path)) throw malformed('a path must be an array')
+    if (path.length > MAX_DEPTH) throw malformed(`a path deeper than ${MAX_DEPTH}`)
     const segments = path.map((segment: unknown): ValuePathSegment => {
       if (typeof segment === 'string') {
         if (segment === PROTO_KEY) throw malformed(`path through "${PROTO_KEY}"`)
@@ -270,7 +336,9 @@ function tagsOf(meta: unknown): Tagged[] {
       }
       throw malformed('a path segment must be a key or an array index')
     })
-    if (!isTag(tag)) throw malformed(`unknown tag ${JSON.stringify(tag)}`)
+    if (!isTag(tag)) {
+      throw malformed(`unknown tag ${typeof tag === 'string' ? quote(tag) : typeof tag}`)
+    }
     const id = JSON.stringify(segments)
     if (seen.has(id)) throw malformed(`"${formatPath(segments)}" is tagged twice`)
     seen.add(id)
@@ -314,6 +382,11 @@ function replaceChild(node: unknown, segment: ValuePathSegment, value: unknown):
 
 const BIGINT = /^(0|-?[1-9][0-9]*)$/
 
+/** Digits in an integer's text, not counting its sign. */
+function digitCount(text: string): number {
+  return text.startsWith('-') ? text.length - 1 : text.length
+}
+
 function revive(leaf: unknown, tag: ValueTag, path: readonly ValuePathSegment[]): unknown {
   const fail = (expected: string) =>
     malformed(`"${formatPath(path) || '(root)'}" is tagged ${tag} but is not ${expected}`)
@@ -328,7 +401,10 @@ function revive(leaf: unknown, tag: ValueTag, path: readonly ValuePathSegment[])
       return date
     }
     case 'bigint':
-      if (typeof leaf !== 'string' || !BIGINT.test(leaf)) throw fail('an integer string')
+      // Length first: the pattern is linear, but a bigint parse is not.
+      if (typeof leaf !== 'string' || digitCount(leaf) > MAX_BIGINT_DIGITS || !BIGINT.test(leaf)) {
+        throw fail(`an integer string of at most ${MAX_BIGINT_DIGITS} digits`)
+      }
       return BigInt(leaf)
     case 'undefined':
       if (leaf !== null) throw fail('null')

@@ -36,5 +36,12 @@ export {
   isServerFrame,
   serverFrameProblem,
 } from './validate'
-export { SerializationError, assertValue, canonicalize, valueCodec } from './value'
+export {
+  MAX_BIGINT_DIGITS,
+  MAX_DEPTH,
+  SerializationError,
+  assertValue,
+  canonicalize,
+  valueCodec,
+} from './value'
 export type { Codec, EncodedValue, ValuePathSegment, ValueTag } from './value'
