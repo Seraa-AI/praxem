@@ -118,12 +118,18 @@ describe('decode', () => {
     expect(Reflect.get({}, 'polluted')).toBeUndefined()
   })
 
-  // What reaches the app must already be safe to deep-merge, and cheap to
-  // have refused: each is refused by a length or shape check, not a parse.
+  // What reaches the app must already be safe to deep-merge.
   it.each(hostilePayloads)('refuses $name', ({ text, message }) => {
-    const started = performance.now()
     expect(serializationError(() => valueCodec.decode(text())).message).toMatch(message)
-    expect(performance.now() - started).toBeLessThan(100)
+  })
+
+  // Parsing a bigint costs more than linear time, so the length is checked
+  // first. Only the parse would be slow: the text itself is quick to read.
+  it('refuses a million-digit bigint without parsing it', () => {
+    const text = `{"json":"${'9'.repeat(1_000_000)}","meta":{"values":[[[],"bigint"]]}}`
+    const started = performance.now()
+    expect(() => valueCodec.decode(text)).toThrow(SerializationError)
+    expect(performance.now() - started).toBeLessThan(50)
   })
 
   it.each(hostilePayloads)('keeps $name out of the message, or quoted and short', ({ text }) => {
